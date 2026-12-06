@@ -1,4 +1,8 @@
--- LocalScript: Auto Enchant v2 (GUI в стиле Teams.lua)уцйуцй
+-- LocalScript: Auto Enchant v3 (GUI = настоящий инвентарь игры)ку
+--
+-- При открытии открывается ОБЫЧНЫЙ инвентарь: те же ячейки петов, тот же поиск, та же сортировка.
+-- Клик по пету - выбрать / снять выбор (зелёная подсветка). Справа от инвентаря панель с энчантами и кнопкой Start.
+-- Закрывается обычным крестиком инвентаря.
 --
 -- Открытие / закрытие окна:
 --   _G.AutoEnchant.Open()  _G.AutoEnchant.Close()  _G.AutoEnchant.Toggle()
@@ -22,7 +26,8 @@ local KEY, DATA_KEY = "__AutoEnchant", "__AutoEnchantData"
 local MAX_AT_ONCE   = 3      -- сколько петов энчантится одновременно (в игре максимум 3)
 local ROLL_DELAY    = 2.5    -- пауза после каждого энчанта (сек), как в игре
 local MAX_FAILS     = 3      -- сколько неудач подряд до остановки
-local DISPLAY_ORDER = 1000   -- поверх остального интерфейса
+local PANEL_WIDTH   = 262    -- ширина панели с энчантами (справа от инвентаря)
+local CHUNK         = 72     -- сколько ячеек петов добавлять за раз при прокрутке
 local SKIP_RARITIES = { Secret = true, Mythical = true, Event = true, Exclusive = true } -- как в игре: этих энчантить нельзя
 -- ======================
 
@@ -66,6 +71,14 @@ local S = {
 	cells = {},
 	chips = {},
 	raised = {},
+	scroll = nil,       -- наш список петов внутри инвентаря
+	sections = nil,
+	conns = {},
+	visible = {},       -- uid петов, которые сейчас показаны (с учётом поиска)
+	qtoken = 0,
+	ptoken = 0,
+	order = 1,
+	emptyLbl = nil,
 }
 
 --------------------------------------------------------------------------------
@@ -79,6 +92,7 @@ local THEME = {
 	Soft = Color3.fromRGB(84, 122, 150),
 	Red = Color3.fromRGB(238, 82, 82),
 	Green = Color3.fromRGB(69, 239, 69),
+	Orange = Color3.fromRGB(255, 170, 40),
 	Gray = Color3.fromRGB(110, 128, 146),
 	White = Color3.new(1, 1, 1),
 }
@@ -407,6 +421,8 @@ end
 --------------------------------------------------------------------------------
 local ui = {}
 local confirmUntil = 0
+local refreshCells   -- подсветка ячеек (определена ниже)
+local rebuildPets    -- пересборка списка петов (определена ниже)
 
 local function setStatus(text, color)
 	S.status, S.statusColor = text, color
@@ -444,12 +460,7 @@ local function refreshInfo()
 	end
 	ui.cost.Text = "Cost per roll: " .. costOf(sample)
 
-	for uid, cell in pairs(S.cells) do
-		local on = data.pool[uid] == true
-		local eq = cell:FindFirstChild("Equipped")
-		if eq and eq:IsA("GuiObject") then eq.Visible = on end
-		cell.BackgroundColor3 = on and THEME.Green or THEME.Accent
-	end
+	if refreshCells then refreshCells() end
 end
 
 local function refreshChips()
@@ -505,7 +516,7 @@ local function raiseOverlays()
 	for _, g in ipairs(PlayerGui:GetChildren()) do
 		if g:IsA("ScreenGui") and g ~= S.gui and g.DisplayOrder >= 0 and g.Name:lower():find("overlay", 1, true) then
 			if S.raised[g] == nil then S.raised[g] = g.DisplayOrder end
-			g.DisplayOrder = DISPLAY_ORDER + 1
+			g.DisplayOrder = S.order + 1
 		end
 	end
 end
@@ -517,31 +528,208 @@ local function restoreOverlays()
 	S.raised = {}
 end
 
-local function populatePets()
+--------------------------------------------------------------------------------
+-- СПИСОК ПЕТОВ ВНУТРИ НАСТОЯЩЕГО ИНВЕНТАРЯ
+--------------------------------------------------------------------------------
+local inv = Library.GUI.Inventory
+local petTemplate = Library.Assets.UI.Inventory.Pet
+
+local function getPetsFrame()
+	local ok, p = pcall(function() return inv.Main.Pets end)
+	if ok and typeof(p) == "Instance" then return p end
+	return nil
+end
+
+local function getInvFrame()
+	local ok, f = pcall(function() return inv.Frame end)
+	if ok and typeof(f) == "Instance" then return f end
+	local ok2, f2 = pcall(function() return inv.Gui.Frame end)
+	if ok2 and typeof(f2) == "Instance" then return f2 end
+	return nil
+end
+
+local function getQueryBox()
+	local ok, q = pcall(function() return inv.Frame.Bottom.Search.Query end)
+	if ok and typeof(q) == "Instance" and q:IsA("TextBox") then return q end
+	local ok2, q2 = pcall(function() return inv.Query end)
+	if ok2 and typeof(q2) == "Instance" and q2:IsA("TextBox") then return q2 end
+	return nil
+end
+
+local COPY_PROPS = {
+	"Position", "Size", "AnchorPoint", "ZIndex", "LayoutOrder", "BackgroundColor3", "BackgroundTransparency",
+	"BorderSizePixel", "ClipsDescendants", "ScrollBarThickness", "ScrollBarImageColor3",
+	"ScrollBarImageTransparency", "ScrollingDirection", "ElasticBehavior", "VerticalScrollBarInset",
+	"VerticalScrollBarPosition", "TopImage", "MidImage", "BottomImage",
+}
+
+-- рамка + значок поверх ячейки: выбран (зелёный) / энчантится сейчас (оранжевый) / готово (синий)
+local function addMark(cell)
+	local mark = new("Frame", {
+		Name = "EnchMark", Size = UDim2.fromScale(1, 1), BackgroundColor3 = THEME.Green, BackgroundTransparency = 0.72,
+		BorderSizePixel = 0, ZIndex = 50, Visible = false,
+	}, cell)
+	new("UICorner", { CornerRadius = UDim.new(0, 12) }, mark)
+	new("UIStroke", { Color = THEME.Green, Thickness = 4, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, mark)
+	local badge = new("Frame", {
+		Name = "Badge", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -3, 0, 3),
+		Size = UDim2.fromOffset(24, 24), BackgroundColor3 = THEME.Green, BorderSizePixel = 0, ZIndex = 51,
+	}, mark)
+	new("UICorner", { CornerRadius = UDim.new(1, 0) }, badge)
+	new("UIStroke", { Color = THEME.Stroke, Thickness = 2 }, badge)
+	label(badge, { Name = "Txt", Text = "✓", Size = UDim2.fromScale(1, 1), MaxTextSize = 16, StrokeThickness = 1.4, ZIndex = 52 })
+end
+
+local function paintCell(uid, cell)
+	local mark = cell:FindFirstChild("EnchMark")
+	if not mark then return end
+	local state
+	if table.find(S.active, uid) then state = "active"
+	elseif S.done[uid] then state = "done"
+	elseif data.pool[uid] then state = "sel" end
+	mark.Visible = state ~= nil
+	if not state then return end
+	local col = state == "active" and THEME.Orange or (state == "done" and THEME.Accent or THEME.Green)
+	mark.BackgroundColor3 = col
+	local ring = mark:FindFirstChildOfClass("UIStroke")
+	if ring then ring.Color = col end
+	local badge = mark:FindFirstChild("Badge")
+	if badge then
+		badge.BackgroundColor3 = col
+		local t = badge:FindFirstChild("Txt")
+		if t then t.Text = state == "active" and "..." or (state == "done" and "★" or "✓") end
+	end
+end
+
+refreshCells = function()
+	for uid, cell in pairs(S.cells) do paintCell(uid, cell) end
+end
+
+local function createSection(name, realFrame, parent)
+	local frame = new("Frame", {
+		Name = name, BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = realFrame and realFrame.LayoutOrder or (name == "Normal" and 1 or 0),
+	}, parent)
+	local realGrid = realFrame and realFrame:FindFirstChildOfClass("UIGridLayout")
+	local grid
+	if realGrid then
+		grid = realGrid:Clone()
+	else
+		grid = Instance.new("UIGridLayout")
+		grid.CellSize = UDim2.fromOffset(91, 91)
+		grid.CellPadding = UDim2.fromOffset(20, 20)
+		grid.SortOrder = Enum.SortOrder.LayoutOrder
+	end
+	grid.Parent = frame
+	local realPad = realFrame and realFrame:FindFirstChildOfClass("UIPadding")
+	if realPad then realPad:Clone().Parent = frame end
+	return { frame = frame, list = {}, rendered = 0 }
+end
+
+local function makeCell(sec, order, pet)
+	local uid = pet.uid
+	local ok, cell = pcall(function() return petTemplate:Clone() end)
+	if not ok or not cell then return end
+	pcall(Library.PetUI.Create, cell, uid)     -- фон, иконка и обычная подсказка игры при наведении
+	cell.Name = uid
+	cell.LayoutOrder = order
+	cell.Visible = true
+	local eq = cell:FindFirstChild("Equipped")
+	if eq and eq:IsA("GuiObject") then eq.Visible = false end
+	addMark(cell)
+	cell.Parent = sec.frame
+	cell.Activated:Connect(function() togglePet(uid) end)
+	cell.MouseEnter:Connect(raiseOverlays)
+	pcall(function() Library.GUIFX.ButtonFX(cell) end)
+	S.cells[uid] = cell
+	paintCell(uid, cell)
+end
+
+local function renderMore(sec)
+	if not sec or sec.rendered >= #sec.list then return end
+	local last = math.min(#sec.list, sec.rendered + CHUNK)
+	for i = sec.rendered + 1, last do
+		makeCell(sec, i, sec.list[i])
+	end
+	sec.rendered = last
+end
+
+local function maybeLoadMore()
+	local s = S.scroll
+	if not S.open or not s or not s.Parent or not S.sections then return end
+	if s.CanvasPosition.Y + s.AbsoluteWindowSize.Y > s.AbsoluteCanvasSize.Y - 700 then
+		renderMore(S.sections.titanic)
+		renderMore(S.sections.normal)
+	end
+end
+
+local function listable(pet)
+	local dir = Library.Directory.Pets[pet.id]
+	if dir and not (dir.isPremium or dir.isGift or SKIP_RARITIES[dir.rarity]) then return dir end
+	return nil
+end
+
+local function matchesQuery(pet, dir, q)
+	if q == "" then return true end
+	if string.find(string.lower(petName(pet)), q, 1, true) then return true end
+	if string.find(string.lower(tostring(dir.rarity or "")), q, 1, true) then return true end
+	if dir.huge and string.find("huge", q, 1, true) then return true end
+	if dir.titanic and string.find("titanic", q, 1, true) then return true end
+	return false
+end
+
+rebuildPets = function(keepScroll)
+	if not (S.open and S.scroll and S.sections) then return end
+	local qb = getQueryBox()
+	local q = qb and string.lower(qb.Text) or ""
+	q = string.match(q, "^%s*(.-)%s*$") or ""
+	local pos = S.scroll.CanvasPosition
+
 	for _, c in pairs(S.cells) do pcall(function() c:Destroy() end) end
-	S.cells = {}
+	S.cells, S.visible = {}, {}
+	for _, sec in pairs(S.sections) do sec.list, sec.rendered = {}, 0 end
 
 	local save = Library.Save.Get()
-	if not save then return end
-	local template = Library.Assets.UI.Inventory.Pet
-	local sorted = Library.Shared.SortPets(save, table.clone(save.Pets))
-	local count = 0
-	for i, pet in ipairs(sorted) do
-		local dir = Library.Directory.Pets[pet.id]
-		if dir and not (dir.isPremium or dir.isGift or SKIP_RARITIES[dir.rarity]) then
-			local uid = pet.uid
-			local cell = template:Clone()
-			Library.PetUI.Create(cell, uid)       -- фон, иконка и обычная подсказка игры при наведении
-			cell.LayoutOrder = i
-			cell.Parent = ui.holder
-			cell.Activated:Connect(function() togglePet(uid) end)
-			cell.MouseEnter:Connect(raiseOverlays)
-			pcall(function() Library.GUIFX.ButtonFX(cell) end)
-			S.cells[uid] = cell
-			count += 1
+	local normalList, titanicList = {}, {}
+	if save then
+		local sorted = Library.Shared.SortPets(save, table.clone(save.Pets))
+		for _, pet in ipairs(sorted) do
+			local dir = listable(pet)
+			if dir and matchesQuery(pet, dir, q) then
+				S.visible[#S.visible + 1] = pet.uid
+				table.insert(dir.titanic and titanicList or normalList, pet)
+			end
 		end
 	end
-	ui.empty.Visible = count == 0
+	S.sections.normal.list = normalList
+	S.sections.titanic.list = titanicList
+	S.sections.titanic.frame.Visible = #titanicList > 0
+	renderMore(S.sections.titanic)
+	renderMore(S.sections.normal)
+	if S.emptyLbl then S.emptyLbl.Visible = (#normalList + #titanicList) == 0 end
+	S.scroll.CanvasPosition = keepScroll and pos or Vector2.new()
+	refreshInfo()
+	task.delay(0.15, maybeLoadMore)
+end
+
+-- изменился список петов (энчант, удаление, новый пет): без пересборки во время энчанта, чтобы не сбрасывать прокрутку
+local function schedulePets()
+	S.ptoken += 1
+	local mine = S.ptoken
+	task.delay(0.3, function()
+		if mine ~= S.ptoken or not S.open then return end
+		if S.enchanting then
+			for uid, cell in pairs(S.cells) do
+				if not Library.PetCmds.Get(uid) then
+					pcall(function() cell:Destroy() end)
+					S.cells[uid] = nil
+				end
+			end
+			refreshInfo()
+		else
+			rebuildPets(true)
+		end
+	end)
 end
 
 local function stopEnchant(msg, color)
@@ -666,68 +854,60 @@ local function onStart()
 	task.spawn(enchantLoop)
 end
 
-local function buildGui()
+-- панель справа от инвентаря: энчанты, счётчики, Start/Stop. Сама следит за положением окна инвентаря.
+local function buildPanel()
+	local guiOk, ignoreInset = pcall(function() return inv.Gui.IgnoreGuiInset end)
 	local gui = new("ScreenGui", {
-		Name = "AutoEnchantGui", ResetOnSpawn = false, IgnoreGuiInset = true,
-		DisplayOrder = DISPLAY_ORDER, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		Name = "AutoEnchantGui", ResetOnSpawn = false, IgnoreGuiInset = guiOk and ignoreInset or false,
+		DisplayOrder = S.order, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	}, PlayerGui)
 	S.gui = gui
 
-	-- окно
-	local main = new("Frame", {
-		Name = "Main", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromScale(0.62, 0.8), BackgroundColor3 = THEME.Panel, BorderSizePixel = 0, Active = true,
+	local panel = new("Frame", {
+		Name = "Panel", Size = UDim2.fromOffset(PANEL_WIDTH, 560), BackgroundColor3 = THEME.Card,
+		BorderSizePixel = 0, Active = true, Visible = false,
 	}, gui)
-	new("UICorner", { CornerRadius = UDim.new(0, 18) }, main)
-	new("UIStroke", { Color = THEME.Stroke, Thickness = 4, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, main)
-	new("UISizeConstraint", { MinSize = Vector2.new(560, 380), MaxSize = Vector2.new(880, 620) }, main)
+	new("UICorner", { CornerRadius = UDim.new(0, 14) }, panel)
+	new("UIStroke", { Color = THEME.Stroke, Thickness = 4, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, panel)
+	local pscale = new("UIScale", { Scale = 1 }, panel)
 
-	-- шапка
+	-- заголовок
 	local header = new("Frame", {
-		Name = "Header", Size = UDim2.new(1, 0, 0, 52), BackgroundColor3 = THEME.Accent, BorderSizePixel = 0,
-	}, main)
-	new("UICorner", { CornerRadius = UDim.new(0, 18) }, header)
-	new("Frame", {  -- закрывает нижние скруглённые углы шапки
-		Size = UDim2.new(1, 0, 0, 20), Position = UDim2.new(0, 0, 1, -20),
-		BackgroundColor3 = THEME.Accent, BorderSizePixel = 0,
+		Name = "Header", Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = THEME.Accent, BorderSizePixel = 0,
+	}, panel)
+	new("UICorner", { CornerRadius = UDim.new(0, 14) }, header)
+	new("Frame", {
+		Size = UDim2.new(1, 0, 0, 14), Position = UDim2.new(0, 0, 1, -14), BackgroundColor3 = THEME.Accent, BorderSizePixel = 0,
 	}, header)
 	label(header, {
-		Name = "Title", Text = "Auto Enchant", AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.new(0, 18, 0.5, 0), Size = UDim2.new(1, -90, 0, 32),
-		TextXAlignment = Enum.TextXAlignment.Left, MaxTextSize = 26,
+		Name = "Title", Text = "Auto Enchant", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.new(1, -20, 0, 28), MaxTextSize = 24,
 	})
-	local closeBtn = makeButton(header, {
-		Name = "Close", Text = "X", Color = THEME.Red, AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(1, -34, 0.5, 0), Size = UDim2.fromOffset(40, 34), TextSize = 20, Stroke = 2.5, Grad = 215,
+
+	-- счётчики
+	local top = new("Frame", {
+		Name = "Top", Position = UDim2.fromOffset(10, 46), Size = UDim2.new(1, -20, 0, 58), BackgroundTransparency = 1,
+	}, panel)
+	new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, top)
+	ui.selTitle = label(top, { Name = "SelTitle", LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 26), TextXAlignment = Enum.TextXAlignment.Left, MaxTextSize = 20 })
+	ui.selInfo = label(top, {
+		Name = "SelInfo", LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 28), TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true, MaxTextSize = 14, StrokeThickness = 1.6,
 	})
-	closeBtn.Activated:Connect(function() _G.AutoEnchantGui = false end)
 
-	-- тело: слева петы, справа настройки
-	local body = new("Frame", {
-		Name = "Body", Position = UDim2.fromOffset(12, 62), Size = UDim2.new(1, -24, 1, -74), BackgroundTransparency = 1,
-	}, main)
-
-	-- левая карточка: петы
-	local left = new("Frame", {
-		Name = "Left", Size = UDim2.new(1, -254, 1, 0), BackgroundColor3 = THEME.Card, BorderSizePixel = 0,
-	}, body)
-	new("UICorner", { CornerRadius = UDim.new(0, 12) }, left)
-	new("UIStroke", { Color = THEME.Stroke, Thickness = 3, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, left)
-
-	local tools = new("Frame", {
-		Name = "Tools", Position = UDim2.fromOffset(8, 8), Size = UDim2.new(1, -16, 0, 34), BackgroundTransparency = 1,
-	}, left)
+	-- выбрать всех показанных (с учётом поиска) / снять выбор
+	local tools = new("Frame", { Name = "Tools", Position = UDim2.fromOffset(8, 108), Size = UDim2.new(1, -16, 0, 30), BackgroundTransparency = 1 }, panel)
 	local allBtn = makeButton(tools, {
 		Name = "SelectAll", Text = "Select all", Color = THEME.Accent, AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0.25, -2, 0.5, 0), Size = UDim2.new(0.5, -6, 1, 0), TextSize = 16, TextStroke = 1.8, Stroke = 2.5, Grad = 215,
+		Position = UDim2.new(0.25, -2, 0.5, 0), Size = UDim2.new(0.5, -6, 1, 0), TextSize = 15, TextStroke = 1.8, Stroke = 2.5, Grad = 215,
 	})
 	local clearBtn = makeButton(tools, {
 		Name = "Clear", Text = "Clear", Color = THEME.Soft, AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0.75, 2, 0.5, 0), Size = UDim2.new(0.5, -6, 1, 0), TextSize = 16, TextStroke = 1.8, Stroke = 2.5, Grad = 215,
+		Position = UDim2.new(0.75, 2, 0.5, 0), Size = UDim2.new(0.5, -6, 1, 0), TextSize = 15, TextStroke = 1.8, Stroke = 2.5, Grad = 215,
 	})
 	allBtn.Activated:Connect(function()
 		if locked() then return end
-		for uid in pairs(S.cells) do data.pool[uid] = true end
+		for _, uid in ipairs(S.visible) do data.pool[uid] = true end
 		refreshInfo()
 	end)
 	clearBtn.Activated:Connect(function()
@@ -736,54 +916,17 @@ local function buildGui()
 		refreshInfo()
 	end)
 
-	local holder = new("ScrollingFrame", {
-		Name = "Holder", Position = UDim2.fromOffset(6, 48), Size = UDim2.new(1, -12, 1, -54), BackgroundTransparency = 1,
-		BorderSizePixel = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-		ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 8, ScrollBarImageColor3 = THEME.Accent,
-		ClipsDescendants = true,
-	}, left)
-	new("UIGridLayout", {
-		CellSize = UDim2.fromOffset(72, 72), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder,
-	}, holder)
-	new("UIPadding", {
-		PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 10),
-	}, holder)
-	ui.holder = holder
-	ui.empty = label(left, {
-		Name = "Empty", Text = "No pets available\nfor enchanting", AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.55), Size = UDim2.new(0.8, 0, 0, 56), MaxTextSize = 18, Visible = false,
-	})
-
-	-- правая карточка
-	local right = new("Frame", {
-		Name = "Right", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0, 242, 1, 0),
-		BackgroundColor3 = THEME.Card, BorderSizePixel = 0,
-	}, body)
-	new("UICorner", { CornerRadius = UDim.new(0, 12) }, right)
-	new("UIStroke", { Color = THEME.Stroke, Thickness = 3, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, right)
-
-	-- верх: счётчики (фиксированная высота, элементы идут друг под другом)
-	local top = new("Frame", {
-		Name = "Top", Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 0, 64), BackgroundTransparency = 1,
-	}, right)
-	new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, top)
-	ui.selTitle = label(top, { Name = "SelTitle", LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 28), TextXAlignment = Enum.TextXAlignment.Left, MaxTextSize = 20 })
-	ui.selInfo = label(top, {
-		Name = "SelInfo", LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 30), TextXAlignment = Enum.TextXAlignment.Left,
-		TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true, MaxTextSize = 14, StrokeThickness = 1.6,
-	})
-
-	label(right, {
-		Name = "EnchantsTitle", Text = "Enchants", Position = UDim2.fromOffset(10, 78), Size = UDim2.new(1, -20, 0, 24),
+	label(panel, {
+		Name = "EnchantsTitle", Text = "Enchants", Position = UDim2.fromOffset(10, 144), Size = UDim2.new(1, -20, 0, 22),
 		TextXAlignment = Enum.TextXAlignment.Left, MaxTextSize = 18,
 	})
 
-	-- низ: фиксированный блок, прижат к нижнему краю (поэтому ничего не наезжает)
+	-- низ: фиксированный блок, прижат к нижнему краю
 	local BOTTOM_H = 152
 	local bottom = new("Frame", {
 		Name = "Bottom", AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 10, 1, -8),
 		Size = UDim2.new(1, -20, 0, BOTTOM_H), BackgroundTransparency = 1,
-	}, right)
+	}, panel)
 	new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, bottom)
 	ui.want = label(bottom, {
 		Name = "Want", LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 32), TextXAlignment = Enum.TextXAlignment.Left,
@@ -804,12 +947,12 @@ local function buildGui()
 	})
 	ui.start.Activated:Connect(onStart)
 
-	-- список энчантов между "Enchants" и нижним блоком
+	-- список энчантов
 	local chipHolder = new("ScrollingFrame", {
-		Name = "Chips", Position = UDim2.fromOffset(6, 106), Size = UDim2.new(1, -12, 1, -(106 + BOTTOM_H + 14)),
+		Name = "Chips", Position = UDim2.fromOffset(6, 168), Size = UDim2.new(1, -12, 1, -(168 + BOTTOM_H + 14)),
 		BackgroundTransparency = 1, BorderSizePixel = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 6, ScrollBarImageColor3 = THEME.Accent, ClipsDescendants = true,
-	}, right)
+	}, panel)
 	new("UIGridLayout", { CellSize = UDim2.new(0.5, -4, 0, 32), CellPadding = UDim2.fromOffset(4, 4), SortOrder = Enum.SortOrder.LayoutOrder }, chipHolder)
 	new("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 3), PaddingRight = UDim.new(0, 6) }, chipHolder)
 
@@ -826,17 +969,100 @@ local function buildGui()
 		chip.Activated:Connect(function() toggleWanted(title) end)
 		S.chips[title] = chip
 	end
+
+	-- панель всегда рядом с окном инвентаря: справа, а если места нет - слева
+	local function syncPanel()
+		local f = getInvFrame()
+		local enabled = false
+		pcall(function() enabled = inv.Gui.Enabled end)
+		if not (f and f.Parent and enabled and f.AbsoluteSize.Y > 50) then
+			panel.Visible = false
+			return
+		end
+		local sc = math.clamp(f.AbsoluteSize.Y / 560, 0.55, 1.25)
+		pscale.Scale = sc
+		panel.Size = UDim2.fromOffset(PANEL_WIDTH, f.AbsoluteSize.Y / sc)
+		local w = PANEL_WIDTH * sc
+		local screenW = gui.AbsoluteSize.X
+		local x = f.AbsolutePosition.X + f.AbsoluteSize.X + 8
+		if x + w > screenW then
+			local lx = f.AbsolutePosition.X - 8 - w
+			x = lx >= 0 and lx or (screenW - w - 4)
+		end
+		panel.Position = UDim2.fromOffset(x, f.AbsolutePosition.Y)
+		panel.Visible = true
+	end
+	S.conns[#S.conns + 1] = RunService.RenderStepped:Connect(syncPanel)
+	syncPanel()
 end
 
 local function openGui()
 	if S.open or not S.alive then return end
+	local pets = getPetsFrame()
+	if not pets then error("не найден список петов инвентаря (Library.GUI.Inventory.Main.Pets)") end
 	S.open = true
 	ui = {}
-	S.cells, S.chips = {}, {}
-	buildGui()
+	S.cells, S.chips, S.visible = {}, {}, {}
+	local okO, order = pcall(function() return inv.Gui.DisplayOrder end)
+	S.order = (okO and order or 0) + 1
+
+	-- открываем настоящий инвентарь
+	pcall(function() inv.Gui.Enabled = true end)
+
+	-- настоящий список скрываем, на его место ставим свой (такой же вид, но клик = выбрать пета)
+	pets.Visible = false
+	local scroll = Instance.new("ScrollingFrame")
+	scroll.Name = "AutoEnchantPets"
+	for _, p in ipairs(COPY_PROPS) do
+		pcall(function() scroll[p] = pets[p] end)
+	end
+	scroll.CanvasSize = UDim2.new()
+	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	scroll.Visible = true
+	local list = pets:FindFirstChildOfClass("UIListLayout")
+	if list then
+		list:Clone().Parent = scroll
+	else
+		new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 20) }, scroll)
+	end
+	local pad = pets:FindFirstChildOfClass("UIPadding")
+	if pad then pad:Clone().Parent = scroll end
+	S.sections = {
+		normal = createSection("Normal", pets:FindFirstChild("Normal"), scroll),
+		titanic = createSection("Titanic", pets:FindFirstChild("Titanic"), scroll),
+	}
+	scroll.Parent = pets.Parent
+	S.scroll = scroll
+
+	S.emptyLbl = label(pets.Parent, {
+		Name = "AutoEnchantEmpty", Text = "No pets available\nfor enchanting", AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(0.8, 0, 0, 56), MaxTextSize = 20, Visible = false,
+	})
+
+	buildPanel()
+
+	-- подписки: прокрутка, поиск инвентаря, изменение петов, закрытие инвентаря
+	S.conns[#S.conns + 1] = scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(maybeLoadMore)
+	S.conns[#S.conns + 1] = scroll:GetPropertyChangedSignal("AbsoluteCanvasSize"):Connect(maybeLoadMore)
+	local qb = getQueryBox()
+	if qb then
+		S.conns[#S.conns + 1] = qb:GetPropertyChangedSignal("Text"):Connect(function()
+			S.qtoken += 1
+			local mine = S.qtoken
+			task.delay(0.15, function()
+				if mine == S.qtoken and S.open then rebuildPets(false) end
+			end)
+		end)
+	end
+	S.conns[#S.conns + 1] = Library.Signal.Fired("Stat Changed"):Connect(function(stat)
+		if stat == "Pets" then schedulePets() end
+	end)
+	S.conns[#S.conns + 1] = inv.Gui:GetPropertyChangedSignal("Enabled"):Connect(function()
+		if not inv.Gui.Enabled then _G.AutoEnchantGui = false end   -- закрыли инвентарь крестиком
+	end)
+
 	poolList(true)            -- убираем петов, которых уже нет
-	populatePets()            -- карточки; выделение берётся из сохранённого пула
-	refreshInfo()
+	rebuildPets(false)
 	refreshChips()
 	updateStartButton()
 	setStatus(S.status, S.statusColor)
@@ -851,12 +1077,25 @@ end
 
 -- закрытие окна НЕ останавливает энчант: он идёт, пока не нажат Stop
 local function closeGui()
-	if not S.open then return end
+	if not (S.open or S.scroll or S.gui) then return end
 	S.open = false
+	for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
+	S.conns = {}
 	pcall(function() Library.InfoOverlay.Remove() end)
 	restoreOverlays()
+	if S.scroll then pcall(function() S.scroll:Destroy() end) end
+	if S.emptyLbl then pcall(function() S.emptyLbl:Destroy() end) end
 	if S.gui then pcall(function() S.gui:Destroy() end) end
-	S.gui, S.cells, S.chips, ui = nil, {}, {}, {}
+	S.scroll, S.sections, S.emptyLbl, S.gui = nil, nil, nil, nil
+	S.cells, S.chips, S.visible, ui = {}, {}, {}, {}
+
+	-- возвращаем настоящий список инвентаря и закрываем сам инвентарь (если он ещё открыт)
+	local pets = getPetsFrame()
+	if pets then pets.Visible = true end
+	pcall(function() Library.Signal.Fire("Lock Changed") end)   -- игра сама обновит свой список
+	pcall(function()
+		if inv.Gui.Enabled then inv.Gui.Enabled = false end
+	end)
 end
 
 --------------------------------------------------------------------------------
