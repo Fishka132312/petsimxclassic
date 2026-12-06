@@ -1,4 +1,4 @@
---------------------------------------------------------------------------------ыы22qsdadasdasdsadadsa
+--------------------------------------------------------------------------------ыы22
 -- CONFIG
 --------------------------------------------------------------------------------
 local CONFIG = {
@@ -357,19 +357,6 @@ function EggTools.AutoLearn(eggId)
 	Captured.method = "InvokeServer"
 	Captured.args = table.pack((type(eggId) == "string" and eggId ~= "") and eggId or "", false, false)
 
-	-- position among same-named siblings (for checking against a manual capture)
-	local idx = "?"
-	pcall(function()
-		local same = 0
-		for _, c in ipairs(remote.Parent:GetChildren()) do
-			if c.ClassName == remote.ClassName and c.Name == remote.Name then
-				same += 1
-				if c == remote then idx = tostring(same) end
-			end
-		end
-	end)
-	warn("[Eggs] remote taken from Network cache (RemoteFunction #" .. idx .. ")")
-	notify("Remote found automatically")
 	return true
 end
 
