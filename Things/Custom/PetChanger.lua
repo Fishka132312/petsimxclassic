@@ -1836,7 +1836,27 @@ local function getQueryBox()
 	return nil
 end
 
+-- AutoEnchant opens the same inventory window and fills it with its own cells:
+-- while it is open this is NOT the normal inventory, so the changer must stay idle
+local function autoEnchantOpen()
+	if _G.AutoEnchantGui == true then
+		return true
+	end
+	local ok, res = pcall(function()
+		local g = PlayerGui:FindFirstChild("AutoEnchantGui")
+		if not g then
+			return false
+		end
+		local panel = g:FindFirstChild("Panel")
+		return panel ~= nil and panel.Visible
+	end)
+	return ok and res == true
+end
+
 local function inventoryOpen()
+	if autoEnchantOpen() then
+		return false
+	end
 	local ok, res = pcall(function()
 		return invGui.Gui.Enabled
 	end)
