@@ -1,4 +1,4 @@
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----ку
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----куку
 local CheatName = "Evade"
 
 local Players = game:GetService("Players")
@@ -907,13 +907,6 @@ local AutoPage = Window:Page({
 
 local CraftSection = AutoPage:Section({ Name = "Crafting", Side = 1, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/crafting.png" })
 
-local CraftInfo = CraftSection:Paragraph({
-	Name = "Status",
-	Text = "Golden: the remote is found automatically. Rainbow: do one craft manually (for now)."
-})
-
-CraftSection:Divider()
-
 local AutoGoldenToggle = CraftSection:Toggle({
 	Name = "Auto Golden",
 	Tooltip = "Crafts golden pets in the Golden Machine (5-6 same pets)",
@@ -934,7 +927,7 @@ local AutoRainbowToggle = CraftSection:Toggle({
 	end
 })
 
--- Статус Remote + синхронизация тогглов с переменными
+-- Синхронизация тогглов с переменными
 -- (переменные могут меняться клавишами Z / X внутри скриптов крафта)
 -- Тоггл меняем ТОЛЬКО если переменную изменил сам скрипт, а не по сравнению с Library.Flags
 task.spawn(function()
@@ -945,11 +938,6 @@ task.spawn(function()
 	while true do
 		task.wait(1)
 
-		local golden = genv.__AutoGolden
-		local rainbow = genv.__AutoRainbow
-		local text = "Golden: " .. ((golden and golden.remote) and "remote found" or "NOT found")
-			.. "\nRainbow: " .. ((rainbow and rainbow.remote) and "remote learned" or "NOT learned")
-		pcall(function() CraftInfo:SetText(text) end)
 
 		local g = _G.AutoGoldenCraft and true or false
 		if g ~= lastG then
