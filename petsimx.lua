@@ -1,4 +1,4 @@
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----вф
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----вфda
 local CheatName = "Evade"
 
 local Players = game:GetService("Players")
@@ -571,6 +571,40 @@ HitsPerPetSlider = FarmSettings:Slider({
 	Decimals = 1,
 	Callback = function(Value)
 		setCfg("HitsPerPet", math.floor(Value))
+	end
+})
+
+local FARM_MODES = {
+	["Nearest"] = "Nearest",
+	["Biggest first"] = "Biggest",
+	["Smallest first"] = "Smallest",
+	["Hop (test)"] = "Hop",
+}
+
+FarmSettings:Dropdown({
+	Name = "Farm mode",
+	Tooltip = "Nearest = closest coins. Biggest/Smallest first = by coin health. Hop = each pet hits a coin briefly, then jumps to the next one",
+	Flag = "FarmMode",
+	Items = { "Nearest", "Biggest first", "Smallest first", "Hop (test)" },
+	Default = "Nearest",
+	Multi = false,
+	Callback = function(Value)
+		local mode = FARM_MODES[normalize(Value)[1] or ""]
+		if mode then setCfg("Mode", mode) end
+	end
+})
+
+FarmSettings:Slider({
+	Name = "Hop time",
+	Tooltip = "Hop mode: seconds a pet hits one coin before jumping to the next. For fast hopping also lower Assign interval",
+	Flag = "FarmHopTime",
+	Min = 0.05,
+	Max = 2,
+	Default = math.clamp(cfgDefault("HopTime", 0.3), 0.05, 2),
+	Decimals = 0.05,
+	Suffix = " s",
+	Callback = function(Value)
+		setCfg("HopTime", Value)
 	end
 })
 
