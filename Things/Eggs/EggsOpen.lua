@@ -1,4 +1,4 @@
---------------------------------------------------------------------------------ыы22
+--------------------------------------------------------------------------------ыы22www
 -- CONFIG
 --------------------------------------------------------------------------------
 local CONFIG = {
@@ -20,6 +20,7 @@ local CONFIG = {
 	MoneyPoll        = 0.5,  -- how often (sec) to check the balance while waiting for money
 	MoneyMargin      = 1.01, -- wait until balance >= price * amount * this (the price on the egg is rounded)
 	MoneyWords       = { "enough", "afford", "insufficient", "not enough", "need more", "too poor" }, -- parts of the server's "no money" message (lowercase)
+	UseCaptureHook   = false, -- old way: hook __namecall and learn the remote from a manual egg opening. Not needed anymore: we call Network.Invoke("Buy Egg", ...) like the game does
 }
 
 --------------------------------------------------------------------------------
@@ -87,7 +88,7 @@ local function rebuildNames()
 	for k in pairs(set) do EggNames[k] = true end
 end
 
-if not env.__EggHookV2 then
+if CONFIG.UseCaptureHook and not env.__EggHookV2 then
 	if hookmetamethod and getnamecallmethod and newcclosure and checkcaller then
 		env.__EggHookV2 = true
 		local oldNamecall
@@ -225,7 +226,8 @@ end
 
 -- Whether the remote has been captured (true/false) and with which egg
 function EggTools.IsLearned()
-	return Captured.remote ~= nil and Captured.args ~= nil
+	if Captured.remote ~= nil and Captured.args ~= nil then return true end
+	return resolveNetwork() ~= nil
 end
 
 function EggTools.GetLearnedEgg()
@@ -252,7 +254,22 @@ function EggTools.OpenOnce(eggId, amount)
 	end
 	amount = tonumber(amount) or 1
 
-	-- main path: repeat the captured call
+	-- main path: the game's own Network.Invoke("Buy Egg", egg, triple, octuple).
+	-- The game itself finds the (encrypted) remote by this readable name, so nothing has to be learned.
+	local net = resolveNetwork()
+	if net then
+		local ok, a, b = pcall(net.Invoke, "Buy Egg", eggId, amount == 3, amount == 8)
+		if ok then
+			-- Invoke may return nothing at all: only an explicit false counts as a refusal
+			if a == false then return false, b or "server refused" end
+			return true, b
+		end
+		if not (Captured.remote and Captured.args) then
+			return false, tostring(a)
+		end
+	end
+
+	-- fallback: repeat a captured call (only if UseCaptureHook is on and an egg was opened manually)
 	if Captured.remote and Captured.args then
 		local args = buildArgs(eggId, amount)
 		local remote, method = Captured.remote, Captured.method
@@ -268,14 +285,7 @@ function EggTools.OpenOnce(eggId, amount)
 		return true, res[3]
 	end
 
-	-- fallback path: the game's Network.Invoke
-	local net = resolveNetwork()
-	if not net then
-		return false, "Remote not learned: open any egg manually once"
-	end
-	local ok, success, msg = pcall(net.Invoke, "Buy Egg", eggId, amount == 3, amount == 8)
-	if not ok then return false, tostring(success) end
-	return success and true or false, msg
+	return false, "Network.Invoke not found"
 end
 
 local AutoOpen = {
