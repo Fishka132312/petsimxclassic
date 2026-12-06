@@ -1312,6 +1312,22 @@ local PetsChangerToggle = CustomPetsSection:Toggle({
 	end
 })
 
+CustomPetsSection:Button({
+	Name = "Chances",
+	Tooltip = "Opens the egg chances panel (luck, Golden / Rainbow / Shiny / Dark Matter %, favourite pet)",
+	Callback = function()
+		if _G.PetsChancesGui == nil then
+			Library:Notification({
+				Title = "Chances",
+				Description = "PetChanger.lua not loaded. Check console (F9)",
+				Duration = 4
+			})
+			return
+		end
+		_G.PetsChancesGui = not _G.PetsChancesGui
+	end
+})
+
 local hoverboardsBusy = false
 CustomPetsSection:Button({
 	Name = "Unlock Hoverboards",
