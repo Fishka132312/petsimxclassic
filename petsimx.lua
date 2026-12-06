@@ -1,4 +1,4 @@
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----ыыы
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----ыыыййй
 local CheatName = "Evade"
 
 local Players = game:GetService("Players")
@@ -19,6 +19,7 @@ local scripts = {
   'Auto/AutoGolden.lua',
   'Auto/AutoRainbow.lua',
   'Auto/AutoIndex.lua',
+  'Auto/AutoEnchant.lua',
   'Auto/AutoRankRewards.lua',
   'Misc/AntiLag.lua',
   'Misc/AntiLagDa.lua',
@@ -1079,6 +1080,47 @@ task.spawn(function()
 		if vp ~= lastVip then
 			lastVip = vp
 			pcall(function() AutoVipToggle:Set(vp) end)
+		end
+	end
+end)
+
+local EnchantSection = AutoPage:Section({ Name = "Enchant", Side = 2 })
+
+EnchantSection:Paragraph({
+	Name = "Auto Enchant",
+	Text = "Opens a pet picker: choose up to 3 pets and any enchants, the script enchants them for you."
+})
+
+EnchantSection:Divider()
+
+local AutoEnchantToggle = EnchantSection:Toggle({
+	Name = "Auto Enchant",
+	Tooltip = "Opens the Auto Enchant window (pick pets and enchants there)",
+	Flag = "AutoEnchantGui",
+	Default = false,
+	Callback = function(Value)
+		_G.AutoEnchantGui = Value
+		if Value and not _G.AutoEnchant then
+			Library:Notification({
+				Title = "Auto Enchant",
+				Description = "AutoEnchant.lua not loaded. Check console (F9)",
+				Duration = 4
+			})
+		end
+	end
+})
+
+-- Синхронизация: окно закрывается крестиком или переменной - тоггл тоже выключается
+task.spawn(function()
+	local last = _G.AutoEnchantGui and true or false
+
+	while true do
+		task.wait(0.5)
+
+		local on = _G.AutoEnchantGui and true or false
+		if on ~= last then
+			last = on
+			pcall(function() AutoEnchantToggle:Set(on) end)
 		end
 	end
 end)
