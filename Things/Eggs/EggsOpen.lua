@@ -1,4 +1,4 @@
---------------------------------------------------------------------------------ыы22222
+--------------------------------------------------------------------------------ыы22й
 -- CONFIG
 --------------------------------------------------------------------------------
 local CONFIG = {
@@ -87,9 +87,17 @@ local function rebuildNames()
 	for k in pairs(set) do EggNames[k] = true end
 end
 
-if not env.__EggHookV2 then
+-- все вызовы с названием яйца первым аргументом (и "можно ли открыть?", и настоящая покупка) складываем в список кандидатов;
+-- настоящей покупкой считается тот вызов, после которого игра запустила анимацию ("Opening Egg")
+local Cands = env.__EggCandV3
+if not Cands then
+	Cands = {}
+	env.__EggCandV3 = Cands
+end
+
+if not env.__EggHookV3 then
 	if hookmetamethod and getnamecallmethod and newcclosure and checkcaller then
-		env.__EggHookV2 = true
+		env.__EggHookV3 = true
 		local oldNamecall
 		oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
 			local method = getnamecallmethod()
@@ -98,11 +106,17 @@ if not env.__EggHookV2 then
 					local first = ...
 					local names = env.__EggNamesV2
 					if type(first) == "string" and names and names[first] then
+						local packed = table.pack(...)
+						local list = env.__EggCandV3
+						if list then
+							list[#list + 1] = { remote = self, method = method, args = packed, t = os.clock() }
+							if #list > 12 then table.remove(list, 1) end
+						end
 						local c = env.__EggCapturedV2
-						if c then
+						if c and not c.confirmed then -- подтверждённый ремоут не затираем
 							c.remote = self
 							c.method = method
-							c.args = table.pack(...)
+							c.args = packed
 						end
 					end
 				end
@@ -312,6 +326,9 @@ function EggTools.AutoLearn(eggId)
 			local t = os.clock()
 			while not EggTools.IsLearned() and os.clock() - t < 0.6 do task.wait(0.05) end
 		end
+		if EggTools.IsLearned() and EggTools.TryConfirm then
+			EggTools.TryConfirm(egg:GetAttribute("ID"), 1, nil, true)
+		end
 	end)
 	local r = getRoot()
 	if r then r.CFrame = home end
@@ -330,6 +347,7 @@ function EggTools.OpenOnce(eggId, amount)
 	if Captured.remote and Captured.args then
 		local args = buildArgs(eggId, amount)
 		local remote, method = Captured.remote, Captured.method
+		local sb = EggTools.GetStartCount and EggTools.GetStartCount()
 		local res = table.pack(pcall(function()
 			return remote[method](remote, table.unpack(args, 1, args.n))
 		end))
@@ -338,6 +356,10 @@ function EggTools.OpenOnce(eggId, amount)
 		end
 		if method == "InvokeServer" and res[2] == false then
 			return false, res[3] or "server refused"
+		end
+		-- ремоут ещё не подтверждён анимацией: проверяем, что это именно покупка, а не "можно ли открыть?"
+		if not Captured.confirmed and EggTools.TryConfirm then
+			pcall(EggTools.TryConfirm, eggId, amount, sb)
 		end
 		return true, res[3]
 	end
@@ -394,6 +416,20 @@ end
 -- The game's real cooldown = the egg opening animation.
 -- We count "Opening Egg" (start) and "Done Opening Egg" (end) signals, so even an
 -- instant animation can't be missed and an OLD animation can't be mistaken for ours.
+-- анимация открытия началась в момент t0: настоящая покупка - самый свежий вызов-кандидат прямо перед ней
+local function confirmFromCandidates(t0)
+	local list = env.__EggCandV3
+	if not list then return end
+	for i = #list, 1, -1 do
+		local c = list[i]
+		if c.t <= t0 + 0.3 and c.t >= t0 - 4 then
+			Captured.remote, Captured.method, Captured.args = c.remote, c.method, c.args
+			Captured.confirmed = true
+			return
+		end
+	end
+end
+
 local startCount, doneCount = 0, 0
 local animStart, animDuration = nil, nil -- when the current animation started / how long the last one took
 local signalsHooked = false
@@ -405,6 +441,8 @@ local function hookSignals()
 		lib.Signal.Fired("Opening Egg"):Connect(function()
 			if _G.EggToolsGen == gen then
 				startCount = startCount + 1
+				local t0 = os.clock()
+				task.delay(0.3, function() confirmFromCandidates(t0) end)
 				animStart = os.clock()
 			end
 		end)
@@ -460,6 +498,58 @@ local function waitCooldown(startBefore, token)
 	end
 	waitAnimEnd(alive)
 	return started
+end
+
+local function tableCount(t) local n = 0 for _ in pairs(t) do n += 1 end return n end
+
+function EggTools.GetStartCount() return startCount end
+
+-- Проверка, что пойманный ремоут - именно покупка (после неё стартует анимация).
+-- Если нет - по очереди пробуем остальных кандидатов (самые свежие первыми) и берём тот, после которого пошла анимация.
+-- Нужны деньги и не кулдаун: иначе анимации не будет ни от какого ремоута (тогда остаёмся на последнем пойманном).
+function EggTools.TryConfirm(eggId, amount, sb, force)
+	if Captured.confirmed then return true end
+	if not Captured.remote or not signalsHooked or type(eggId) ~= "string" then return nil end
+	Captured.tries = Captured.tries or 0
+	if Captured.tries >= 3 and not force then return false end
+	Captured.tries += 1
+	amount = tonumber(amount) or 1
+
+	local function animStarted(before, wait)
+		local t = os.clock()
+		while os.clock() - t < wait do
+			if Captured.confirmed or startCount > before or isOpening() then return true end
+			task.wait(0.05)
+		end
+		return Captured.confirmed or startCount > before or isOpening()
+	end
+
+	if animStarted(sb or startCount, 0.8) then
+		Captured.confirmed = true
+		return true
+	end
+
+	local cur = { remote = Captured.remote, method = Captured.method, args = Captured.args }
+	local list = env.__EggCandV3 or {}
+	local tried = {}
+	for i = #list, 1, -1 do
+		local c = list[i]
+		local key = tostring(c.remote) .. "|" .. c.method
+		if not tried[key] and not (c.remote == cur.remote and c.method == cur.method) then
+			tried[key] = true
+			local b = startCount
+			Captured.remote, Captured.method, Captured.args = c.remote, c.method, c.args
+			local args = buildArgs(eggId, amount)
+			pcall(function() return c.remote[c.method](c.remote, table.unpack(args, 1, args.n)) end)
+			if animStarted(b, 0.8) then
+				Captured.confirmed = true
+				return true
+			end
+			Captured.remote, Captured.method, Captured.args = cur.remote, cur.method, cur.args
+			if tableCount(tried) >= 3 then break end
+		end
+	end
+	return false
 end
 
 --------------------------------------------------------------------------------
@@ -810,6 +900,41 @@ end
 EggTools.AutoOpen = AutoOpen
 EggTools.Config = CONFIG
 _G.EggTools = EggTools
+
+-- Диагностика: если игра покупает яйцо через Library.Network, печатаем в консоль название вызова (например [Eggs] Network.Invoke Buy Egg ...)
+function EggTools.InstallNetLog()
+	if env.__EggNetLogV1 then return end
+	if not (hookfunction and newcclosure and checkcaller) then env.__EggNetLogV1 = true return end
+	local net = pickNetwork(getLib())
+	if not net then return end
+	env.__EggNetLogV1 = true
+	for _, fname in ipairs({ "Invoke", "Fire" }) do
+		local f = net[fname]
+		if type(f) == "function" then
+			pcall(function()
+				local old
+				old = hookfunction(f, newcclosure(function(...)
+					if not checkcaller() then
+						local name, a = ...
+						local names = env.__EggNamesV2
+						if type(name) == "string" and type(a) == "string" and names and names[a] then
+							task.defer(print, "[Eggs] Network." .. fname .. ":", ...)
+						end
+					end
+					return old(...)
+				end))
+			end)
+		end
+	end
+end
+task.spawn(function()
+	local t = 0
+	while t < 30 and not env.__EggNetLogV1 do
+		pcall(EggTools.InstallNetLog)
+		task.wait(1)
+		t += 1
+	end
+end)
 
 --------------------------------------------------------------------------------
 -- 4. DISABLING THE EGG OPENING ANIMATION
