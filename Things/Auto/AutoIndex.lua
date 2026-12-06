@@ -1,4 +1,4 @@
--- LocalScript: IndexFarm v2 (fix удаления)
+-- LocalScript: IndexFarm v2 (fix удаления)йцуй
 -- Индекс: обычный пет -> golden (Golden Machine) -> rainbow (Rainbow Machine)
 -- Пока открывает яйца, следит за инвентарём и крафтит сам.
 --
@@ -42,6 +42,10 @@ local BOOTSTRAP_WAIT	= 180   -- сколько секунд ждать твоё 
 local MACHINE_AREA	= "Town" -- область с машинами Golden/Rainbow (если такой области нет - авто: первая область первого мира)
 local MACHINE_FAIL_COOLDOWN = 45 -- сколько секунд не пытаться снова дойти до машины после неудачи (фарм яиц при этом идёт дальше)
 local MACHINE_OFFSET	= 8	 -- на каком расстоянии от машины встаём (студы)
+
+-- автопоиск Remote (без телепорта к яйцу и без ручных действий)
+local AUTO_REMOTES      = true  -- true = Remote яиц/удаления/Golden/Rainbow/монет ищутся сами при старте (через Network). Хук остаётся запасным вариантом
+local QUIET             = true  -- true = никаких уведомлений/подсказок "сделай вручную" и никакой пошаговой подготовки с телепортами (если какой-то Remote не нашёлся - только запись в консоль). false = как раньше
 
 -- удаление ненужных петов (ТОЛЬКО тех, что выпали из яиц за этот запуск скрипта)
 local DELETE_JUNK        = true  -- включить авто-удаление
@@ -155,11 +159,209 @@ local function notify(text, dur)
 	end)
 end
 
+-- подсказки про ручное действие для поимки Remote: при QUIET = true молчат
+local function helpNotify(text, dur)
+	if QUIET then return end
+	notify(text, dur)
+end
+
 -- notification + GUI status: the script is waiting for a manual action
 local function prompt(text)
-	notify(text, 12)
+	helpNotify(text, 12)
 	setStatus("ACTION NEEDED: " .. text, true)
 end
+
+-- ===== АВТОПОИСК REMOTE (без телепортов, без ручных действий) =====
+-- Игра переименовывает ремоуты, а настоящие имена хранит в кэше Library.Network. У Network.Invoke / Network.Fire
+-- среди upvalue есть помощники _remoteFunction(name) / _remoteEvent(name): они возвращают настоящий ремоут по имени
+-- и не проходят античит-проверку. Известные имена пробуем напрямую, Golden/Rainbow ещё ищем по константам в GC.
+-- Сам Library.Network.Invoke для этого НЕ вызывается.
+local autoRemotes
+do -- отдельный блок, чтобы не раздувать число локальных переменных файла (лимит 200)
+local function dbgName(f)
+	local n
+	local okN, r = pcall(function() return debug.info(f, "n") end)
+	if okN then n = r end
+	if type(n) ~= "string" or n == "" then
+		local okI, info = pcall(debug.getinfo, f)
+		if okI and type(info) == "table" then n = info.name end
+	end
+	return n
+end
+
+local function findHelper(carrier, wantName)
+	if type(carrier) ~= "function" or not debug.getupvalues then return nil end
+	local okU, ups = pcall(debug.getupvalues, carrier)
+	if not okU or type(ups) ~= "table" then return nil end
+	for _, f in pairs(ups) do
+		if type(f) == "function" and dbgName(f) == wantName then return f end
+	end
+	return nil
+end
+
+-- вызов помощника с таймаутом: неизвестное имя может не вернуть nil, а зависнуть
+local function safeResolve(helper, name)
+	local result, done = nil, false
+	local th = task.spawn(function()
+		local ok, r = pcall(helper, name)
+		if ok and typeof(r) == "Instance" then result = r end
+		done = true
+	end)
+	local t0 = os.clock()
+	while not done and os.clock() - t0 < 1 do task.wait() end
+	if not done then pcall(task.cancel, th) end
+	return result
+end
+
+local function resolveFirst(helper, names, className)
+	for _, n in ipairs(names) do
+		local r = safeResolve(helper, n)
+		if r and r:IsA(className) then return r, n end
+	end
+	return nil
+end
+
+local BAD_NAME = { "get ", "odds", "info", "data", "cost", "check", "remaining", "unlock", "claim" }
+local function badName(name)
+	local l = name:lower()
+	for _, b in ipairs(BAD_NAME) do
+		if l:find(b, 1, true) then return true end
+	end
+	return false
+end
+
+-- константы-строки всех функций GC, подходящих под фильтр
+local function scanStrings(funcFilter, strFilter)
+	if not getgc or not debug.getconstants then return {} end
+	local okG, funcs = pcall(getgc, false)
+	if not okG or type(funcs) ~= "table" then return {} end
+	local out, seen = {}, {}
+	for i, f in ipairs(funcs) do
+		if type(f) == "function" then
+			local okC, cons = pcall(debug.getconstants, f)
+			if okC and type(cons) == "table" and funcFilter(cons) then
+				for _, c in pairs(cons) do
+					if type(c) == "string" and #c >= 4 and #c <= 60 and not seen[c] and strFilter(c:lower()) then
+						seen[c] = true
+						out[#out + 1] = c
+					end
+				end
+			end
+		end
+		if i % 3000 == 0 then task.wait() end
+	end
+	return out
+end
+
+-- Golden/Rainbow: функция, которая ставит Variables.UsingMachine и вызывает Network.Invoke("<имя>", ...)
+local function scanMachine(helper, word)
+	local names = scanStrings(function(cons)
+		for _, c in pairs(cons) do
+			if c == "UsingMachine" then return true end
+		end
+		return false
+	end, function(l) return l:find(word, 1, true) ~= nil and not badName(l) end)
+	for _, n in ipairs(names) do
+		local r = safeResolve(helper, n)
+		if r and r:IsA("RemoteFunction") then return r, n end
+	end
+	return nil
+end
+
+-- монеты: запасной поиск по слову "coin" (берём только однозначный вариант)
+local function scanCoin(rfHelper, reHelper, needRF, needRE)
+	local names = scanStrings(function() return true end, function(l)
+		return l:find("coin", 1, true) ~= nil and not badName(l)
+	end)
+	local rfs, res = {}, {}
+	for _, n in ipairs(names) do
+		if needRF and rfHelper then
+			local r = safeResolve(rfHelper, n)
+			if r and r:IsA("RemoteFunction") then rfs[#rfs + 1] = { r = r, n = n } end
+		end
+		if needRE and reHelper then
+			local r = safeResolve(reHelper, n)
+			if r and r:IsA("RemoteEvent") then res[#res + 1] = { r = r, n = n } end
+		end
+	end
+	local function pick(list, pref)
+		for _, c in ipairs(list) do
+			if c.n:lower():find(pref, 1, true) then return c end
+		end
+		return #list == 1 and list[1] or nil
+	end
+	return pick(rfs, "join"), pick(res, "farm")
+end
+
+autoRemotes = function()
+	if not AUTO_REMOTES then return end
+	local net = Library.Network
+	if type(net) ~= "table" then return end
+	local rfHelper = findHelper(net.Invoke, "_remoteFunction")
+	local reHelper = findHelper(net.Fire, "_remoteEvent")
+	if not (rfHelper or reHelper) then
+		warn("[IndexFarm] автопоиск Remote: помощник _remoteFunction/_remoteEvent не найден (нужен debug.getupvalues/debug.info)")
+		return
+	end
+
+	local found, missing = {}, {}
+	local function mark(field, r, n)
+		if r then
+			state[field] = r
+			found[#found + 1] = field .. "=" .. tostring(n)
+		else
+			missing[#missing + 1] = field
+		end
+	end
+
+	-- яйца
+	if not remoteOk(state.eggRemote) then
+		local r, n = nil, nil
+		if rfHelper then r, n = resolveFirst(rfHelper, { "Buy Egg" }, "RemoteFunction") end
+		mark("eggRemote", r, n)
+		if r then state.eggMethod = "InvokeServer" end
+	end
+	-- удаление петов
+	if state.needs.delete and not remoteOk(state.deleteRemote) then
+		local r, n = nil, nil
+		if rfHelper then r, n = resolveFirst(rfHelper, { "Delete Several Pets" }, "RemoteFunction") end
+		mark("deleteRemote", r, n)
+	end
+	-- машины
+	if state.needs.golden and not remoteOk(state.goldRemote) then
+		local r, n = nil, nil
+		if rfHelper then
+			r, n = resolveFirst(rfHelper, { "Use Golden Machine" }, "RemoteFunction")
+			if not r then r, n = scanMachine(rfHelper, "gold") end
+		end
+		mark("goldRemote", r, n)
+	end
+	if state.needs.rainbow and not remoteOk(state.rainbowRemote) then
+		local r, n = nil, nil
+		if rfHelper then
+			r, n = resolveFirst(rfHelper, { "Use Rainbow Machine" }, "RemoteFunction")
+			if not r then r, n = scanMachine(rfHelper, "rainbow") end
+		end
+		mark("rainbowRemote", r, n)
+	end
+	-- монеты
+	if state.needs.coin and not (remoteOk(state.coinRF) and remoteOk(state.coinRE)) then
+		local rf, re, rfN, reN = nil, nil, nil, nil
+		if rfHelper and not remoteOk(state.coinRF) then rf, rfN = resolveFirst(rfHelper, { "Join Coin" }, "RemoteFunction") end
+		if reHelper and not remoteOk(state.coinRE) then re, reN = resolveFirst(reHelper, { "Farm Coin" }, "RemoteEvent") end
+		local needRF, needRE = not rf and not remoteOk(state.coinRF), not re and not remoteOk(state.coinRE)
+		if needRF or needRE then
+			local sRF, sRE = scanCoin(rfHelper, reHelper, needRF, needRE)
+			if sRF then rf, rfN = sRF.r, sRF.n end
+			if sRE then re, reN = sRE.r, sRE.n end
+		end
+		if not remoteOk(state.coinRF) then mark("coinRF", rf, rfN) end
+		if not remoteOk(state.coinRE) then mark("coinRE", re, reN) end
+	end
+
+	print("[IndexFarm] автопоиск Remote: найдено [" .. table.concat(found, ", ") .. "] не найдено [" .. table.concat(missing, ", ") .. "]")
+end
+end -- do
 
 local VARIANT_EN = { "normal", "golden", "rainbow" }
 
@@ -995,7 +1197,7 @@ local function flushDeletes(force)
 	if not remoteOk(state.deleteRemote) and state.deleteDirectFailed and not DRY_RUN then
 		if os.clock() - state.deleteHintAt > 60 then
 			state.deleteHintAt = os.clock()
-			notify("Auto-delete needs the delete remote: manually delete ONE unneeded pet (Inventory > Trash > select > Delete > confirm). The farm keeps running.", 10)
+			helpNotify("Auto-delete needs the delete remote: manually delete ONE unneeded pet (Inventory > Trash > select > Delete > confirm). The farm keeps running.", 10)
 		end
 		return
 	end
@@ -1065,7 +1267,7 @@ local function flushDeletes(force)
 			-- прямой вызов не сработал: ждём ручное удаление (хук поймает Remote), uid остаются в списке
 			state.deleteDirectFailed = true
 			state.deleteHintAt = os.clock()
-			notify("Auto-delete needs the delete remote: manually delete ONE unneeded pet (Inventory > Trash > select > Delete > confirm). The farm keeps running.", 10)
+			helpNotify("Auto-delete needs the delete remote: manually delete ONE unneeded pet (Inventory > Trash > select > Delete > confirm). The farm keeps running.", 10)
 			break
 		end
 
@@ -1074,7 +1276,7 @@ local function flushDeletes(force)
 			state.deleteRemote = nil
 			state.deleteDirectFailed = true
 			state.deleteHintAt = os.clock()
-			notify("The delete remote deleted nothing and was reset: manually delete ONE unneeded pet to learn it again.", 10)
+			helpNotify("The delete remote deleted nothing and was reset: manually delete ONE unneeded pet to learn it again.", 10)
 			break
 		end
 
@@ -2485,11 +2687,12 @@ end
 local function main()
 	state.running = true
 	setStatus("Starting...")
+	autoRemotes()
 	if CURRENCY_FARM.ENABLED and not BOOTSTRAP and not CF.ready() then
 		prompt("Click any coin ONCE so I can catch the coin remotes for currency farming")
 	end
 
-	if BOOTSTRAP then
+	if BOOTSTRAP and not QUIET then
 		local okB, errB = pcall(GUIDED_SETUP and bootstrapGuided or bootstrap)
 		if not okB then setStatus("Setup error: " .. tostring(errB)) end
 		if not (state.active and state.running) then return end
