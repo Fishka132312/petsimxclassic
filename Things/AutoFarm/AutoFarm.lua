@@ -1,4 +1,4 @@
---------------------------------------------------------------------------------вв
+--------------------------------------------------------------------------------ввda
 -- AUTOFARM v2 + выбор типов монет (AutoFarm.SetCoinTypes)в
 -- Changes compared to the old version (based on the game's Coins/Pets/Select Pets scripts):
 --  1. Remotes are called through the game's own Library.Network ("Join Coin" / "Farm Coin"),
@@ -46,12 +46,15 @@ local CONFIG = {
 	LoopInterval   = 0.2,    -- fallback assignment loop (the main trigger is event-based)
 	HitInterval    = 0.1,    -- how often to send hits when they are needed
 	HitsPerPet     = 1,      -- сколько ударов на пета за один тик (2-3 = ломает быстрее, но больше нагрузка на сервер)
+	Mode           = "Nearest", -- "Nearest" (ближайшие) | "Biggest" (от самых больших) | "Smallest" (от самых маленьких) | "Hop" (тест: пет бьёт монету HopTime сек и сразу прыгает на следующую)
+	HopTime        = 0.3,    -- Hop: сколько секунд бить одну монету до переключения
+	ManualHold     = 20,     -- сколько секунд не трогать петов, которых ты сам отправил кликом на монету (если она не сломалась раньше)
 	InstantHit     = true,   -- ударить сразу, как сервер принял пета (не ждать следующего тика)
 	FastRelease    = true,   -- как только Health <= 0 - сразу брать следующую монету, не ждать пока эта исчезнет
 	StallResume    = 2.5,    -- sec without Health dropping -> start sending hits again
 	SendDelay      = 0.01,   -- delay between assignments
 	TravelGrace    = 10,     -- sec for travel: the coin is not dropped while Health hasn't changed
-	StuckTimeout   = 6,      -- sec without Health change after combat started -> release the coin
+	StuckTimeout   = 3,      -- sec without Health change after combat started -> release the coin
 	MaxAssignTime  = 15,     -- sec per coin without a Health attribute
 	RejectCooldown = 5,      -- sec a rejected coin is skipped
 	RejectMsgCooldown = 20,  -- same, if the server returned a text reason
@@ -626,6 +629,9 @@ end
 local assignments = {}
 local Learn = { stalls = 0, needRepeat = true } -- true = бить постоянно, как в старой версии
 local Radius = { current = nil, lastProbe = 0 }
+local manualPets = {}                          -- [petId] = { coin, untilT }: петы, которых отправил вручную игрок
+local maxHp   = setmetatable({}, { __mode = "k" }) -- [coin] = макс. увиденное здоровье (для режимов Biggest/Smallest)
+local lastHop = setmetatable({}, { __mode = "k" }) -- [coin] = когда пет последний раз прыгнул с неё (режим Hop)
 
 local function baseRadius()
 	if CONFIG.SearchRadius ~= "auto" then return CONFIG.SearchRadius end
@@ -673,6 +679,7 @@ local function sendPets(coin, a, pets, isExtra)
 			for _, id in ipairs(acc) do a.pets[#a.pets + 1] = id end
 			if not a.accepted then
 				a.accepted = true
+				a.acceptedAt = now
 				a.lastProgress = now
 				a.lastHealth = coin:GetAttribute("Health")
 			end
@@ -762,6 +769,7 @@ local PetController = {}
 
 function PetController.Reset()
 	assignments = {}
+	table.clear(manualPets)
 end
 
 local function trackProgress(coin, a, now)
@@ -795,6 +803,10 @@ function PetController.Distribute(locations)
 			release = true
 		elseif not typeAllowed(coin) then
 			release = true
+		elseif CONFIG.Mode == "Hop" and a.accepted
+			and now - (a.acceptedAt or now) >= (tonumber(CONFIG.HopTime) or 0.3) then
+			release = true -- без штрафа: просто прыгаем на следующую монету
+			lastHop[coin] = now
 		else
 			local hp = trackProgress(coin, a, now)
 			if hp ~= nil and hp <= 0 then
@@ -822,6 +834,17 @@ function PetController.Distribute(locations)
 		end
 	end
 
+	-- петы, которых игрок отправил кликом вручную: не трогаем, пока та монета жива
+	for petId, m in pairs(manualPets) do
+		local c = m.coin
+		local hp = c.Parent and c:GetAttribute("Health")
+		if now > m.untilT or not c.Parent or (hp ~= nil and hp <= 0) then
+			manualPets[petId] = nil
+		else
+			busy[petId] = true
+		end
+	end
+
 	local free = {}
 	for _, p in ipairs(pets) do
 		if not busy[p.id] then free[#free + 1] = p end
@@ -836,7 +859,12 @@ function PetController.Distribute(locations)
 		probeRadius = radius * CONFIG.ProbeFactor
 	end
 
-	local list = CoinManager.GetCoins(locations, origin, probeRadius or radius, assignments)
+	local skipSet = assignments
+	if next(manualPets) then -- монету, которую ломаешь вручную, автофарм не берёт
+		skipSet = table.clone(assignments)
+		for _, m in pairs(manualPets) do skipSet[m.coin] = true end
+	end
+	local list = CoinManager.GetCoins(locations, origin, probeRadius or radius, skipSet)
 	local targets, probed = {}, false
 	for _, item in ipairs(list) do
 		if item.dist <= radius then
@@ -848,6 +876,30 @@ function PetController.Distribute(locations)
 		end
 	end
 	if probeRadius and not probed then Radius.lastProbe = now end
+
+	-- порядок монет по режиму
+	local mode = CONFIG.Mode
+	if mode == "Biggest" or mode == "Smallest" then
+		for _, item in ipairs(targets) do
+			local hp = item.coin:GetAttribute("Health")
+			if type(hp) == "number" and hp > (maxHp[item.coin] or 0) then maxHp[item.coin] = hp end
+			item.size = maxHp[item.coin] or 0
+		end
+		local big = mode == "Biggest"
+		table.sort(targets, function(x, y)
+			if x.size ~= y.size then
+				if big then return x.size > y.size end
+				return x.size < y.size
+			end
+			return x.dist < y.dist
+		end)
+	elseif mode == "Hop" then -- сначала те, с которых прыгали давнее всего
+		table.sort(targets, function(x, y)
+			local lx, ly = lastHop[x.coin] or 0, lastHop[y.coin] or 0
+			if lx ~= ly then return lx < ly end
+			return x.dist < y.dist
+		end)
+	end
 
 	-- 3) pet <-> coin: for each coin (nearest first) take the closest free pet
 	local idx = 0
@@ -1071,6 +1123,68 @@ function AutoFarm.SetCoinTypes(types)
 	end
 
 	TypeFilter.groups = (n > 0) and groups or nil
+end
+
+-- Игрок сам кликнул монету: сервер перекинул этих петов на неё, старые запросы автофарма для них мертвы.
+-- Выкидываем их из наших назначений и сразу раздаём остальных петов заново.
+function AutoFarm.OnManualJoin(cid, pets)
+	if not AutoFarm.Enabled or type(pets) ~= "table" then return end
+	cid = tostring(cid)
+	local petSet, any = {}, false
+	for _, id in pairs(pets) do petSet[tostring(id)] = true; any = true end
+	if not any then return end
+
+	local target
+	for coin in pairs(CoinManager.AllCoins) do
+		if coinId(coin) == cid then target = coin break end
+	end
+	local holdUntil = os.clock() + (tonumber(CONFIG.ManualHold) or 20)
+	for coin, a in pairs(assignments) do
+		if coin ~= target then
+			local keep = {}
+			for _, id in ipairs(a.pets) do
+				if not petSet[id] then keep[#keep + 1] = id end
+			end
+			a.pets = keep
+			for id in pairs(petSet) do a.pending[id] = nil end
+			if #a.pets == 0 and next(a.pending) == nil then assignments[coin] = nil end
+		end
+	end
+	if target then
+		for id in pairs(petSet) do manualPets[id] = { coin = target, untilT = holdUntil } end
+	end
+	task.defer(function()
+		if AutoFarm.Enabled then pcall(PetController.Distribute, AutoFarm.Location) end
+	end)
+end
+
+-- хук только на ручные клики игрока (checkcaller() = false): запоминаем, каких петов он отправил и на какую монету
+_G.PetsManualJoin = function(...)
+	local af = _G.PetTools and _G.PetTools.AutoFarm
+	if af and af.OnManualJoin then af.OnManualJoin(...) end
+end
+if hookmetamethod and getnamecallmethod and newcclosure and checkcaller and not _G.PetsManualHooked then
+	_G.PetsManualHooked = true
+	local oldNC
+	oldNC = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+		if getnamecallmethod() == "InvokeServer" and not checkcaller() then
+			local a, b = ...
+			if type(a) == "string" and tonumber(a) and type(b) == "table"
+				and type(b[1]) == "string" and string.sub(b[1], 1, 2) == "id"
+			then
+				local h = _G.PetsManualJoin
+				if h then task.defer(h, a, table.clone(b)) end
+			end
+		end
+		return oldNC(self, ...)
+	end))
+end
+
+-- режимы: "Nearest" | "Biggest" | "Smallest" | "Hop"
+function AutoFarm.SetMode(mode)
+	CONFIG.Mode = mode
+	table.clear(lastHop)
+	if AutoFarm.Enabled then AutoFarm.Restart() end
 end
 
 _G.PetTools = {
