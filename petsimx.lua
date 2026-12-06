@@ -1,4 +1,4 @@
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----вфda
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----вфвфвфвфв111
 local CheatName = "Evade"
 
 local Players = game:GetService("Players")
@@ -647,7 +647,7 @@ local EggSection = EggsPage:Section({ Name = "Egg Opener", Side = 1, Icon = "htt
 
 local EggInfo = EggSection:Paragraph({
 	Name = "Status",
-	Text = "Open any egg manually once so the script learns the remote."
+	Text = "The script learns the egg remote by itself on the first open (it simulates one purchase at the egg)."
 })
 
 EggSection:Divider()
@@ -827,7 +827,7 @@ task.spawn(function()
 			local learned = tools.GetLearnedEgg()
 			local text = learned
 				and ("Remote learned (" .. tostring(learned) .. ")")
-				or "Remote NOT learned: open any egg manually once"
+				or "Remote not learned yet (learns automatically on first open)"
 			if tools.AutoOpen.Enabled then
 				text = text .. "\nOpened: " .. tostring(tools.AutoOpen.Opened)
 			end
