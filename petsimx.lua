@@ -1,4 +1,4 @@
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----куку
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----ыыы
 local CheatName = "Evade"
 
 local Players = game:GetService("Players")
@@ -19,6 +19,7 @@ local scripts = {
   'Auto/AutoGolden.lua',
   'Auto/AutoRainbow.lua',
   'Auto/AutoIndex.lua',
+  'Auto/AutoRankRewards.lua',
   'Misc/AntiLag.lua',
   'Misc/AntiLagDa.lua',
   'Custom/Teams.lua',
@@ -1027,6 +1028,57 @@ task.spawn(function()
 		if on ~= lastOn then
 			lastOn = on
 			pcall(function() AutoIndexToggle:Set(on) end)
+		end
+	end
+end)
+
+local RewardsSection = AutoPage:Section({ Name = "Rewards", Side = 1 })
+
+RewardsSection:Paragraph({
+	Name = "Rewards",
+	Text = "Collects Rank and VIP rewards automatically as soon as they are ready."
+})
+
+RewardsSection:Divider()
+
+local AutoRankToggle = RewardsSection:Toggle({
+	Name = "Auto Rank Reward",
+	Tooltip = "Collects the Rank reward every time its cooldown ends",
+	Flag = "AutoRankReward",
+	Default = false,
+	Callback = function(Value)
+		_G.AutoRankReward = Value
+	end
+})
+
+local AutoVipToggle = RewardsSection:Toggle({
+	Name = "Auto VIP Reward",
+	Tooltip = "Collects the VIP reward every time its cooldown ends",
+	Flag = "AutoVipReward",
+	Default = false,
+	Callback = function(Value)
+		_G.AutoVipReward = Value
+	end
+})
+
+-- Синхронизация: если переменную поменяли из консоли, тоггл тоже переключится
+task.spawn(function()
+	local lastRank = _G.AutoRankReward and true or false
+	local lastVip = _G.AutoVipReward and true or false
+
+	while true do
+		task.wait(1)
+
+		local rk = _G.AutoRankReward and true or false
+		if rk ~= lastRank then
+			lastRank = rk
+			pcall(function() AutoRankToggle:Set(rk) end)
+		end
+
+		local vp = _G.AutoVipReward and true or false
+		if vp ~= lastVip then
+			lastVip = vp
+			pcall(function() AutoVipToggle:Set(vp) end)
 		end
 	end
 end)
