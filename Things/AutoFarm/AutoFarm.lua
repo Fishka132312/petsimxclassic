@@ -1,4 +1,4 @@
---------------------------------------------------------------------------------ввda
+--------------------------------------------------------------------------------вввфвфвф
 -- AUTOFARM v2 + выбор типов монет (AutoFarm.SetCoinTypes)в
 -- Changes compared to the old version (based on the game's Coins/Pets/Select Pets scripts):
 --  1. Remotes are called through the game's own Library.Network ("Join Coin" / "Farm Coin"),
@@ -178,6 +178,9 @@ do
 end
 
 local Net = { useLibrary = Library ~= nil, libFails = 0, libOk = 0 }
+print("[Pets] канал связи: " .. (Net.useLibrary and "Library.Network (имена ремоутов не нужны)" or "Library не загрузился -> хук + автоклик"))
+local autoClickFn -- задаётся ниже (нужны монеты); делает один клик по монете сам
+local lastAutoClick = 0
 
 local function valid(inst)
 	return typeof(inst) == "Instance" and inst.Parent ~= nil
@@ -229,11 +232,38 @@ local function switchToHook()
 	installHook()
 end
 
+-- автопоиск ремоутов по имени (без ручного клика по монете)
+local autoFindTried = false
+local function autoFindRemotes()
+	for _, d in ipairs(ReplicatedStorage:GetDescendants()) do
+		local n = d.Name:lower()
+		if needRF() and d:IsA("RemoteFunction") and n == "join coin" then
+			_G.PetRF = d
+		elseif needRE() and d:IsA("RemoteEvent") and n == "farm coin" then
+			_G.PetRE = d
+		end
+	end
+	return not needRF() and not needRE()
+end
+
 local function remotesReady()
 	if Net.useLibrary then return true end
 	if not needRF() and not needRE() then
 		learnNotified = false
 		return true
+	end
+	if not autoFindTried then
+		autoFindTried = true
+		if autoFindRemotes() then
+			print("[Pets] ремоуты найдены автоматически: " .. _G.PetRF:GetFullName() .. " / " .. _G.PetRE:GetFullName())
+			return true
+		end
+		-- имена ремоутов в игре случайные и меняются каждый заход - по имени их не найти
+	end
+	-- вместо ручного клика: сами кликаем по монете, хук ловит настоящий вызов игры
+	if autoClickFn and os.clock() - lastAutoClick > 2 then
+		lastAutoClick = os.clock()
+		task.spawn(autoClickFn)
 	end
 	if not learnNotified then
 		learnNotified = true
@@ -562,7 +592,8 @@ function CoinManager.PrintTypes()
 end
 
 -- is the coin suitable for farming (what the server will surely accept)
-local function coinUsable(coin)
+local coinUsable
+coinUsable = function(coin)
 	if not coin.Parent then return false end
 	if coin:GetAttribute("IsFalling") == true then return false end
 	if CONFIG.RequireLanded and coin:GetAttribute("HasLanded") == false then return false end
@@ -572,6 +603,42 @@ local function coinUsable(coin)
 	if not model then return false end -- model not created by the game yet
 	if model:GetAttribute("PreventClick") then return false end -- locked zone
 	return true
+end
+
+-- АВТОКЛИК: эмулируем настоящий клик мышью по ближайшей монете на экране.
+-- Клик обрабатывает сам игровой скрипт -> он вызывает свой ремоут -> наш хук (checkcaller() = false) его запоминает.
+autoClickFn = function()
+	local ok, VIM = pcall(game.GetService, game, "VirtualInputManager")
+	local cam = Workspace.CurrentCamera
+	local origin = getRootPos()
+	if not ok or not VIM or not cam or not origin then return end
+
+	local best, bestD
+	for coin in pairs(CoinManager.AllCoins) do
+		if coinUsable(coin) then
+			local pos = getPos(coin)
+			if pos then
+				local d = (pos - origin).Magnitude
+				if not bestD or d < bestD then best, bestD = coin, d end
+			end
+		end
+	end
+	if not best then return end
+
+	local pos = getPos(best)
+	local sp, onScreen = cam:WorldToViewportPoint(pos)
+	if not onScreen or sp.Z <= 0 then -- монеты нет на экране: на мгновение поворачиваем камеру на неё
+		cam.CFrame = CFrame.lookAt(cam.CFrame.Position, pos)
+		task.wait(0.15)
+		sp, onScreen = cam:WorldToViewportPoint(pos)
+		if not onScreen then return end
+	end
+	pcall(function()
+		VIM:SendMouseMoveEvent(sp.X, sp.Y, game)
+		VIM:SendMouseButtonEvent(sp.X, sp.Y, 0, true, game, 0)
+		task.wait(0.05)
+		VIM:SendMouseButtonEvent(sp.X, sp.Y, 0, false, game, 0)
+	end)
 end
 
 -- coins of the selected locations (nil = all), closest first
