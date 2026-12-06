@@ -1,4 +1,4 @@
---------------------------------------------------------------------------------ыы22
+--------------------------------------------------------------------------------ыы22222
 -- CONFIG
 --------------------------------------------------------------------------------
 local CONFIG = {
@@ -245,6 +245,80 @@ local function buildArgs(eggId, amount)
 	return args
 end
 
+-- AUTO-LEARN: имена ремоутов зашифрованы, поэтому вместо ручного открытия яйца сами эмулируем покупку:
+-- телепорт к яйцу -> нажатие E (и ProximityPrompt, если есть) -> хук ловит настоящий вызов игры -> телепорт назад.
+-- Деньги не нужны: вызов ремоута делает клиент ещё до ответа сервера.
+local lastLearnTry = -math.huge
+local learning = false
+
+local function looksLikeMoney(text)
+	text = tostring(text):lower()
+	for _, w in ipairs(CONFIG.MoneyWords) do
+		if text:find(w, 1, true) then return true end
+	end
+	return false
+end
+
+function EggTools.AutoLearn(eggId)
+	if EggTools.IsLearned() then return true end
+	if learning then
+		-- другой поток уже учится: ждём результат
+		local t = os.clock()
+		while learning and os.clock() - t < 10 do task.wait(0.1) end
+		return EggTools.IsLearned()
+	end
+	if os.clock() - lastLearnTry < 3 then return false end
+	lastLearnTry = os.clock()
+
+	local okV, VIM = pcall(game.GetService, game, "VirtualInputManager")
+	local rootPart = getRoot()
+	if not okV or not VIM or not rootPart then return false end
+	if next(eggCache) == nil then pcall(scanEggs) end
+
+	-- яйцо: выбранное, иначе ближайшее открытое
+	local egg, center = nearestEgg(eggId)
+	if not egg then
+		local best, bestD
+		local origin = rootPart.Position
+		for id in pairs(eggCache) do
+			local e, c, d = nearestEgg(id)
+			if e and c and e:GetAttribute("Unlocked") ~= false and (not bestD or d < bestD) then
+				best, center, bestD = e, c, d
+			end
+		end
+		egg = best
+	end
+	if not egg or not center then return false end
+
+	learning = true
+	local home = rootPart.CFrame
+	pcall(function()
+		rootPart.CFrame = CFrame.new(center.Position + CONFIG.AfkEggOffset)
+		for attempt = 1, 5 do
+			if EggTools.IsLearned() then break end
+			task.wait(0.4) -- клиент должен заметить, что мы у яйца
+			pcall(function()
+				if fireproximityprompt then
+					for _, d in ipairs(egg:GetDescendants()) do
+						if d:IsA("ProximityPrompt") then fireproximityprompt(d) end
+					end
+				end
+			end)
+			pcall(function()
+				VIM:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+				task.wait(0.05)
+				VIM:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+			end)
+			local t = os.clock()
+			while not EggTools.IsLearned() and os.clock() - t < 0.6 do task.wait(0.05) end
+		end
+	end)
+	local r = getRoot()
+	if r then r.CFrame = home end
+	learning = false
+	return EggTools.IsLearned()
+end
+
 -- One purchase call. amount: 1, 3 or 8. Returns success, message
 function EggTools.OpenOnce(eggId, amount)
 	if type(eggId) ~= "string" or eggId == "" then
@@ -271,11 +345,17 @@ function EggTools.OpenOnce(eggId, amount)
 	-- fallback path: the game's Network.Invoke
 	local net = resolveNetwork()
 	if not net then
-		return false, "Remote not learned: open any egg manually once"
+		if EggTools.AutoLearn(eggId) then return EggTools.OpenOnce(eggId, amount) end
+		return false, "Remote not learned (auto-learn failed): open any egg manually once"
 	end
 	local ok, success, msg = pcall(net.Invoke, "Buy Egg", eggId, amount == 3, amount == 8)
+	if ok and success then return true, msg end
+	-- не вышло и это не "нет денег": скорее всего нужен настоящий вызов -> учимся сами
+	if not (ok and looksLikeMoney(msg)) and not Captured.remote and EggTools.AutoLearn(eggId) then
+		return EggTools.OpenOnce(eggId, amount)
+	end
 	if not ok then return false, tostring(success) end
-	return success and true or false, msg
+	return false, msg
 end
 
 local AutoOpen = {
