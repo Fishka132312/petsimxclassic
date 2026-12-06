@@ -1,4 +1,4 @@
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----ыыыййй
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----ыыыйййцц
 local CheatName = "Evade"
 
 local Players = game:GetService("Players")
@@ -1093,20 +1093,19 @@ EnchantSection:Paragraph({
 
 EnchantSection:Divider()
 
-local AutoEnchantToggle = EnchantSection:Toggle({
+local AutoEnchantToggle = EnchantSection:Button({
 	Name = "Auto Enchant",
 	Tooltip = "Opens the Auto Enchant window (pick pets and enchants there)",
-	Flag = "AutoEnchantGui",
-	Default = false,
-	Callback = function(Value)
-		_G.AutoEnchantGui = Value
-		if Value and not _G.AutoEnchant then
+	Callback = function()
+		if not _G.AutoEnchant then
 			Library:Notification({
 				Title = "Auto Enchant",
 				Description = "AutoEnchant.lua not loaded. Check console (F9)",
 				Duration = 4
 			})
+			return
 		end
+		_G.AutoEnchantGui = true
 	end
 })
 
