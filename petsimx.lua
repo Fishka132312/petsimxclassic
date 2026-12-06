@@ -1,4 +1,4 @@
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----вфвфвфвфв111
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----ку
 local CheatName = "Evade"
 
 local Players = game:GetService("Players")
@@ -647,7 +647,7 @@ local EggSection = EggsPage:Section({ Name = "Egg Opener", Side = 1, Icon = "htt
 
 local EggInfo = EggSection:Paragraph({
 	Name = "Status",
-	Text = "The script learns the egg remote by itself on the first open (it simulates one purchase at the egg)."
+	Text = "The script finds the egg remote by itself, nothing to do manually."
 })
 
 EggSection:Divider()
@@ -824,10 +824,9 @@ task.spawn(function()
 		ticks += 1
 		local tools = _G.EggTools
 		if tools then
-			local learned = tools.GetLearnedEgg()
-			local text = learned
-				and ("Remote learned (" .. tostring(learned) .. ")")
-				or "Remote not learned yet (learns automatically on first open)"
+			local text = (tools.IsLearned and tools.IsLearned())
+				and "Remote found"
+				or "Remote not found yet (searching automatically...)"
 			if tools.AutoOpen.Enabled then
 				text = text .. "\nOpened: " .. tostring(tools.AutoOpen.Opened)
 			end
@@ -910,7 +909,7 @@ local CraftSection = AutoPage:Section({ Name = "Crafting", Side = 1, Icon = "htt
 
 local CraftInfo = CraftSection:Paragraph({
 	Name = "Status",
-	Text = "Do one craft manually for each machine so the script learns the remote."
+	Text = "Golden: the remote is found automatically. Rainbow: do one craft manually (for now)."
 })
 
 CraftSection:Divider()
@@ -948,7 +947,7 @@ task.spawn(function()
 
 		local golden = genv.__AutoGolden
 		local rainbow = genv.__AutoRainbow
-		local text = "Golden: " .. ((golden and golden.remote) and "remote learned" or "NOT learned")
+		local text = "Golden: " .. ((golden and golden.remote) and "remote found" or "NOT found")
 			.. "\nRainbow: " .. ((rainbow and rainbow.remote) and "remote learned" or "NOT learned")
 		pcall(function() CraftInfo:SetText(text) end)
 
