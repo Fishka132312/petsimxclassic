@@ -1,4 +1,4 @@
---------------------------------------------------------------------------------ыы22www
+--------------------------------------------------------------------------------цццц
 -- CONFIG
 --------------------------------------------------------------------------------
 local CONFIG = {
@@ -20,6 +20,8 @@ local CONFIG = {
 	MoneyPoll        = 0.5,  -- how often (sec) to check the balance while waiting for money
 	MoneyMargin      = 1.01, -- wait until balance >= price * amount * this (the price on the egg is rounded)
 	MoneyWords       = { "enough", "afford", "insufficient", "not enough", "need more", "too poor" }, -- parts of the server's "no money" message (lowercase)
+	Debug            = true,  -- print the first results of "Buy Egg" to the console (F9)
+	VerifyWait       = 2,     -- how long (sec) to wait for the real "Opening Egg" signal after a purchase
 	UseCaptureHook   = false, -- old way: hook __namecall and learn the remote from a manual egg opening. Not needed anymore: we call Network.Invoke("Buy Egg", ...) like the game does
 }
 
@@ -69,6 +71,9 @@ env.__EggIsEgg = nil
 
 local Lib, Net
 local eggCache = {} -- [eggId] = { inst, ... }
+local startCount, doneCount = 0, 0 -- counters of the game's "Opening Egg" / "Done Opening Egg" signals
+local signalsHooked = false
+local dbgCount = 0
 
 -- A simple set table of egg names. The hook only READS it and doesn't call
 -- any functions, so it doesn't break the game's scripts.
@@ -248,7 +253,7 @@ local function buildArgs(eggId, amount)
 end
 
 -- One purchase call. amount: 1, 3 or 8. Returns success, message
-function EggTools.OpenOnce(eggId, amount)
+function EggTools.OpenOnce(eggId, amount, verify)
 	if type(eggId) ~= "string" or eggId == "" then
 		return false, "Egg not selected"
 	end
@@ -258,10 +263,25 @@ function EggTools.OpenOnce(eggId, amount)
 	-- The game itself finds the (encrypted) remote by this readable name, so nothing has to be learned.
 	local net = resolveNetwork()
 	if net then
+		local before = startCount
 		local ok, a, b = pcall(net.Invoke, "Buy Egg", eggId, amount == 3, amount == 8)
+		if CONFIG.Debug and dbgCount < 20 then
+			dbgCount = dbgCount + 1
+			print("[Eggs] Buy Egg ->", ok, tostring(a), tostring(b))
+		end
 		if ok then
-			-- Invoke may return nothing at all: only an explicit false counts as a refusal
 			if a == false then return false, b or "server refused" end
+			if verify and signalsHooked then
+				-- Invoke may return nothing even when the server refused: trust only the real "Opening Egg" signal
+				local t = os.clock()
+				while startCount <= before and not isOpening() and os.clock() - t < CONFIG.VerifyWait do
+					task.wait(0.05)
+				end
+				if startCount <= before and not isOpening() then
+					return false, "egg did not open (server ignored the call: stand next to the egg or turn on Teleport). Returned: "
+						.. tostring(a) .. ", " .. tostring(b)
+				end
+			end
 			return true, b
 		end
 		if not (Captured.remote and Captured.args) then
@@ -324,9 +344,7 @@ end
 -- The game's real cooldown = the egg opening animation.
 -- We count "Opening Egg" (start) and "Done Opening Egg" (end) signals, so even an
 -- instant animation can't be missed and an OLD animation can't be mistaken for ours.
-local startCount, doneCount = 0, 0
 local animStart, animDuration = nil, nil -- when the current animation started / how long the last one took
-local signalsHooked = false
 local function hookSignals()
 	local lib = getLib()
 	if not lib then return false end
@@ -628,7 +646,7 @@ local function afkOpenOnce(eggId, amount, token)
 	if ok then
 		-- stand at Home until the animation is over
 		local started = waitCooldown(startBefore, token)
-		if not started and Captured.method == "FireServer" and signalsHooked then
+		if not started and signalsHooked then
 			-- FireServer can't report a refusal; no animation = the server refused
 			ok, msg = false, "no animation (refused)"
 		end
@@ -705,7 +723,7 @@ function AutoOpen.Start(eggId, amount)
 			if AutoOpen.Afk then
 				ok, msg, isCd, isMoney = afkOpenOnce(id, amountNow, token)
 			else
-				ok, msg = EggTools.OpenOnce(id, amountNow)
+				ok, msg = EggTools.OpenOnce(id, amountNow, true)
 				if not ok then isMoney = isMoneyRefusal(msg, id, amountNow) end
 			end
 			if not ok and isMoney then
