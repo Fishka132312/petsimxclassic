@@ -44,15 +44,18 @@ local CONFIG = {
 	JoinExtraPets  = true,   -- send extra pets to already occupied coins
 
 	LoopInterval   = 0.2,    -- fallback assignment loop (the main trigger is event-based)
-	HitInterval    = 0.2,    -- how often to send hits when they are needed
+	HitInterval    = 0.1,    -- how often to send hits when they are needed
+	HitsPerPet     = 1,      -- сколько ударов на пета за один тик (2-3 = ломает быстрее, но больше нагрузка на сервер)
+	InstantHit     = true,   -- ударить сразу, как сервер принял пета (не ждать следующего тика)
+	FastRelease    = true,   -- как только Health <= 0 - сразу брать следующую монету, не ждать пока эта исчезнет
 	StallResume    = 2.5,    -- sec without Health dropping -> start sending hits again
-	SendDelay      = 0.02,   -- delay between assignments
+	SendDelay      = 0.01,   -- delay between assignments
 	TravelGrace    = 10,     -- sec for travel: the coin is not dropped while Health hasn't changed
 	StuckTimeout   = 6,      -- sec without Health change after combat started -> release the coin
 	MaxAssignTime  = 15,     -- sec per coin without a Health attribute
 	RejectCooldown = 5,      -- sec a rejected coin is skipped
 	RejectMsgCooldown = 20,  -- same, if the server returned a text reason
-	MaxHitsPerTick = 100,    -- max FireServer calls per tick
+	MaxHitsPerTick = 150,    -- max FireServer calls per tick
 
 	-- ручная правка размера сундука, если авто-определение ошиблось.
 	-- Ключ = название монеты (с локацией или без, регистр не важен), значение = "Small" | "Medium" | "Large"
@@ -673,6 +676,9 @@ local function sendPets(coin, a, pets, isExtra)
 				a.lastProgress = now
 				a.lastHealth = coin:GetAttribute("Health")
 			end
+			if CONFIG.InstantHit then -- сразу бьём, не ждём следующего тика hitAll
+				for _, id in ipairs(acc) do netHit(a.id, id) end
+			end
 			local pos, origin = getPos(coin), getRootPos()
 			if pos and origin then
 				local d = (pos - origin).Magnitude
@@ -699,9 +705,12 @@ local function sendPets(coin, a, pets, isExtra)
 end
 
 -- Hits on accepted coins
+-- очередь + курсор по кругу: если упёрлись в MaxHitsPerTick, в следующий тик начинаем с того места,
+-- где остановились (раньше pairs() каждый раз начинал с одних и тех же монет, остальные недобивались)
+local hitCursor = 0
 local function hitAll()
 	local now = os.clock()
-	local sent = 0
+	local queue, n = {}, 0
 	for coin, a in pairs(assignments) do
 		if a.accepted and coin.Parent then
 			local fire = false
@@ -718,14 +727,32 @@ local function hitAll()
 				end
 			end
 			if fire then
-				for _, petId in ipairs(a.pets) do
-					if sent >= CONFIG.MaxHitsPerTick then return end
-					netHit(a.id, petId)
-					sent += 1
+				local hp = coin:GetAttribute("Health")
+				if not (hp ~= nil and hp <= 0) then -- уже сломана - не бьём впустую
+					for _, petId in ipairs(a.pets) do
+						n += 1
+						queue[n] = { a.id, petId }
+					end
 				end
 			end
 		end
 	end
+	if n == 0 then return end
+
+	local cap = math.max(1, tonumber(CONFIG.MaxHitsPerTick) or 100)
+	local reps = math.max(1, math.floor(tonumber(CONFIG.HitsPerPet) or 1))
+	local start = hitCursor % n
+	local sent = 0
+	for _ = 1, reps do
+		for i = 0, n - 1 do
+			if sent >= cap then break end
+			local q = queue[(start + i) % n + 1]
+			netHit(q[1], q[2])
+			sent += 1
+		end
+		if sent >= cap then break end
+	end
+	hitCursor = (start + sent) % n
 end
 
 --------------------------------------------------------------------------------
@@ -961,6 +988,19 @@ function AutoFarm.Start(locations)
 		local p = getRootPos()
 		if p and lastPos and (p - lastPos).Magnitude > CONFIG.RejectMoveDist then quick() end
 		if p then lastPos = p end
+	end))
+	-- монета добита (Health <= 0): сразу освобождаем петов, не ждём анимацию исчезновения
+	table.insert(farmConnections, RunService.Heartbeat:Connect(function()
+		if not CONFIG.FastRelease then return end
+		local freed = false
+		for coin, a in pairs(assignments) do
+			local hp = coin:GetAttribute("Health")
+			if hp ~= nil and hp <= 0 and a.accepted then
+				assignments[coin] = nil
+				freed = true
+			end
+		end
+		if freed then quick() end
 	end))
 	-- the game fires "Remove Coin" before the folder is removed (there's a fade-out animation)
 	if Library then
