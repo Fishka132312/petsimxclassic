@@ -1,4 +1,4 @@
---------------------------------------------------------------------------------ввыы
+--------------------------------------------------------------------------------ввыыwsw
 -- AUTOFARM v2 + выбор типов монет (AutoFarm.SetCoinTypes)в
 -- Changes compared to the old version (based on the game's Coins/Pets/Select Pets scripts):
 --  1. Remotes are called through the game's own Library.Network ("Join Coin" / "Farm Coin"),
@@ -178,7 +178,6 @@ do
 end
 
 local Net = { useLibrary = Library ~= nil, libFails = 0, libOk = 0 }
-print("[Pets] канал связи: " .. (Net.useLibrary and "Library.Network (имена ремоутов не нужны)" or "Library не загрузился -> хук + автоклик"))
 local autoClickFn -- задаётся ниже (нужны монеты); делает один клик по монете сам
 local lastAutoClick = 0
 
@@ -224,7 +223,64 @@ local function installHook()
 	end
 end
 
-if not Net.useLibrary then installHook() end
+--------------------------------------------------------------------------------
+-- AUTO-FIND REMOTES (no coin click needed)
+-- The game renames every remote to "RemoteFunction"/"RemoteEvent" and keeps the real mapping
+-- in the private cache of Library.Network. The functions Network.Invoke / Fire / Fired have
+-- the helper _remoteFunction / _remoteEvent as an upvalue: it returns the real remote by its
+-- name and does NOT go through the game's anti-exploit check (_check).
+-- Calling Library.Network.Invoke/Fire themselves from here is blocked by _check (it detects
+-- executor threads, logs it and does nothing), so they are never called any more.
+--------------------------------------------------------------------------------
+local function getResolver(carrier, wantName)
+	if type(carrier) ~= "function" then return nil end
+	local okU, ups = pcall(debug.getupvalues, carrier)
+	if not okU or type(ups) ~= "table" then return nil end
+	for _, f in pairs(ups) do
+		if type(f) == "function" then
+			local n
+			local okN, r = pcall(function() return debug.info(f, "n") end)
+			if okN then n = r end
+			if n ~= wantName then
+				local okI, info = pcall(debug.getinfo, f)
+				if okI and type(info) == "table" then n = info.name end
+			end
+			if n == wantName then return f end
+		end
+	end
+	return type(ups[2]) == "function" and ups[2] or nil
+end
+
+local function findRemote(carrier, resolverName, class, name)
+	local f = getResolver(carrier, resolverName)
+	if not f then return nil end
+	local ok, r = pcall(f, name)
+	if ok and typeof(r) == "Instance" and r:IsA(class) then return r end
+	return nil
+end
+
+local function resolveFarmRemotes()
+	if not Library then return false end
+	local net = Library.Network
+	if needRF() then
+		_G.PetRF = findRemote(net.Invoke, "_remoteFunction", "RemoteFunction", "Join Coin") or _G.PetRF
+	end
+	if needRE() then
+		_G.PetRE = findRemote(net.Fire, "_remoteEvent", "RemoteEvent", "Farm Coin") or _G.PetRE
+	end
+	return not needRF() and not needRE()
+end
+
+if Library then
+	Net.useLibrary = false -- never go through Library.Network.Invoke/Fire (blocked by _check)
+	if not resolveFarmRemotes() then
+		print("[Pets] ремоуты не найдены автоматически -> хук + автоклик")
+		installHook()
+	end
+else
+	print("[Pets] Library не загрузился -> хук + автоклик")
+	installHook()
+end
 
 local function switchToHook()
 	if not Net.useLibrary then return end
@@ -252,6 +308,7 @@ local function remotesReady()
 		learnNotified = false
 		return true
 	end
+	if Library and resolveFarmRemotes() then return true end
 	if not autoFindTried then
 		autoFindTried = true
 		if autoFindRemotes() then
@@ -1120,7 +1177,9 @@ function AutoFarm.Start(locations)
 	-- the game fires "Remove Coin" before the folder is removed (there's a fade-out animation)
 	if Library then
 		pcall(function()
-			table.insert(farmConnections, Library.Network.Fired("Remove Coin"):Connect(function(cid)
+			local ev = findRemote(Library.Network.Fired, "_remoteEvent", "RemoteEvent", "Remove Coin")
+			if not ev then return end
+			table.insert(farmConnections, ev.OnClientEvent:Connect(function(cid)
 				for coin, a in pairs(assignments) do
 					if a.id == tostring(cid) then assignments[coin] = nil end
 				end
