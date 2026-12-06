@@ -477,13 +477,13 @@ FarmSettings:Slider({
 FarmSettings:Divider()
 
 -- Скорость
-local HitSlider, LoopSlider, DelaySlider, MaxHitsSlider
+local HitSlider, LoopSlider, DelaySlider, MaxHitsSlider, HitsPerPetSlider
 
 local SPEED_PRESETS = {
-	Slow   = { HitInterval = 0.5,  LoopInterval = 0.5,  SendDelay = 0.05, MaxHitsPerTick = 30  },
-	Normal = { HitInterval = 0.2,  LoopInterval = 0.2,  SendDelay = 0.02, MaxHitsPerTick = 100 },
-	Fast   = { HitInterval = 0.1,  LoopInterval = 0.1,  SendDelay = 0.01, MaxHitsPerTick = 150 },
-	Turbo  = { HitInterval = 0.05, LoopInterval = 0.05, SendDelay = 0,    MaxHitsPerTick = 200 },
+	Slow   = { HitInterval = 0.5,  LoopInterval = 0.5,  SendDelay = 0.05, MaxHitsPerTick = 30,  HitsPerPet = 1 },
+	Normal = { HitInterval = 0.1,  LoopInterval = 0.1,  SendDelay = 0.01, MaxHitsPerTick = 150, HitsPerPet = 1 },
+	Fast   = { HitInterval = 0.05, LoopInterval = 0.05, SendDelay = 0.01, MaxHitsPerTick = 200, HitsPerPet = 2 },
+	Turbo  = { HitInterval = 0.05, LoopInterval = 0.05, SendDelay = 0,    MaxHitsPerTick = 300, HitsPerPet = 3 },
 }
 
 FarmSettings:Dropdown({
@@ -502,6 +502,7 @@ FarmSettings:Dropdown({
 		pcall(function() LoopSlider:Set(preset.LoopInterval) end)
 		pcall(function() DelaySlider:Set(preset.SendDelay) end)
 		pcall(function() MaxHitsSlider:Set(preset.MaxHitsPerTick) end)
+		pcall(function() HitsPerPetSlider:Set(preset.HitsPerPet) end)
 	end
 })
 
@@ -557,6 +558,19 @@ MaxHitsSlider = FarmSettings:Slider({
 	Decimals = 1,
 	Callback = function(Value)
 		setCfg("MaxHitsPerTick", math.floor(Value))
+	end
+})
+
+HitsPerPetSlider = FarmSettings:Slider({
+	Name = "Hits per pet",
+	Tooltip = "Hit requests per pet each tick. Higher = coins break faster, but Turbo-level values may get you rate limited",
+	Flag = "FarmHitsPerPet",
+	Min = 1,
+	Max = 5,
+	Default = math.clamp(cfgDefault("HitsPerPet", 1), 1, 5),
+	Decimals = 1,
+	Callback = function(Value)
+		setCfg("HitsPerPet", math.floor(Value))
 	end
 })
 
