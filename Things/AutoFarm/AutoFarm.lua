@@ -1,4 +1,4 @@
---------------------------------------------------------------------------------вввфвфвф
+--------------------------------------------------------------------------------ввыы
 -- AUTOFARM v2 + выбор типов монет (AutoFarm.SetCoinTypes)в
 -- Changes compared to the old version (based on the game's Coins/Pets/Select Pets scripts):
 --  1. Remotes are called through the game's own Library.Network ("Join Coin" / "Farm Coin"),
@@ -264,10 +264,6 @@ local function remotesReady()
 	if autoClickFn and os.clock() - lastAutoClick > 2 then
 		lastAutoClick = os.clock()
 		task.spawn(autoClickFn)
-	end
-	if not learnNotified then
-		learnNotified = true
-		notify("Click a coin once and wait a couple of seconds")
 	end
 	return false
 end
