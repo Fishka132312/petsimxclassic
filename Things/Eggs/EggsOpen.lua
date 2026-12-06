@@ -1,4 +1,4 @@
---------------------------------------------------------------------------------ыы22
+--------------------------------------------------------------------------------ыы22qsdadasdasdsadadsa
 -- CONFIG
 --------------------------------------------------------------------------------
 local CONFIG = {
@@ -229,7 +229,9 @@ function EggTools.IsLearned()
 end
 
 function EggTools.GetLearnedEgg()
-	return Captured.args and Captured.args[1] or nil
+	local e = Captured.args and Captured.args[1]
+	if type(e) == "string" and e ~= "" then return e end
+	return nil
 end
 
 -- Build arguments from the captured template:
@@ -252,6 +254,11 @@ function EggTools.OpenOnce(eggId, amount)
 	end
 	amount = tonumber(amount) or 1
 
+	-- not captured yet -> try to capture it ourselves (no manual opening needed)
+	if not (Captured.remote and Captured.args) and EggTools.AutoLearn then
+		EggTools.AutoLearn(eggId)
+	end
+
 	-- main path: repeat the captured call
 	if Captured.remote and Captured.args then
 		local args = buildArgs(eggId, amount)
@@ -268,14 +275,7 @@ function EggTools.OpenOnce(eggId, amount)
 		return true, res[3]
 	end
 
-	-- fallback path: the game's Network.Invoke
-	local net = resolveNetwork()
-	if not net then
-		return false, "Remote not learned: open any egg manually once"
-	end
-	local ok, success, msg = pcall(net.Invoke, "Buy Egg", eggId, amount == 3, amount == 8)
-	if not ok then return false, tostring(success) end
-	return success and true or false, msg
+	return false, "Remote not found (see console, F9)"
 end
 
 local AutoOpen = {
@@ -290,6 +290,98 @@ local AutoOpen = {
 	Opened = 0,
 	Token = nil,
 }
+
+--------------------------------------------------------------------------------
+-- AUTO-LEARN: get the real remote straight from the game's Network module
+--
+-- How the game hides remotes (Library.Client.Network): the server names every remote with
+-- a hash (SHA1 of "Network3//<JobId>/<kind>/<name>"), the client then renames ALL of them to
+-- "RemoteFunction"/"RemoteEvent" and keeps a private cache hash -> remote.
+-- Network.Invoke has 3 upvalues: [1] _check (anti-exploit check), [2] _remoteFunction(name)
+-- (returns the cached remote for a name), [3] _bindableFunctionTx.
+-- We call ONLY _remoteFunction("Buy Egg"): it gives the real RemoteFunction without going
+-- through _check. NEVER call Network.Invoke itself from here: _check detects executor
+-- threads (getgenv in the environment), logs it via _G.Blunder and does nothing.
+--------------------------------------------------------------------------------
+local function findGameRemote(name)
+	local net = resolveNetwork()
+	if not net or type(net.Invoke) ~= "function" then
+		return nil, "Network.Invoke not found"
+	end
+	local okU, ups = pcall(debug.getupvalues, net.Invoke)
+	if not okU or type(ups) ~= "table" then
+		return nil, "debug.getupvalues unavailable"
+	end
+
+	local function fnName(f)
+		local okN, n = pcall(function() return debug.info(f, "n") end)
+		if okN and type(n) == "string" and n ~= "" then return n end
+		local okI, info = pcall(debug.getinfo, f)
+		if okI and type(info) == "table" and type(info.name) == "string" then return info.name end
+		return nil
+	end
+
+	-- 1) by function name; 2) by position (upvalue #2)
+	local resolver
+	for _, f in pairs(ups) do
+		if type(f) == "function" and fnName(f) == "_remoteFunction" then
+			resolver = f
+			break
+		end
+	end
+	if not resolver and type(ups[2]) == "function" then
+		resolver = ups[2]
+	end
+	if not resolver then return nil, "_remoteFunction not found among upvalues" end
+
+	local ok, r = pcall(resolver, name)
+	if ok and typeof(r) == "Instance" and r:IsA("RemoteFunction") then
+		return r
+	end
+	return nil, "resolver returned: " .. tostring(r)
+end
+
+local lastLearnTry = 0
+function EggTools.AutoLearn(eggId)
+	if Captured.remote and Captured.args then return true end
+	if os.clock() - lastLearnTry < 3 then return false end
+	lastLearnTry = os.clock()
+
+	local remote, err = findGameRemote("Buy Egg")
+	if not remote then
+		warn("[Eggs] AutoLearn failed: " .. tostring(err))
+		return false
+	end
+
+	Captured.remote = remote
+	Captured.method = "InvokeServer"
+	Captured.args = table.pack((type(eggId) == "string" and eggId ~= "") and eggId or "", false, false)
+
+	-- position among same-named siblings (for checking against a manual capture)
+	local idx = "?"
+	pcall(function()
+		local same = 0
+		for _, c in ipairs(remote.Parent:GetChildren()) do
+			if c.ClassName == remote.ClassName and c.Name == remote.Name then
+				same += 1
+				if c == remote then idx = tostring(same) end
+			end
+		end
+	end)
+	warn("[Eggs] remote taken from Network cache (RemoteFunction #" .. idx .. ")")
+	notify("Remote found automatically")
+	return true
+end
+
+-- learn right at startup, as soon as the game's library is loaded
+task.spawn(function()
+	local t = 0
+	while _G.EggToolsGen == myGen and not (Captured.remote and Captured.args) and t < 60 do
+		if getLib() and EggTools.AutoLearn("") then break end
+		task.wait(2)
+		t += 2
+	end
+end)
 
 -- Remember the current position as the AFK spot
 function EggTools.SetHome()
@@ -668,6 +760,9 @@ function AutoOpen.Start(eggId, amount)
 	if AutoOpen.Afk then EggTools.SetHome() end -- return to where you stand NOW
 
 	task.spawn(function()
+		if not EggTools.IsLearned() then
+			EggTools.AutoLearn(AutoOpen.Egg)
+		end
 		local fails = 0
 		while AutoOpen.Enabled and AutoOpen.Token == token do
 			local id = AutoOpen.Egg
