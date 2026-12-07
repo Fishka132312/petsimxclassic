@@ -209,6 +209,67 @@ local EggTools = {}
 
 function EggTools.Refresh() scanEggs() end
 
+-- Egg order as in the game (not alphabetical).
+-- 1) if the egg definition has a numeric order field -> use it
+-- 2) otherwise: currency groups (cheapest group first = earlier world), then by price, then by name
+local ORDER_KEYS = { "Order", "order", "LayoutOrder", "layoutOrder", "SortOrder", "Index", "index", "Position" }
+local COST_KEYS = { "cost", "Cost", "price", "Price" }
+local orderDumped = false
+
+local function getDef(id)
+	local l = getLib()
+	local d = l and l.Directory and l.Directory.Eggs
+	local def = type(d) == "table" and d[id] or nil
+	return type(def) == "table" and def or nil
+end
+
+local function numField(def, keys)
+	if not def then return nil end
+	for _, k in ipairs(keys) do
+		local v = def[k]
+		if type(v) == "number" then return v end
+	end
+	return nil
+end
+
+local function sortEggNames(names)
+	local info, haveOrder, minCostByCur = {}, true, {}
+	for _, id in ipairs(names) do
+		local def = getDef(id)
+		local o = numField(def, ORDER_KEYS)
+		local c = numField(def, COST_KEYS)
+		local cur = def and tostring(def.currency or "") or ""
+		info[id] = { order = o, cost = c or math.huge, cur = cur }
+		if o == nil then haveOrder = false end
+		if c and (not minCostByCur[cur] or c < minCostByCur[cur]) then minCostByCur[cur] = c end
+	end
+
+	if not haveOrder and not orderDumped then
+		orderDumped = true
+		local def = getDef(names[1])
+		if def then
+			local keys = {}
+			for k, v in pairs(def) do keys[#keys + 1] = tostring(k) .. "=" .. typeof(v) end
+			table.sort(keys)
+			print("[Eggs] no order field found in egg definition, sorting by currency/cost. Fields: " .. table.concat(keys, ", "))
+		end
+	end
+
+	table.sort(names, function(a, b)
+		local ia, ib = info[a], info[b]
+		if haveOrder then
+			if ia.order ~= ib.order then return ia.order < ib.order end
+		else
+			local ma = minCostByCur[ia.cur] or math.huge
+			local mb = minCostByCur[ib.cur] or math.huge
+			if ma ~= mb then return ma < mb end
+			if ia.cur ~= ib.cur then return ia.cur < ib.cur end
+			if ia.cost ~= ib.cost then return ia.cost < ib.cost end
+		end
+		return a < b
+	end)
+end
+
 function EggTools.GetEggNames()
 	local names = {}
 	for id, list in pairs(eggCache) do
@@ -219,7 +280,7 @@ function EggTools.GetEggNames()
 			end
 		end
 	end
-	table.sort(names)
+	pcall(sortEggNames, names)
 	return names
 end
 
