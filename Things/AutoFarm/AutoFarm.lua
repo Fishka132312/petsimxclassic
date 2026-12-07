@@ -1,4 +1,4 @@
---------------------------------------------------------------------------------ц
+--------------------------------------------------------------------------------цйййй
 -- AUTOFARM v2 + выбор типов монет (AutoFarm.SetCoinTypes)
 -- Changes compared to the old version (based on the game's Coins/Pets/Select Pets scripts):
 --  1. Remotes are called through the game's own Library.Network ("Join Coin" / "Farm Coin"),
@@ -392,50 +392,41 @@ function CoinManager.IsRejected(coin, now)
 	return true
 end
 
--- Порядок локаций как в игре (не по алфавиту), определяется автоматически:
---  1) порядок объектов с таким же именем в Workspace.__MAP (как в Explorer сверху вниз)
---  2) числовое поле порядка в Library.Directory (Areas / Worlds / Zones), если есть
---  3) всё остальное - в конец, по имени
-local locMapIdx = {}      -- [имя] = позиция в Workspace.__MAP
-local locMapScanAt = 0
-local LOC_ORDER_KEYS = { "Order", "order", "LayoutOrder", "layoutOrder", "SortOrder", "Index", "index" }
-local locDumped = ""
+-- Порядок локаций как в игре: берём его из меню телепорта в интерфейсе
+-- (кнопки с именами локаций, порядок по LayoutOrder / положению на экране).
+-- Кто не найден в интерфейсе - в конец, по имени.
+local locRank, locScanAt = {}, 0
 
-local function scanLocationOrder(wanted)
-	local missing = 0
+local function scanLocationUi(wanted)
+	local missing = false
 	for name in pairs(wanted) do
-		if locMapIdx[name] == nil then missing += 1 end
+		if locRank[name] == nil then missing = true break end
 	end
-	if missing == 0 or os.clock() - locMapScanAt < 10 then return end
-	locMapScanAt = os.clock()
+	if not missing or os.clock() - locScanAt < 10 then return end
+	locScanAt = os.clock()
 
-	local map = Workspace:FindFirstChild("__MAP")
-	if not map then return end
-	local idx = 0
-	for _, d in ipairs(map:GetDescendants()) do
-		idx += 1
-		if wanted[d.Name] and locMapIdx[d.Name] == nil and (d:IsA("Model") or d:IsA("Folder")) then
-			locMapIdx[d.Name] = idx
-			missing -= 1
-			if missing <= 0 then break end
+	local groups = {}
+	for _, g in ipairs(LocalPlayer.PlayerGui:GetDescendants()) do
+		if g:IsA("GuiObject") and wanted[g.Name] then
+			local list = groups[g.Parent]
+			if not list then list = {} groups[g.Parent] = list end
+			list[#list + 1] = g
 		end
 	end
-end
 
-local function dirLocationOrder(name)
-	local lib = Library
-	local dir = lib and lib.Directory
-	if type(dir) ~= "table" then return nil end
-	for _, group in ipairs({ "Areas", "Worlds", "Zones" }) do
-		local g = dir[group]
-		local def = type(g) == "table" and g[name]
-		if type(def) == "table" then
-			for _, k in ipairs(LOC_ORDER_KEYS) do
-				if type(def[k]) == "number" then return def[k] end
-			end
-		end
+	local best
+	for _, list in pairs(groups) do
+		if not best or #list > #best then best = list end
 	end
-	return nil
+	if not best then return end
+
+	table.sort(best, function(a, b)
+		if a.LayoutOrder ~= b.LayoutOrder then return a.LayoutOrder < b.LayoutOrder end
+		if a.AbsolutePosition.Y ~= b.AbsolutePosition.Y then return a.AbsolutePosition.Y < b.AbsolutePosition.Y end
+		return a.AbsolutePosition.X < b.AbsolutePosition.X
+	end)
+	table.clear(locRank)
+	for i, g in ipairs(best) do locRank[g.Name] = i end
 end
 
 function CoinManager.GetLocationNames()
@@ -447,31 +438,11 @@ function CoinManager.GetLocationNames()
 			table.insert(names, loc)
 		end
 	end
-
-	pcall(function()
-		scanLocationOrder(set)
-		local dirIdx, allMap, allDir = {}, true, true
-		for _, n in ipairs(names) do
-			if locMapIdx[n] == nil then allMap = false end
-			dirIdx[n] = dirLocationOrder(n)
-			if dirIdx[n] == nil then allDir = false end
-		end
-		local function key(n)
-			if allMap then return locMapIdx[n] end
-			if allDir then return dirIdx[n] end
-			return locMapIdx[n] or math.huge
-		end
-		table.sort(names, function(a, b)
-			local ka, kb = key(a), key(b)
-			if ka ~= kb then return ka < kb end
-			return a < b
-		end)
-
-		local sig = table.concat(names, "|")
-		if sig ~= locDumped then
-			locDumped = sig
-			print("[Pets] порядок локаций (" .. (allMap and "по карте" or allDir and "по Directory" or "частично") .. "): " .. table.concat(names, " > "))
-		end
+	pcall(scanLocationUi, set)
+	table.sort(names, function(a, b)
+		local ra, rb = locRank[a] or math.huge, locRank[b] or math.huge
+		if ra ~= rb then return ra < rb end
+		return a < b
 	end)
 	return names
 end
