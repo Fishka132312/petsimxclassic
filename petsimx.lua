@@ -1062,6 +1062,350 @@ task.spawn(function()
 	end
 end)
 
+-------------------------Index settings-----------------------
+-- Всё пишется в _G.IndexCfg: AutoIndex.lua подхватывает изменения сам, на лету (перезапуск не нужен).
+_G.IndexCfg = _G.IndexCfg or {}
+local IndexCfg = _G.IndexCfg
+IndexCfg.Variants = IndexCfg.Variants or { true, true, true }
+
+local function idxSet(key, value)
+	IndexCfg[key] = value
+	IndexCfg._v = (IndexCfg._v or 0) + 1
+end
+
+local function idxVariant(i, value)
+	IndexCfg.Variants[i] = value and true or false
+	IndexCfg._v = (IndexCfg._v or 0) + 1
+end
+
+-- подпись в списке -> значение для AutoIndex.lua
+local IDX_PRIORITY = {
+	["Easiest first"]      = "easy",
+	["Rarest first"]       = "rare",
+	["Cheapest eggs first"] = "cheap",
+	["Random"]             = "random",
+}
+local IDX_EGG_MODE = {
+	["Best chance"]        = "chance",
+	["Cheapest egg"]       = "cheap",
+	["Best value"]         = "value",
+}
+local IDX_OPEN_MODE = { ["Auto"] = 0, ["1"] = 1, ["3"] = 3, ["8"] = 8 }
+
+-- редкости берём из игры (AutoIndex.lua их собрал), если не вышло - стандартный набор
+local function idxRarities()
+	local genv = (getgenv and getgenv()) or _G
+	local s = genv.__IndexFarm2
+	if s and type(s.rarities) == "table" and #s.rarities > 0 then
+		return s.rarities
+	end
+	return { "Basic", "Rare", "Epic", "Legendary", "Mythical", "Secret" }
+end
+
+do
+	local genv = (getgenv and getgenv()) or _G
+	local s = genv.__IndexFarm2
+	if s and not s.hasCfg then
+		warn("[GUI] AutoIndex.lua на GitHub старой версии: настройки индекса работать не будут, залей новую")
+		pcall(function()
+			Library:Notification({
+				Title = "Auto Index",
+				Description = "AutoIndex.lua is outdated (no settings support). Update it on GitHub",
+				Duration = 6
+			})
+		end)
+	end
+end
+
+local IdxTargets = AutoPage:Section({ Name = "Index Targets", Side = 2, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/index.png" })
+
+IdxTargets:Paragraph({
+	Name = "What to hunt",
+	Text = "Pick which pets Auto Index goes after and which eggs it opens. Changes apply instantly, even while it is running."
+})
+
+IdxTargets:Divider()
+
+IdxTargets:Toggle({
+	Name = "Normal pets",
+	Tooltip = "Collect normal pets in the index",
+	Flag = "IdxVarNormal",
+	Default = true,
+	Callback = function(Value) idxVariant(1, Value) end
+})
+
+IdxTargets:Toggle({
+	Name = "Golden pets",
+	Tooltip = "Collect Golden pets (craft in the Golden Machine or hatch from golden eggs)",
+	Flag = "IdxVarGolden",
+	Default = true,
+	Callback = function(Value) idxVariant(2, Value) end
+})
+
+IdxTargets:Toggle({
+	Name = "Rainbow pets",
+	Tooltip = "Collect Rainbow pets (craft in the Rainbow Machine). Needs a lot of pets",
+	Flag = "IdxVarRainbow",
+	Default = true,
+	Callback = function(Value) idxVariant(3, Value) end
+})
+
+IdxTargets:Dropdown({
+	Name = "Target order",
+	Tooltip = "Easiest first = pets that drop most often. Rarest first = lowest drop chance first. Cheapest eggs first = cheapest egg price first. Random = any missing pet",
+	Flag = "IdxPriority",
+	Items = { "Easiest first", "Rarest first", "Cheapest eggs first", "Random" },
+	Default = "Easiest first",
+	Multi = false,
+	Callback = function(Value)
+		local v = IDX_PRIORITY[normalize(Value)[1] or ""]
+		if v then idxSet("Priority", v) end
+	end
+})
+
+IdxTargets:Dropdown({
+	Name = "Egg choice",
+	Tooltip = "Which egg to open for a pet that drops from several eggs. Best chance = fewest opens. Cheapest egg = lowest price per open. Best value = lowest total price (opens x price)",
+	Flag = "IdxEggMode",
+	Items = { "Best chance", "Cheapest egg", "Best value" },
+	Default = "Best chance",
+	Multi = false,
+	Callback = function(Value)
+		local v = IDX_EGG_MODE[normalize(Value)[1] or ""]
+		if v then idxSet("EggMode", v) end
+	end
+})
+
+IdxTargets:Dropdown({
+	Name = "Only these rarities",
+	Tooltip = "Hunt only pets of the chosen rarities (nothing selected = all rarities)",
+	Flag = "IdxOnlyRarities",
+	Items = idxRarities(),
+	Multi = true,
+	Callback = function(Value)
+		idxSet("OnlyRarities", normalize(Value))
+	end
+})
+
+IdxTargets:Dropdown({
+	Name = "Don't craft rarities",
+	Tooltip = "Pets of these rarities are never put into the Golden / Rainbow machines",
+	Flag = "IdxSkipRarities",
+	Items = idxRarities(),
+	Multi = true,
+	Callback = function(Value)
+		idxSet("SkipRarities", normalize(Value))
+	end
+})
+
+IdxTargets:Slider({
+	Name = "Min drop chance",
+	Tooltip = "Skip eggs where the pet drops less often than this. 0 = any. Higher = only common drops",
+	Flag = "IdxMinChance",
+	Min = 0,
+	Max = 100,
+	Default = 0,
+	Suffix = " %",
+	Decimals = 0.01,
+	Callback = function(Value) idxSet("MinChance", Value) end
+})
+
+IdxTargets:Slider({
+	Name = "Max drop chance",
+	Tooltip = "Skip eggs where the pet drops more often than this. 100 = any. Lower = only rare drops",
+	Flag = "IdxMaxChance",
+	Min = 0.01,
+	Max = 100,
+	Default = 100,
+	Suffix = " %",
+	Decimals = 0.01,
+	Callback = function(Value) idxSet("MaxChance", Value) end
+})
+
+IdxTargets:Slider({
+	Name = "Max eggs per pet",
+	Tooltip = "Skip pets that need more eggs than this on average. Move to the far right = no limit (for the rarest pets)",
+	Flag = "IdxMaxOpens",
+	Min = 100,
+	Max = 100000,
+	Default = 3000,
+	Suffix = " eggs",
+	Decimals = 100,
+	Callback = function(Value) idxSet("MaxExpectedOpens", Value) end
+})
+
+local IdxAdvanced = AutoPage:Section({ Name = "Index Advanced", Side = 2, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/index.png" })
+
+IdxAdvanced:Paragraph({
+	Name = "Behaviour",
+	Text = "Hatching speed, travel, crafting and junk deletion."
+})
+
+IdxAdvanced:Divider()
+
+IdxAdvanced:Dropdown({
+	Name = "Eggs per open",
+	Tooltip = "Auto = the most your account can open at once (8 > 3 > 1)",
+	Flag = "IdxOpenMode",
+	Items = { "Auto", "1", "3", "8" },
+	Default = "Auto",
+	Multi = false,
+	Callback = function(Value)
+		local v = IDX_OPEN_MODE[normalize(Value)[1] or ""]
+		if v ~= nil then idxSet("OpenMode", v) end
+	end
+})
+
+IdxAdvanced:Slider({
+	Name = "Hatch delay",
+	Tooltip = "Pause between egg opens",
+	Flag = "IdxDelay",
+	Min = 0,
+	Max = 3,
+	Default = 0.4,
+	Suffix = " s",
+	Decimals = 0.05,
+	Callback = function(Value) idxSet("Delay", Value) end
+})
+
+IdxAdvanced:Toggle({
+	Name = "Wait for egg animation",
+	Tooltip = "Off = fast hatching (don't wait for the animation). On = slower but safer",
+	Flag = "IdxWaitAnim",
+	Default = false,
+	Callback = function(Value) idxSet("WaitAnimation", Value) end
+})
+
+IdxAdvanced:Toggle({
+	Name = "Mixed variants",
+	Tooltip = "On = look for missing pets across all selected variants at once and take the best target. Off = first all normal, then golden, then rainbow. Applies on the next start",
+	Flag = "IdxMixed",
+	Default = true,
+	Callback = function(Value) idxSet("Mixed", Value) end
+})
+
+IdxAdvanced:Toggle({
+	Name = "Use golden eggs",
+	Tooltip = "Golden eggs give Golden pets right away (no crafting) when that is cheaper",
+	Flag = "IdxGoldenEggs",
+	Default = true,
+	Callback = function(Value) idxSet("UseGoldenEggs", Value) end
+})
+
+IdxAdvanced:Toggle({
+	Name = "Continue after a pet",
+	Tooltip = "After getting a pet, go for the next one. Off = stop after the first pet",
+	Flag = "IdxContinue",
+	Default = true,
+	Callback = function(Value) idxSet("ContinueAfter", Value) end
+})
+
+IdxAdvanced:Toggle({
+	Name = "Farm currency when broke",
+	Tooltip = "When you can't afford the egg, go to the best area and break coins with your pets",
+	Flag = "IdxCurrencyFarm",
+	Default = true,
+	Callback = function(Value) idxSet("CurrencyFarm", Value) end
+})
+
+IdxAdvanced:Toggle({
+	Name = "Stop when I move",
+	Tooltip = "Turn Auto Index off if you walk the character yourself",
+	Flag = "IdxStopOnMove",
+	Default = true,
+	Callback = function(Value) idxSet("StopOnMove", Value) end
+})
+
+IdxAdvanced:Slider({
+	Name = "Area travel penalty",
+	Tooltip = "How much it costs (in eggs) to change area. Higher = stays in one area longer",
+	Flag = "IdxTravelArea",
+	Min = 0,
+	Max = 500,
+	Default = 30,
+	Decimals = 5,
+	Callback = function(Value) idxSet("TravelArea", Value) end
+})
+
+IdxAdvanced:Slider({
+	Name = "World travel penalty",
+	Tooltip = "How much it costs (in eggs) to change world. Higher = avoids changing worlds",
+	Flag = "IdxTravelWorld",
+	Min = 0,
+	Max = 2000,
+	Default = 300,
+	Decimals = 10,
+	Callback = function(Value) idxSet("TravelWorld", Value) end
+})
+
+IdxAdvanced:Slider({
+	Name = "Pets per Golden craft",
+	Tooltip = "How many normal pets go into one Golden craft for the index",
+	Flag = "IdxGoldenPets",
+	Min = 5,
+	Max = 6,
+	Default = 6,
+	Decimals = 1,
+	Callback = function(Value) idxSet("GoldenPets", Value) end
+})
+
+IdxAdvanced:Slider({
+	Name = "Pets per Rainbow craft",
+	Tooltip = "How many Golden pets go into one Rainbow craft for the index",
+	Flag = "IdxRainbowPets",
+	Min = 5,
+	Max = 6,
+	Default = 6,
+	Decimals = 1,
+	Callback = function(Value) idxSet("RainbowPets", Value) end
+})
+
+IdxAdvanced:Toggle({
+	Name = "Delete junk pets",
+	Tooltip = "Deletes useless pets that dropped during this run (Mythic/Secret/Event/Exclusive, locked, equipped and shiny are protected)",
+	Flag = "IdxDeleteJunk",
+	Default = true,
+	Callback = function(Value) idxSet("DeleteJunk", Value) end
+})
+
+IdxAdvanced:Toggle({
+	Name = "Delete: dry run",
+	Tooltip = "Only prints in the console (F9) what would be deleted, deletes nothing",
+	Flag = "IdxDryRun",
+	Default = false,
+	Callback = function(Value) idxSet("DryRun", Value) end
+})
+
+IdxAdvanced:Toggle({
+	Name = "Keep shiny pets",
+	Tooltip = "Never delete shiny pets",
+	Flag = "IdxKeepShiny",
+	Default = true,
+	Callback = function(Value) idxSet("KeepShiny", Value) end
+})
+
+IdxAdvanced:Slider({
+	Name = "Keep at least pets",
+	Tooltip = "Don't delete if fewer than this many pets would stay in the inventory",
+	Flag = "IdxMinPetsLeft",
+	Min = 0,
+	Max = 200,
+	Default = 20,
+	Decimals = 1,
+	Callback = function(Value) idxSet("MinPetsLeft", Value) end
+})
+
+IdxAdvanced:Slider({
+	Name = "Extra copies for crafts",
+	Tooltip = "Spare copies kept on top of what a craft needs before extra pets count as junk",
+	Flag = "IdxKeepExtra",
+	Min = 0,
+	Max = 10,
+	Default = 4,
+	Decimals = 1,
+	Callback = function(Value) idxSet("KeepExtra", Value) end
+})
+
 local RewardsSection = AutoPage:Section({ Name = "Rewards", Side = 1 })
 
 RewardsSection:Paragraph({
