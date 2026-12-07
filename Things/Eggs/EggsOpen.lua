@@ -214,51 +214,34 @@ local EggTools = {}
 
 function EggTools.Refresh() scanEggs() end
 
--- Egg order as in the game, detected automatically for whatever world you are in.
--- Priority for each egg:
---   1) numeric order field in the egg definition (Order / LayoutOrder / Index ...)
---   2) a leading number in the egg name on the map ("3 - Spotted Egg")
---   3) the price shown over the egg in the world (PriceHUD), cheaper = earlier
--- Eggs with no price/number (gift, robux...) go to the end, by name.
-local ORDER_KEYS = { "Order", "order", "LayoutOrder", "layoutOrder", "SortOrder", "Index", "index", "Position" }
+-- Egg order: by the price shown over the egg (PriceHUD), cheaper first.
+-- Several copies of one egg -> the lowest price. Eggs without a readable price go to the end
+-- (in Workspace order, then by name).
 local PRICE_MULT = { K = 1e3, M = 1e6, B = 1e9, T = 1e12, QA = 1e15, QI = 1e18, SX = 1e21, SP = 1e24, OC = 1e27, NO = 1e30, DC = 1e33 }
-local orderDumped = false
-
-local function getDef(id)
-	local l = getLib()
-	local d = l and l.Directory and l.Directory.Eggs
-	local def = type(d) == "table" and d[id] or nil
-	return type(def) == "table" and def or nil
-end
-
-local function defOrder(def)
-	if not def then return nil end
-	for _, k in ipairs(ORDER_KEYS) do
-		local v = def[k]
-		if type(v) == "number" then return v end
-	end
-	return nil
-end
 
 local function readPrice(inst)
 	local ok, price = pcall(function()
-		local hud = inst:FindFirstChild("PriceHUD")
-		local cost = hud and hud:FindFirstChild("EggCost")
-		local lbl = cost and cost:FindFirstChild("Amount")
-		if not lbl then return nil end
-		local text = tostring(lbl.Text):gsub("<[^>]->", ""):gsub("[,%s]", "")
+		local text = tostring(inst.PriceHUD.EggCost.Amount.Text):gsub("<[^>]->", ""):gsub("[,%s]", "")
 		local num, suf = text:match("^([%d%.]+)(%a*)")
 		num = tonumber(num)
 		if not num then return nil end
-		local m = suf ~= "" and PRICE_MULT[suf:upper()]
-		return m and num * m or num
+		return num * (suf ~= "" and PRICE_MULT[suf:upper()] or 1)
 	end)
 	return ok and price or nil
 end
 
 local function sortEggNames(names)
-	-- main rule: the same order the eggs have in Workspace (Explorer)
+	local price = {}
+	for _, id in ipairs(names) do
+		local best
+		for _, inst in ipairs(eggCache[id] or {}) do
+			local p = inst.Parent and readPrice(inst)
+			if p and (not best or p < best) then best = p end
+		end
+		price[id] = best or math.huge
+	end
 	table.sort(names, function(a, b)
+		if price[a] ~= price[b] then return price[a] < price[b] end
 		local oa, ob = eggOrder[a] or math.huge, eggOrder[b] or math.huge
 		if oa ~= ob then return oa < ob end
 		return a < b
