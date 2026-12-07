@@ -1,5 +1,5 @@
 --// PetSkins.lua
---// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).ку
+--// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
 --// itself turns into a full list of every pet in the game (same cell design, same search box).
@@ -1056,7 +1056,7 @@ local settings = { global = {}, eggs = {} }
 --   fav    : pet name or id you want to get, favPct : percent chance that exactly this pet drops
 ----------------------------------------------------------------------
 local SETTINGS_FILE = "PetSkinChances.json"
-local FIELDS = { "luck", "g", "r", "sh", "dm", "fav", "favPct" }
+local FIELDS = { "g", "r", "sh", "dm" } -- all values are percents ADDED on top of the egg's own chances
 
 local function cleanCfg(src)
 	local out = {}
@@ -1149,10 +1149,11 @@ local SHINY_PERCENT = 0.1
 function rollVariant(eggId)
 	local egg = EggDir[eggId]
 	local cfg = effectiveCfg(eggId)
-	local gc = cfg.g or (type(egg) == "table" and tonumber(egg.goldenChance)) or 0
-	local rc = cfg.r or (type(egg) == "table" and tonumber(egg.rainbowChance)) or 0
-	local dc = cfg.dm or 0
-	local sc = cfg.sh or SHINY_PERCENT
+	-- the chances you set are ADDED to the egg's own chances (100 added = always)
+	local gc = math.clamp((type(egg) == "table" and tonumber(egg.goldenChance) or 0) + (cfg.g or 0), 0, 100)
+	local rc = math.clamp((type(egg) == "table" and tonumber(egg.rainbowChance) or 0) + (cfg.r or 0), 0, 100)
+	local dc = math.clamp(cfg.dm or 0, 0, 100)
+	local sc = math.clamp(SHINY_PERCENT + (cfg.sh or 0), 0, 100)
 	local v = {}
 	local x = rng:NextNumber(0, 100)
 	if x < dc then
@@ -3518,7 +3519,7 @@ end)
 -- CHANCES PANEL
 -- game-styled window (like the inventory / Auto Enchant), opened from the main GUI via _G.PetsChancesGui.
 -- Scope button: ALL eggs, or one single egg (the eggs of the gift skins you currently use).
--- Empty box = game default. Values are saved in PetSkinChances.json.
+-- Values are ADDED to the egg's own chances (empty = nothing added). Saved in PetSkinChances.json.
 ----------------------------------------------------------------------
 local chancesGui
 ;(function()
@@ -3584,34 +3585,22 @@ local chancesGui
 		if scopeBtn then
 			scopeBtn.Text = "Scope: " .. (s == "ALL" and "ALL eggs" or eggTitle(s)) .. "  (click to switch)"
 		end
-		local defaults = {
-			luck = "1 (normal)",
-			g = egg and tonumber(egg.goldenChance) and fmtNum(tonumber(egg.goldenChance)) or "game default",
-			r = egg and tonumber(egg.rainbowChance) and fmtNum(tonumber(egg.rainbowChance)) or "game default",
-			sh = fmtNum(SHINY_PERCENT),
-			dm = "0",
-			fav = "pet name / id",
-			favPct = "0",
-		}
 		for _, k in ipairs(FIELDS) do
 			local b = boxes[k]
 			if b then
-				b.PlaceholderText = defaults[k]
-				b.Text = t[k] ~= nil and (type(t[k]) == "number" and fmtNum(t[k]) or tostring(t[k])) or ""
+				b.PlaceholderText = "+0"
+				b.Text = t[k] ~= nil and fmtNum(t[k]) or ""
 			end
 		end
 		if infoLabel then
 			local cfg = effectiveCfg(s ~= "ALL" and s or nil)
 			local parts = {}
-			if cfg.fav and (cfg.favPct or 0) > 0 then
-				local fid = resolvePetId(cfg.fav)
-				parts[#parts + 1] = fid and ("Favourite: " .. fid .. " " .. fmtNum(cfg.favPct) .. "%")
-					or ("Favourite '" .. cfg.fav .. "' not found")
+			for _, p in ipairs({ { "g", "Gold" }, { "r", "Rainbow" }, { "sh", "Shiny" }, { "dm", "Dark Matter" } }) do
+				if (cfg[p[1]] or 0) > 0 then
+					parts[#parts + 1] = p[2] .. " +" .. fmtNum(cfg[p[1]]) .. "%"
+				end
 			end
-			if (cfg.luck or 1) > 1 then
-				parts[#parts + 1] = "Luck x" .. fmtNum(cfg.luck)
-			end
-			infoLabel.Text = #parts > 0 and table.concat(parts, "  |  ") or "Everything on game defaults"
+			infoLabel.Text = #parts > 0 and ("Added: " .. table.concat(parts, "  |  ")) or "Nothing added (game defaults)"
 		end
 	end
 
@@ -3619,17 +3608,11 @@ local chancesGui
 		local t = currentTable(true)
 		text = string.gsub(tostring(text or ""), "^%s+", "")
 		text = string.gsub(text, "%s+$", "")
-		if k == "fav" then
-			t.fav = text ~= "" and text or nil
+		local n = tonumber(text)
+		if n == nil or n <= 0 then
+			t[k] = nil
 		else
-			local n = tonumber(text)
-			if n == nil then
-				t[k] = nil
-			elseif k == "luck" then
-				t[k] = math.clamp(n, 1, 1000000)
-			else
-				t[k] = math.clamp(n, 0, 100)
-			end
+			t[k] = math.clamp(n, 0, 100)
 		end
 		local s = scopes[scopeIdx]
 		if s ~= "ALL" and next(t) == nil then
@@ -3649,7 +3632,7 @@ local chancesGui
 		Accent = Color3.fromRGB(59, 177, 252),
 		White = Color3.new(1, 1, 1),
 	}
-	local WIN_W, WIN_H = 340, 400
+	local WIN_W, WIN_H = 340, 310
 
 	local function gnew(class, props, parent)
 		local o = Instance.new(class)
@@ -3780,22 +3763,19 @@ local chancesGui
 	})
 
 	local rows = {
-		{ "luck", "Luck x (rare pets)" },
-		{ "g", "Golden %" },
-		{ "r", "Rainbow %" },
-		{ "sh", "Shiny %" },
-		{ "dm", "Dark Matter %" },
-		{ "fav", "Favourite pet" },
-		{ "favPct", "Favourite pet %" },
+		{ "g", "Added Golden %" },
+		{ "r", "Added Rainbow %" },
+		{ "sh", "Added Shiny %" },
+		{ "dm", "Added Dark Matter %" },
 	}
 	for i, row in ipairs(rows) do
 		local y = 56 + (i - 1) * 34
 		glabel(chancesPanel, {
-			Name = "Row" .. i, Text = row[2], Position = UDim2.fromOffset(14, y), Size = UDim2.fromOffset(130, 28),
+			Name = "Row" .. i, Text = row[2], Position = UDim2.fromOffset(14, y), Size = UDim2.fromOffset(150, 28),
 			TextXAlignment = Enum.TextXAlignment.Left, MaxTextSize = 16, StrokeThickness = 2.2,
 		})
 		local box = gnew("TextBox", {
-			Name = "Box" .. row[1], Position = UDim2.fromOffset(152, y), Size = UDim2.new(1, -166, 0, 28),
+			Name = "Box" .. row[1], Position = UDim2.fromOffset(172, y), Size = UDim2.new(1, -186, 0, 28),
 			BackgroundColor3 = Color3.fromRGB(232, 244, 252), BorderSizePixel = 0, Text = "", PlaceholderText = "",
 			PlaceholderColor3 = Color3.fromRGB(125, 140, 152), TextColor3 = THEME.Stroke,
 			Font = Enum.Font.FredokaOne, TextSize = 15, ClearTextOnFocus = false,
@@ -3811,37 +3791,56 @@ local chancesGui
 	end
 
 	infoLabel = glabel(chancesPanel, {
-		Name = "Info", Text = "", Position = UDim2.fromOffset(12, 296), Size = UDim2.new(1, -24, 0, 16),
+		Name = "Info", Text = "", Position = UDim2.fromOffset(12, 194), Size = UDim2.new(1, -24, 0, 16),
 		TextColor3 = Color3.fromRGB(103, 255, 103), MaxTextSize = 13, StrokeThickness = 1.8,
 	})
 
-	local function preset(values)
+	-- 100% buttons: each one only toggles ITS OWN +100, the others stay as they are
+	local function toggle100(k)
 		local t = currentTable(true)
-		for _, k in ipairs({ "g", "r", "sh", "dm" }) do
-			t[k] = values[k]
+		if t[k] == 100 then
+			t[k] = nil
+		else
+			t[k] = 100
+		end
+		local s = scopes[scopeIdx]
+		if s ~= "ALL" and next(t) == nil then
+			settings.eggs[s] = nil
 		end
 		saveSettings()
 		refreshBoxes()
 	end
-	local function presetButton(text, x, w, tint, fn)
-		local b = gbutton(chancesPanel, {
-			Name = text, Text = text, Position = UDim2.fromOffset(x, 318), Size = UDim2.fromOffset(w, 28),
+	local BW = (WIN_W - 24) / 3 - 6
+	local function presetButton(text, x, tint, fn)
+		local b, lbl = gbutton(chancesPanel, {
+			Name = text, Text = text, Position = UDim2.fromOffset(x, 218), Size = UDim2.fromOffset(BW, 28),
 			Slice = 0.23, TextSize = 13, Tint = tint,
 		})
 		b.Activated:Connect(fn)
+		return b, lbl
 	end
-	-- three equal buttons across the window
-	presetButton("100% Gold", 12, (WIN_W - 24) / 3 - 6, Color3.fromRGB(255, 200, 60), function()
-		preset({ g = 100, r = 0, sh = 0, dm = 0 })
+	local goldBtn = presetButton("100% Gold", 12, Color3.fromRGB(255, 196, 40), function()
+		toggle100("g")
 	end)
-	presetButton("100% Rainbow", 12 + (WIN_W - 24) / 3, (WIN_W - 24) / 3 - 6, Color3.fromRGB(220, 130, 255), function()
-		preset({ g = 0, r = 100, sh = 0, dm = 0 })
+	local rbBtn, rbLbl = presetButton("100% Rainbow", 12 + (WIN_W - 24) / 3, Color3.new(1, 1, 1), function()
+		toggle100("r")
 	end)
-	presetButton("100% Shiny", 12 + 2 * (WIN_W - 24) / 3, (WIN_W - 24) / 3 - 6, Color3.fromRGB(120, 235, 255), function()
-		preset({ g = 0, r = 0, sh = 100, dm = 0 })
+	local shBtn, shLbl = presetButton("100% Shiny", 12 + 2 * (WIN_W - 24) / 3, Color3.fromRGB(225, 225, 230), function()
+		toggle100("sh")
+	end)
+	-- Rainbow cycles through colours, Shiny softly glows (white with a light grey tint)
+	connections[#connections + 1] = RunService.RenderStepped:Connect(function()
+		if unloaded or not chancesPanel.Visible then
+			return
+		end
+		local t = os.clock()
+		rbBtn.ImageColor3 = Color3.fromHSV((t * 0.4) % 1, 0.75, 1)
+		local pulse = (math.sin(t * 3) + 1) / 2
+		shBtn.ImageColor3 = Color3.fromRGB(214, 214, 220):Lerp(Color3.new(1, 1, 1), pulse)
+		shLbl.TextColor3 = Color3.fromRGB(60, 70, 80)
 	end)
 	local resetBtn = gbutton(chancesPanel, {
-		Name = "Reset", Text = "Reset this scope", Kind = "red", Position = UDim2.fromOffset(12, 356),
+		Name = "Reset", Text = "Reset this scope", Kind = "red", Position = UDim2.fromOffset(12, 258),
 		Size = UDim2.new(1, -24, 0, 30), Slice = 0.26, TextSize = 16,
 	})
 	resetBtn.Activated:Connect(function()
