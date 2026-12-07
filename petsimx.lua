@@ -1,4 +1,4 @@
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----1
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----ыыыйййцц
 local CheatName = "Evade"
 
 local Players = game:GetService("Players")
@@ -897,6 +897,39 @@ local NoAnimToggle = QuickSection:Toggle({
 	end
 })
 
+-- Синхронизация галочек Quick Open с переменными.
+-- 1) Если конфиг включил галочку при запуске GUI, но Callback не сработал - переменная оставалась false,
+--    и приходилось перевключать. Теперь любое изменение флага сразу переносится в переменную.
+-- 2) Если скрипт сам выключил переменную (ошибки, нет денег, клавиша X) - галочка тоже снимается.
+task.spawn(function()
+	local lastFlag, lastAnimFlag = false, false
+	local lastG = _G.AutoOpenLastEgg and true or false
+
+	while true do
+		task.wait(0.5)
+
+		local f = Library.Flags["AutoOpenLastEgg"] and true or false
+		if f ~= lastFlag then
+			lastFlag = f
+			_G.AutoOpenLastEgg = f
+			lastG = f
+		end
+
+		local g = _G.AutoOpenLastEgg and true or false
+		if g ~= lastG then
+			lastG = g
+			if g ~= f then
+				pcall(function() AutoOpenToggle:Set(g) end)
+			end
+		end
+
+		local a = Library.Flags["NoEggAnimation"] and true or false
+		if a ~= lastAnimFlag then
+			lastAnimFlag = a
+			_G.NoEggAnimation = a
+		end
+	end
+end)
 
 -------------------------Home Things-----------------------
 
@@ -907,7 +940,14 @@ local AutoPage = Window:Page({
 	Category = AutoCat
 })
 
-local CraftSection = AutoPage:Section({ Name = "Crafting", Side = 1, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/crafting.png" })
+-- Auto Machines: отдельная вкладка (Crafting + Enchant)
+local MachinesPage = Window:Page({
+	Name = "Auto Machines",
+	Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/crafting.png",
+	Category = AutoCat
+})
+
+local CraftSection = MachinesPage:Section({ Name = "Crafting", Side = 1, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/crafting.png" })
 
 local AutoGoldenToggle = CraftSection:Toggle({
 	Name = "Auto Golden",
@@ -1474,7 +1514,7 @@ task.spawn(function()
 	end
 end)
 
-local EnchantSection = AutoPage:Section({ Name = "Enchant", Side = 2 })
+local EnchantSection = MachinesPage:Section({ Name = "Enchant", Side = 2 })
 
 EnchantSection:Paragraph({
 	Name = "Auto Enchant",
