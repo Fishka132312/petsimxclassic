@@ -929,6 +929,35 @@ local AutoRainbowToggle = CraftSection:Toggle({
 	end
 })
 
+_G.AutoGoldenPets = _G.AutoGoldenPets or 6
+_G.AutoRainbowPets = _G.AutoRainbowPets or 6
+
+CraftSection:Slider({
+	Name = "Golden pets per craft",
+	Tooltip = "How many pets to put into one Golden craft",
+	Flag = "AutoGoldenPets",
+	Min = 1,
+	Max = 6,
+	Default = 6,
+	Decimals = 1,
+	Callback = function(Value)
+		_G.AutoGoldenPets = Value
+	end
+})
+
+CraftSection:Slider({
+	Name = "Rainbow pets per craft",
+	Tooltip = "How many golden pets to put into one Rainbow craft",
+	Flag = "AutoRainbowPets",
+	Min = 1,
+	Max = 6,
+	Default = 6,
+	Decimals = 1,
+	Callback = function(Value)
+		_G.AutoRainbowPets = Value
+	end
+})
+
 -- Синхронизация тогглов с переменными
 -- (переменные могут меняться клавишами Z / X внутри скриптов крафта)
 -- Тоггл меняем ТОЛЬКО если переменную изменил сам скрипт, а не по сравнению с Library.Flags
