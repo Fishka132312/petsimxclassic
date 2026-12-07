@@ -1,4 +1,4 @@
---------------------------------------------------------------------------------ыы22
+--------------------------------------------------------------------------------йййй
 -- CONFIG
 --------------------------------------------------------------------------------
 local CONFIG = {
@@ -209,11 +209,14 @@ local EggTools = {}
 
 function EggTools.Refresh() scanEggs() end
 
--- Egg order as in the game (not alphabetical).
--- 1) if the egg definition has a numeric order field -> use it
--- 2) otherwise: currency groups (cheapest group first = earlier world), then by price, then by name
+-- Egg order as in the game, detected automatically for whatever world you are in.
+-- Priority for each egg:
+--   1) numeric order field in the egg definition (Order / LayoutOrder / Index ...)
+--   2) a leading number in the egg name on the map ("3 - Spotted Egg")
+--   3) the price shown over the egg in the world (PriceHUD), cheaper = earlier
+-- Eggs with no price/number (gift, robux...) go to the end, by name.
 local ORDER_KEYS = { "Order", "order", "LayoutOrder", "layoutOrder", "SortOrder", "Index", "index", "Position" }
-local COST_KEYS = { "cost", "Cost", "price", "Price" }
+local PRICE_MULT = { K = 1e3, M = 1e6, B = 1e9, T = 1e12, QA = 1e15, QI = 1e18, SX = 1e21, SP = 1e24, OC = 1e27, NO = 1e30, DC = 1e33 }
 local orderDumped = false
 
 local function getDef(id)
@@ -223,49 +226,64 @@ local function getDef(id)
 	return type(def) == "table" and def or nil
 end
 
-local function numField(def, keys)
+local function defOrder(def)
 	if not def then return nil end
-	for _, k in ipairs(keys) do
+	for _, k in ipairs(ORDER_KEYS) do
 		local v = def[k]
 		if type(v) == "number" then return v end
 	end
 	return nil
 end
 
+local function readPrice(inst)
+	local ok, price = pcall(function()
+		local hud = inst:FindFirstChild("PriceHUD")
+		local cost = hud and hud:FindFirstChild("EggCost")
+		local lbl = cost and cost:FindFirstChild("Amount")
+		if not lbl then return nil end
+		local text = tostring(lbl.Text):gsub("<[^>]->", ""):gsub("[,%s]", "")
+		local num, suf = text:match("^([%d%.]+)(%a*)")
+		num = tonumber(num)
+		if not num then return nil end
+		local m = suf ~= "" and PRICE_MULT[suf:upper()]
+		return m and num * m or num
+	end)
+	return ok and price or nil
+end
+
 local function sortEggNames(names)
-	local info, haveOrder, minCostByCur = {}, true, {}
+	local info, allOrder = {}, true
 	for _, id in ipairs(names) do
-		local def = getDef(id)
-		local o = numField(def, ORDER_KEYS)
-		local c = numField(def, COST_KEYS)
-		local cur = def and tostring(def.currency or "") or ""
-		info[id] = { order = o, cost = c or math.huge, cur = cur }
-		if o == nil then haveOrder = false end
-		if c and (not minCostByCur[cur] or c < minCostByCur[cur]) then minCostByCur[cur] = c end
+		local inst
+		for _, i in ipairs(eggCache[id] or {}) do
+			if i.Parent then inst = i break end
+		end
+		local order = defOrder(getDef(id))
+		local numInName = inst and tonumber(inst.Name:match("^%s*(%d+)"))
+		local price = inst and readPrice(inst)
+		info[id] = { order = order, num = numInName, price = price }
+		if order == nil then allOrder = false end
 	end
 
-	if not haveOrder and not orderDumped then
+	local allNum = true
+	for _, id in ipairs(names) do if info[id].num == nil then allNum = false break end end
+
+	if not allOrder and not allNum and not orderDumped then
 		orderDumped = true
-		local def = getDef(names[1])
-		if def then
-			local keys = {}
-			for k, v in pairs(def) do keys[#keys + 1] = tostring(k) .. "=" .. typeof(v) end
-			table.sort(keys)
-			print("[Eggs] no order field found in egg definition, sorting by currency/cost. Fields: " .. table.concat(keys, ", "))
-		end
+		local with = 0
+		for _, id in ipairs(names) do if info[id].price then with += 1 end end
+		print("[Eggs] sorting by price over the eggs; eggs with a price: " .. with .. "/" .. #names)
+	end
+
+	local function key(i)
+		if allOrder then return i.order end
+		if allNum then return i.num end
+		return i.price or math.huge
 	end
 
 	table.sort(names, function(a, b)
-		local ia, ib = info[a], info[b]
-		if haveOrder then
-			if ia.order ~= ib.order then return ia.order < ib.order end
-		else
-			local ma = minCostByCur[ia.cur] or math.huge
-			local mb = minCostByCur[ib.cur] or math.huge
-			if ma ~= mb then return ma < mb end
-			if ia.cur ~= ib.cur then return ia.cur < ib.cur end
-			if ia.cost ~= ib.cost then return ia.cost < ib.cost end
-		end
+		local ka, kb = key(info[a]), key(info[b])
+		if ka ~= kb then return ka < kb end
 		return a < b
 	end)
 end
