@@ -1,5 +1,5 @@
---------------------------------------------------------------------------------ввыыwsw
--- AUTOFARM v2 + выбор типов монет (AutoFarm.SetCoinTypes)в
+--------------------------------------------------------------------------------ц
+-- AUTOFARM v2 + выбор типов монет (AutoFarm.SetCoinTypes)
 -- Changes compared to the old version (based on the game's Coins/Pets/Select Pets scripts):
 --  1. Remotes are called through the game's own Library.Network ("Join Coin" / "Farm Coin"),
 --     the same way the game does it -> no need to click a coin manually anymore,
@@ -392,6 +392,52 @@ function CoinManager.IsRejected(coin, now)
 	return true
 end
 
+-- Порядок локаций как в игре (не по алфавиту), определяется автоматически:
+--  1) порядок объектов с таким же именем в Workspace.__MAP (как в Explorer сверху вниз)
+--  2) числовое поле порядка в Library.Directory (Areas / Worlds / Zones), если есть
+--  3) всё остальное - в конец, по имени
+local locMapIdx = {}      -- [имя] = позиция в Workspace.__MAP
+local locMapScanAt = 0
+local LOC_ORDER_KEYS = { "Order", "order", "LayoutOrder", "layoutOrder", "SortOrder", "Index", "index" }
+local locDumped = ""
+
+local function scanLocationOrder(wanted)
+	local missing = 0
+	for name in pairs(wanted) do
+		if locMapIdx[name] == nil then missing += 1 end
+	end
+	if missing == 0 or os.clock() - locMapScanAt < 10 then return end
+	locMapScanAt = os.clock()
+
+	local map = Workspace:FindFirstChild("__MAP")
+	if not map then return end
+	local idx = 0
+	for _, d in ipairs(map:GetDescendants()) do
+		idx += 1
+		if wanted[d.Name] and locMapIdx[d.Name] == nil and (d:IsA("Model") or d:IsA("Folder")) then
+			locMapIdx[d.Name] = idx
+			missing -= 1
+			if missing <= 0 then break end
+		end
+	end
+end
+
+local function dirLocationOrder(name)
+	local lib = Library
+	local dir = lib and lib.Directory
+	if type(dir) ~= "table" then return nil end
+	for _, group in ipairs({ "Areas", "Worlds", "Zones" }) do
+		local g = dir[group]
+		local def = type(g) == "table" and g[name]
+		if type(def) == "table" then
+			for _, k in ipairs(LOC_ORDER_KEYS) do
+				if type(def[k]) == "number" then return def[k] end
+			end
+		end
+	end
+	return nil
+end
+
 function CoinManager.GetLocationNames()
 	local set, names = {}, {}
 	for coin in pairs(CoinManager.AllCoins) do
@@ -401,7 +447,32 @@ function CoinManager.GetLocationNames()
 			table.insert(names, loc)
 		end
 	end
-	table.sort(names)
+
+	pcall(function()
+		scanLocationOrder(set)
+		local dirIdx, allMap, allDir = {}, true, true
+		for _, n in ipairs(names) do
+			if locMapIdx[n] == nil then allMap = false end
+			dirIdx[n] = dirLocationOrder(n)
+			if dirIdx[n] == nil then allDir = false end
+		end
+		local function key(n)
+			if allMap then return locMapIdx[n] end
+			if allDir then return dirIdx[n] end
+			return locMapIdx[n] or math.huge
+		end
+		table.sort(names, function(a, b)
+			local ka, kb = key(a), key(b)
+			if ka ~= kb then return ka < kb end
+			return a < b
+		end)
+
+		local sig = table.concat(names, "|")
+		if sig ~= locDumped then
+			locDumped = sig
+			print("[Pets] порядок локаций (" .. (allMap and "по карте" or allDir and "по Directory" or "частично") .. "): " .. table.concat(names, " > "))
+		end
+	end)
 	return names
 end
 
