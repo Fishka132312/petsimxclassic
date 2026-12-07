@@ -29,7 +29,62 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
 local player = Players.LocalPlayer
+
+-- Последнее открытое яйцо сохраняется в файл, чтобы после перезахода
+-- не нужно было открывать яйцо вручную (галочка в GUI работает сразу).
+local SAVE_FILE = "AutoEggLast.json"
+local canFile = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+
+local function remotePath(inst)
+	local path, cur = {}, inst
+	while cur and cur ~= game do
+		table.insert(path, 1, cur.Name)
+		cur = cur.Parent
+	end
+	if cur ~= game then return nil end
+	return path
+end
+
+local function resolvePath(path)
+	local cur = game
+	for _, name in ipairs(path) do
+		cur = cur and cur:FindFirstChild(name)
+		if not cur then return nil end
+	end
+	return cur
+end
+
+local lastSaved
+local function saveLast(ev, method, args)
+	if not canFile then return end
+	local list = {}
+	for i = 1, args.n do
+		local v = args[i]
+		local t = type(v)
+		if not (t == "string" or t == "number" or t == "boolean") then return end -- таблицы и Instance не сохраняем
+		list[i] = v
+	end
+	local path = remotePath(ev)
+	if not path then return end
+	local ok, json = pcall(HttpService.JSONEncode, HttpService, { path = path, method = method, args = list, n = args.n })
+	if ok and json ~= lastSaved then
+		lastSaved = json
+		pcall(writefile, SAVE_FILE, json)
+	end
+end
+
+local function loadLast()
+	if not canFile then return nil end
+	local okE, exists = pcall(isfile, SAVE_FILE)
+	if not (okE and exists) then return nil end
+	local okR, raw = pcall(readfile, SAVE_FILE)
+	if not okR then return nil end
+	local okD, data = pcall(HttpService.JSONDecode, HttpService, raw)
+	if not (okD and type(data) == "table" and type(data.path) == "table" and type(data.args) == "table") then return nil end
+	return data
+end
 
 local Library = require(ReplicatedStorage:WaitForChild("Framework"):WaitForChild("Library"))
 while not Library.Loaded do
@@ -50,6 +105,18 @@ env[KEY] = state
 if _G.AutoOpenLastEgg == nil then
 	_G.AutoOpenLastEgg = false
 end
+
+local saved = loadLast()
+local function tryRestore()
+	if state.args or not saved then return end
+	local ev = resolvePath(saved.path)
+	if ev and (saved.method == "InvokeServer" or saved.method == "FireServer") then
+		state.event = ev
+		state.method = saved.method
+		state.args = table.pack(table.unpack(saved.args, 1, saved.n or #saved.args))
+	end
+end
+tryRestore()
 
 local function isMoving()
 	local char = player.Character
@@ -85,6 +152,7 @@ state.thread = task.spawn(function()
 			local ev, method, args = state.event, state.method, state.args
 
 			if not (ev and method and args) then
+				tryRestore()
 				task.wait(0.25)
 			elseif STOP_ON_MOVE and isMoving() then
 				turnOff("движение")
@@ -136,6 +204,7 @@ if not env[HOOK_KEY] then
 					s.event = self
 					s.method = method
 					s.args = table.pack(...)
+					task.defer(saveLast, self, method, s.args)
 				end
 			end
 		end
