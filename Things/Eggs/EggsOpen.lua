@@ -1,4 +1,4 @@
---------------------------------------------------------------------------------йййй
+--------------------------------------------------------------------------------й
 -- CONFIG
 --------------------------------------------------------------------------------
 local CONFIG = {
@@ -68,6 +68,7 @@ env.__EggIsEgg = nil
 
 local Lib, Net
 local eggCache = {} -- [eggId] = { inst, ... }
+local eggOrder = {} -- [eggId] = position in the Workspace tree (1, 2, 3...)
 
 -- A simple set table of egg names. The hook only READS it and doesn't call
 -- any functions, so it doesn't break the game's scripts.
@@ -160,6 +161,7 @@ end
 --------------------------------------------------------------------------------
 local function scanEggs()
 	local found = {}
+	local order, seq = {}, 0 -- order of eggs as in the Workspace (Explorer) tree
 	local map = Workspace:FindFirstChild("__MAP")
 	local root = map or Workspace
 	local n = 0
@@ -172,11 +174,14 @@ local function scanEggs()
 			if not list then
 				list = {}
 				found[id] = list
+				seq = seq + 1
+				order[id] = seq
 			end
 			list[#list + 1] = d
 		end
 	end
 	eggCache = found
+	eggOrder = order
 end
 
 local function nearestEgg(eggId)
@@ -252,38 +257,10 @@ local function readPrice(inst)
 end
 
 local function sortEggNames(names)
-	local info, allOrder = {}, true
-	for _, id in ipairs(names) do
-		local inst
-		for _, i in ipairs(eggCache[id] or {}) do
-			if i.Parent then inst = i break end
-		end
-		local order = defOrder(getDef(id))
-		local numInName = inst and tonumber(inst.Name:match("^%s*(%d+)"))
-		local price = inst and readPrice(inst)
-		info[id] = { order = order, num = numInName, price = price }
-		if order == nil then allOrder = false end
-	end
-
-	local allNum = true
-	for _, id in ipairs(names) do if info[id].num == nil then allNum = false break end end
-
-	if not allOrder and not allNum and not orderDumped then
-		orderDumped = true
-		local with = 0
-		for _, id in ipairs(names) do if info[id].price then with += 1 end end
-		print("[Eggs] sorting by price over the eggs; eggs with a price: " .. with .. "/" .. #names)
-	end
-
-	local function key(i)
-		if allOrder then return i.order end
-		if allNum then return i.num end
-		return i.price or math.huge
-	end
-
+	-- main rule: the same order the eggs have in Workspace (Explorer)
 	table.sort(names, function(a, b)
-		local ka, kb = key(info[a]), key(info[b])
-		if ka ~= kb then return ka < kb end
+		local oa, ob = eggOrder[a] or math.huge, eggOrder[b] or math.huge
+		if oa ~= ob then return oa < ob end
 		return a < b
 	end)
 end
