@@ -1,5 +1,5 @@
 --// PetSkins.lua
---// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).www
+--// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
 --// itself turns into a full list of every pet in the game (same cell design, same search box).
@@ -1056,7 +1056,7 @@ local settings = { global = {}, eggs = {} }
 --   fav    : pet name or id you want to get, favPct : percent chance that exactly this pet drops
 ----------------------------------------------------------------------
 local SETTINGS_FILE = "PetSkinChances.json"
-local FIELDS = { "luck", "g", "r", "sh", "dm" } -- luck = x multiplier for rare pets; g/r/sh/dm = percents ADDED on top of the egg's own chances
+local FIELDS = { "luck", "g", "r", "sh" } -- luck = x multiplier for rare pets; g/r/sh/dm = percents ADDED on top of the egg's own chances
 
 local function cleanCfg(src)
 	local out = {}
@@ -3598,7 +3598,7 @@ local chancesGui
 			if (cfg.luck or 1) > 1 then
 				parts[#parts + 1] = "Luck x" .. fmtNum(cfg.luck)
 			end
-			for _, p in ipairs({ { "g", "Gold" }, { "r", "Rainbow" }, { "sh", "Shiny" }, { "dm", "Dark Matter" } }) do
+			for _, p in ipairs({ { "g", "Gold" }, { "r", "Rainbow" }, { "sh", "Shiny" } }) do
 				if (cfg[p[1]] or 0) > 0 then
 					parts[#parts + 1] = p[2] .. " +" .. fmtNum(cfg[p[1]]) .. "%"
 				end
@@ -3637,7 +3637,7 @@ local chancesGui
 		Accent = Color3.fromRGB(59, 177, 252),
 		White = Color3.new(1, 1, 1),
 	}
-	local WIN_W, WIN_H = 340, 344
+	local WIN_W, WIN_H = 340, 310
 
 	local function gnew(class, props, parent)
 		local o = Instance.new(class)
@@ -3772,7 +3772,6 @@ local chancesGui
 		{ "g", "Added Golden %" },
 		{ "r", "Added Rainbow %" },
 		{ "sh", "Added Shiny %" },
-		{ "dm", "Added Dark Matter %" },
 	}
 	for i, row in ipairs(rows) do
 		local y = 56 + (i - 1) * 34
@@ -3797,7 +3796,7 @@ local chancesGui
 	end
 
 	infoLabel = glabel(chancesPanel, {
-		Name = "Info", Text = "", Position = UDim2.fromOffset(12, 228), Size = UDim2.new(1, -24, 0, 16),
+		Name = "Info", Text = "", Position = UDim2.fromOffset(12, 194), Size = UDim2.new(1, -24, 0, 16),
 		TextColor3 = Color3.fromRGB(103, 255, 103), MaxTextSize = 13, StrokeThickness = 1.8,
 	})
 
@@ -3817,89 +3816,79 @@ local chancesGui
 		refreshBoxes()
 	end
 	local BW = (WIN_W - 24) / 3 - 6
-	local function presetButton(text, x, tint, fn)
-		local b, lbl = gbutton(chancesPanel, {
-			Name = text, Text = text, Position = UDim2.fromOffset(x, 252), Size = UDim2.fromOffset(BW, 28),
-			Slice = 0.23, TextSize = 13, Tint = tint,
-		})
+	local BTN_Y = 218
+
+	-- the three 100% buttons share one look: rounded rectangle, dark outline, white text with the game's outline
+	local function flatButton(text, index, color, fn)
+		local b = gnew("TextButton", {
+			Name = text, Text = "", AutoButtonColor = false,
+			Position = UDim2.fromOffset(12 + index * (WIN_W - 24) / 3, BTN_Y), Size = UDim2.fromOffset(BW, 28),
+			BackgroundColor3 = color, BorderSizePixel = 0,
+		}, chancesPanel)
+		gnew("UICorner", { CornerRadius = UDim.new(0, 8) }, b)
+		gnew("UIStroke", { Color = THEME.Stroke, Thickness = 2.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, b)
+		glabel(b, { Name = "Label", Text = text, Size = UDim2.fromScale(1, 1), MaxTextSize = 13, StrokeThickness = 2 })
+		pcall(function()
+			Library.GUIFX.ButtonFX(b)
+		end)
 		b.Activated:Connect(fn)
-		return b, lbl
+		return b
 	end
-	local goldBtn = presetButton("100% Gold", 12, Color3.fromRGB(255, 196, 40), function()
+
+	flatButton("100% Gold", 0, Color3.fromRGB(255, 205, 50), function()
 		toggle100("g")
 	end)
-	local rbBtn, rbLbl = presetButton("100% Rainbow", 12 + (WIN_W - 24) / 3, Color3.new(1, 1, 1), function()
+	local rbBtn = flatButton("100% Rainbow", 1, Color3.fromHSV(0, 0.7, 1), function()
 		toggle100("r")
 	end)
-	-- Shiny: light grey button (not the blue game image), white text with the game's dark outline
-	local shBtn = gnew("TextButton", {
-		Name = "100% Shiny", Text = "", AutoButtonColor = false, ClipsDescendants = true,
-		Position = UDim2.fromOffset(12 + 2 * (WIN_W - 24) / 3, 252), Size = UDim2.fromOffset(BW, 28),
-		BackgroundColor3 = Color3.fromRGB(222, 222, 228), BorderSizePixel = 0,
-	}, chancesPanel)
-	gnew("UICorner", { CornerRadius = UDim.new(0, 8) }, shBtn)
-	gnew("UIStroke", { Color = THEME.Stroke, Thickness = 2.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, shBtn)
-	glabel(shBtn, { Name = "Label", Text = "100% Shiny", Size = UDim2.fromScale(1, 1), MaxTextSize = 13, StrokeThickness = 2 })
-	pcall(function()
-		Library.GUIFX.ButtonFX(shBtn)
-	end)
-	shBtn.Activated:Connect(function()
+	local shBtn = flatButton("100% Shiny", 2, Color3.fromRGB(222, 222, 228), function()
 		toggle100("sh")
 	end)
+
 	-- Rainbow button cycles through colours
 	connections[#connections + 1] = RunService.RenderStepped:Connect(function()
 		if unloaded or not chancesPanel.Visible then
 			return
 		end
-		rbBtn.ImageColor3 = Color3.fromHSV((os.clock() * 0.4) % 1, 0.75, 1)
+		rbBtn.BackgroundColor3 = Color3.fromHSV((os.clock() * 0.4) % 1, 0.7, 1)
 	end)
 
-	-- the game's own shine sweep (as on shiny pets): rare, random moments, exactly inside the Shiny button
-	pcall(function()
-		local assets = Library.Assets.UI.Inventory
+	-- Shiny glare: a rounded overlay with exactly the button's size and corners, a light diagonal band
+	-- (wide stripe + thin stripe, like the game's shine) slides across it. Rare, random moments.
+	do
 		local TweenService = game:GetService("TweenService")
-		-- clip box with exactly the button's size: nothing of the shine can leave the button
-		local clip = gnew("Frame", {
-			Name = "ShineClip", BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true,
-			Size = UDim2.fromScale(1, 1), ZIndex = shBtn.ZIndex,
+		local glare = gnew("Frame", {
+			Name = "Glare", BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Active = false,
+			Size = UDim2.fromScale(1, 1), ZIndex = shBtn.ZIndex, -- same layer as the background: the text stays above
 		}, shBtn)
-		clip.Active = false
-		gnew("UICorner", { CornerRadius = UDim.new(0, 8) }, clip)
+		gnew("UICorner", { CornerRadius = UDim.new(0, 8) }, glare)
+		local grad = gnew("UIGradient", {
+			Rotation = 20,
+			Offset = Vector2.new(-1, 0),
+			Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 1),
+				NumberSequenceKeypoint.new(0.30, 1),
+				NumberSequenceKeypoint.new(0.38, 0.35),
+				NumberSequenceKeypoint.new(0.46, 1),
+				NumberSequenceKeypoint.new(0.52, 1),
+				NumberSequenceKeypoint.new(0.56, 0.5),
+				NumberSequenceKeypoint.new(0.60, 1),
+				NumberSequenceKeypoint.new(1, 1),
+			}),
+		}, glare)
 		task.spawn(function()
 			task.wait(2 + math.random() * 6)
 			while chancesGui.Parent and not unloaded do
 				if chancesPanel.Visible then
-					pcall(function()
-						local sw = assets.Shine:Clone()
-						sw.AnchorPoint = Vector2.new(0.5, 0.5)
-						sw.Position = UDim2.fromScale(0.5, 0.5)
-						sw.Size = UDim2.fromScale(1, 1)
-						sw.Parent = clip
-						-- same layer as the button's background: the text stays on top of it
-						local z = shBtn.ZIndex
-						if sw:IsA("GuiObject") then
-							sw.ZIndex = z
-						end
-						for _, o in ipairs(sw:GetDescendants()) do
-							if o:IsA("GuiObject") then
-								o.ZIndex = z
-							end
-						end
-						local si = sw:FindFirstChild("ShineImage")
-						if si then
-							TweenService:Create(si, TweenInfo.new(0.75, Enum.EasingStyle.Linear), { Position = UDim2.new(1.2, 0, 1.2, 0) }):Play()
-						end
-						task.delay(0.8, function()
-							sw:Destroy()
-						end)
-					end)
+					grad.Offset = Vector2.new(-1, 0)
+					TweenService:Create(grad, TweenInfo.new(0.8, Enum.EasingStyle.Linear), { Offset = Vector2.new(1, 0) }):Play()
 				end
 				task.wait(5 + math.random() * 10) -- random pause, 5 to 15 seconds
 			end
 		end)
-	end)
+	end
 	local resetBtn = gbutton(chancesPanel, {
-		Name = "Reset", Text = "Reset this scope", Kind = "red", Position = UDim2.fromOffset(12, 292),
+		Name = "Reset", Text = "Reset this scope", Kind = "red", Position = UDim2.fromOffset(12, 258),
 		Size = UDim2.new(1, -24, 0, 30), Slice = 0.26, TextSize = 16,
 	})
 	resetBtn.Activated:Connect(function()
