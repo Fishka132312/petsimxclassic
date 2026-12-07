@@ -1,5 +1,5 @@
 --// PetSkins.lua
---// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).вф
+--// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
 --// itself turns into a full list of every pet in the game (same cell design, same search box).
@@ -3825,7 +3825,19 @@ local chancesGui
 	local rbBtn, rbLbl = presetButton("100% Rainbow", 12 + (WIN_W - 24) / 3, Color3.new(1, 1, 1), function()
 		toggle100("r")
 	end)
-	local shBtn, shLbl = presetButton("100% Shiny", 12 + 2 * (WIN_W - 24) / 3, Color3.fromRGB(196, 196, 202), function()
+	-- Shiny: light grey button (not the blue game image), white text with the game's dark outline
+	local shBtn = gnew("TextButton", {
+		Name = "100% Shiny", Text = "", AutoButtonColor = false, ClipsDescendants = true,
+		Position = UDim2.fromOffset(12 + 2 * (WIN_W - 24) / 3, 218), Size = UDim2.fromOffset(BW, 28),
+		BackgroundColor3 = Color3.fromRGB(222, 222, 228), BorderSizePixel = 0,
+	}, chancesPanel)
+	gnew("UICorner", { CornerRadius = UDim.new(0, 8) }, shBtn)
+	gnew("UIStroke", { Color = THEME.Stroke, Thickness = 2.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, shBtn)
+	glabel(shBtn, { Name = "Label", Text = "100% Shiny", Size = UDim2.fromScale(1, 1), MaxTextSize = 13, StrokeThickness = 2 })
+	pcall(function()
+		Library.GUIFX.ButtonFX(shBtn)
+	end)
+	shBtn.Activated:Connect(function()
 		toggle100("sh")
 	end)
 	-- Rainbow button cycles through colours
@@ -3836,57 +3848,39 @@ local chancesGui
 		rbBtn.ImageColor3 = Color3.fromHSV((os.clock() * 0.4) % 1, 0.75, 1)
 	end)
 
-	-- Shiny button: white text on light grey; the glow is the game's own shine star (rays outside the button)
-	shLbl.TextColor3 = Color3.new(1, 1, 1)
-	gnew("UIStroke", { Color = Color3.fromRGB(120, 124, 132), Thickness = 1.6 }, shLbl)
-	local shineOk = pcall(function()
+	-- the game's own shine sweep (same as on shiny pets) running across the whole Shiny button
+	pcall(function()
 		local assets = Library.Assets.UI.Inventory
 		local TweenService = game:GetService("TweenService")
-		local STAR = 38
-		local corners = { { 1, 0, 0.0 }, { 0, 1, 0.6 } } -- { x scale, y scale, start delay }: top right, bottom left
-		for _, c in ipairs(corners) do
-			local holder = gnew("Frame", {
-				Name = "ShineHolder", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = UDim2.new(0, shBtn.Position.X.Offset + shBtn.Size.X.Offset * c[1] + (c[1] == 1 and -8 or 8),
-					0, shBtn.Position.Y.Offset + shBtn.Size.Y.Offset * c[2] + (c[2] == 0 and 5 or -5)),
-				Size = UDim2.fromOffset(STAR, STAR), ZIndex = shBtn.ZIndex + 5,
-			}, chancesPanel)
-			holder.Active = false
-			local pulse = assets.ShinePulse:Clone()
-			pulse.Parent = holder
-			local base = holder.ZIndex
-			for _, o in ipairs(pulse:GetDescendants()) do
-				if o:IsA("GuiObject") then
-					o.ZIndex = base + 1
+		task.spawn(function()
+			while chancesGui.Parent and not unloaded do
+				if chancesPanel.Visible then
+					pcall(function()
+						local sw = assets.Shine:Clone()
+						sw.Position = UDim2.new(0.5, 0, 0.5, 0)
+						sw.Parent = shBtn
+						local z = shBtn.ZIndex + 3
+						if sw:IsA("GuiObject") then
+							sw.ZIndex = z
+						end
+						for _, o in ipairs(sw:GetDescendants()) do
+							if o:IsA("GuiObject") then
+								o.ZIndex = z
+							end
+						end
+						local si = sw:FindFirstChild("ShineImage")
+						if si then
+							TweenService:Create(si, TweenInfo.new(0.75, Enum.EasingStyle.Linear), { Position = UDim2.new(1.2, 0, 1.2, 0) }):Play()
+						end
+						task.delay(0.8, function()
+							sw:Destroy()
+						end)
+					end)
 				end
-			end
-			if pulse:IsA("GuiObject") then
-				pulse.ZIndex = base
-			end
-			local sh = pulse:FindFirstChild("ShineImage")
-			if sh then
-				task.spawn(function()
-					task.wait(c[3])
-					while chancesGui.Parent and not unloaded do
-						local d = 0.5 + math.random() * 0.4
-						TweenService:Create(sh, TweenInfo.new(d, Enum.EasingStyle.Linear), { Size = UDim2.new(1.7, 0, 1.7, 0) }):Play()
-						task.wait(d)
-						TweenService:Create(sh, TweenInfo.new(d, Enum.EasingStyle.Linear), { Size = UDim2.new(1.05, 0, 1.05, 0) }):Play()
-						task.wait(d)
-					end
-				end)
-			end
-		end
-	end)
-	if not shineOk then
-		-- fallback if the game's shine assets are missing: soft pulsing white outline
-		local glow = gnew("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 3, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, shBtn)
-		connections[#connections + 1] = RunService.RenderStepped:Connect(function()
-			if not unloaded then
-				glow.Transparency = 0.2 + 0.6 * (math.sin(os.clock() * 3) + 1) / 2
+				task.wait(0.5 + math.random() * 1.5)
 			end
 		end)
-	end
+	end)
 	local resetBtn = gbutton(chancesPanel, {
 		Name = "Reset", Text = "Reset this scope", Kind = "red", Position = UDim2.fromOffset(12, 258),
 		Size = UDim2.new(1, -24, 0, 30), Slice = 0.26, TextSize = 16,
