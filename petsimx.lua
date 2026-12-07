@@ -4,7 +4,7 @@ local CheatName = "Evade"
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = false -- печатает в F9 что приходит из дропдауна вф
+local DEBUG = false -- печатает в F9 что приходит из дропдауна
 
 local function dprint(...)
 	if DEBUG then print("[GUI]", ...) end
@@ -141,6 +141,56 @@ local Window = Library:Window({
     SubName = "Meowl Sploit",
     Logo = "https://i.postimg.cc/R09KZw72/Bez-imeni-1.png"
 })
+
+-- ===== ФИКС 1: не показываем GUI, пока не применится сохранённый пресет =====
+-- Если у игрока есть автозагружаемый конфиг, прячем весь ScreenGui на время сборки окна
+-- и показываем его в самом конце, когда настройки уже применены.
+local Holder = Library.Holder and Library.Holder.Instance
+local guiRevealed = false
+local hasPreset = false
+
+pcall(function()
+	local name = Library:GetAutoLoadConfig()
+	hasPreset = name ~= nil and isfile(Library.Folders.Configs .. "/" .. name)
+end)
+
+-- ===== ФИКС 2: загрузка пресета больше не закрывает окно =====
+-- Причина: в конфиге лежит кейбинд меню (MenuBind). При загрузке он вызывает свой callback,
+-- а тот переключает окно (Toggle) или закрывает его (Hold) - окно пряталось, открыть можно было только на Z.
+-- Пока идёт LoadConfig, блокируем Window:SetOpen.
+local loadingPreset = 0
+do
+	local origLoad = Library.LoadConfig
+	Library.LoadConfig = function(self, ...)
+		loadingPreset += 1
+		local ok, a, b = pcall(origLoad, self, ...)
+		task.delay(0.5, function() loadingPreset -= 1 end)
+		if not ok then error(a, 0) end
+		return a, b
+	end
+
+	local origSetOpen = Window.SetOpen
+	Window.RawSetOpen = origSetOpen
+	Window.SetOpen = function(self, Bool)
+		if loadingPreset > 0 then return end
+		return origSetOpen(self, Bool)
+	end
+end
+
+local function revealGui()
+	if guiRevealed then return end
+	guiRevealed = true
+	if Holder then Holder.Enabled = true end
+	-- окно всегда должно быть открыто после запуска
+	if not Window.IsOpen then
+		pcall(Window.RawSetOpen, Window, true)
+	end
+end
+
+if hasPreset and Holder then
+	Holder.Enabled = false
+	task.delay(25, revealGui) -- страховка: если скрипт упадёт посередине, GUI всё равно покажется
+end
 
 -------------------------Helpers-----------------------
 
@@ -1824,6 +1874,12 @@ table.insert(SettingsCat.Elements, UiPage)
 local SettingsPage = Library:CreateSettingsPage(Window, KeybindList)
 table.insert(SettingsCat.Elements, SettingsPage)
 Window:Init()
+
+-- конфиг уже применён (CreateSettingsPage) - даём окну дорисоваться и показываем
+task.defer(function()
+	task.wait(0.3)
+	revealGui()
+end)
 
 task.defer(function()
 	local desc = "All modules loaded"
