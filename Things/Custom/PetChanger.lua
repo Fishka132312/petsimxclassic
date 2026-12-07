@@ -1,5 +1,5 @@
 --// PetSkins.lua
---// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
+--// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).ку
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
 --// itself turns into a full list of every pet in the game (same cell design, same search box).
@@ -3516,7 +3516,7 @@ end)
 
 ----------------------------------------------------------------------
 -- CHANCES PANEL
--- small button "Chances" at the left edge of the screen (or RightControl) opens / closes it.
+-- game-styled window (like the inventory / Auto Enchant), opened from the main GUI via _G.PetsChancesGui.
 -- Scope button: ALL eggs, or one single egg (the eggs of the gift skins you currently use).
 -- Empty box = game default. Values are saved in PetSkinChances.json.
 ----------------------------------------------------------------------
@@ -3639,63 +3639,145 @@ local chancesGui
 		refreshBoxes()
 	end
 
+	----------------------------------------------------------------------
+	-- window in the game's own style (same look as the inventory / Auto Enchant window):
+	-- white rounded frame, two tilted colour layers behind it, tiled pattern, tilted title,
+	-- real game buttons (ImageButton skins), Fredoka text with a dark outline.
+	----------------------------------------------------------------------
+	local THEME = {
+		Stroke = Color3.fromRGB(28, 69, 82),
+		Accent = Color3.fromRGB(59, 177, 252),
+		White = Color3.new(1, 1, 1),
+	}
+	local WIN_W, WIN_H = 340, 400
+
+	local function gnew(class, props, parent)
+		local o = Instance.new(class)
+		for k, v in pairs(props) do
+			o[k] = v
+		end
+		if o:IsA("GuiObject") and props.ZIndex == nil and parent and parent:IsA("GuiObject") then
+			o.ZIndex = parent.ZIndex + 1
+		end
+		o.Parent = parent
+		return o
+	end
+
+	-- game text: Fredoka, white with a dark outline, scales itself to the box
+	local function glabel(parent, props)
+		props = table.clone(props)
+		local maxSize = props.MaxTextSize or 20
+		local noStroke = props.NoStroke
+		local strokeThick = props.StrokeThickness or (maxSize >= 16 and 2.6 or 2)
+		props.MaxTextSize, props.NoStroke, props.StrokeThickness = nil, nil, nil
+		local base = {
+			BackgroundTransparency = 1, BorderSizePixel = 0, Font = Enum.Font.FredokaOne,
+			TextColor3 = THEME.White, TextScaled = true, Text = "",
+		}
+		for k, v in pairs(props) do
+			base[k] = v
+		end
+		local l = gnew("TextLabel", base, parent)
+		gnew("UITextSizeConstraint", { MaxTextSize = maxSize, MinTextSize = 6 }, l)
+		if not noStroke then
+			gnew("UIStroke", { Color = THEME.Stroke, Thickness = strokeThick }, l)
+		end
+		return l
+	end
+
+	-- the game's real button images: normal / hover / pressed
+	local BTN_IMG = {
+		blue = { "rbxassetid://6869680115", "rbxassetid://6903539993", "rbxassetid://6903534547" },
+		red = { "rbxassetid://7045637481", "rbxassetid://7045637564", "rbxassetid://6903534547" },
+	}
+	local function gbutton(parent, p)
+		local b = gnew("ImageButton", {
+			Name = p.Name, BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false,
+			ScaleType = Enum.ScaleType.Slice, SliceCenter = Rect.new(55, 55, 95, 95), SliceScale = p.Slice or 0.25,
+			Size = p.Size, Position = p.Position or UDim2.new(), AnchorPoint = p.AnchorPoint or Vector2.new(),
+		}, parent)
+		local t = BTN_IMG[p.Kind or "blue"]
+		b.Image, b.HoverImage, b.PressedImage = t[1], t[2], t[3]
+		if p.Tint then
+			b.ImageColor3 = p.Tint
+		end
+		gnew("UIPadding", {
+			PaddingTop = UDim.new(0.1, 0), PaddingBottom = UDim.new(0.1, 0),
+			PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6),
+		}, b)
+		local lbl = glabel(b, { Name = "Label", Text = p.Text or "", Size = UDim2.fromScale(1, 1), MaxTextSize = p.TextSize or 14, NoStroke = true })
+		pcall(function()
+			Library.GUIFX.ButtonFX(b)
+		end)
+		return b, lbl
+	end
+
 	chancesGui = new("ScreenGui", {
 		Name = "PetSkinsGui",
 		ResetOnSpawn = false,
 		IgnoreGuiInset = true,
 		DisplayOrder = 1003,
-		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		ZIndexBehavior = Enum.ZIndexBehavior.Global,
 	}, PlayerGui)
 
-
-	chancesPanel = new("Frame", {
-		Name = "ChancesPanel",
-		Visible = false,
-		AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.new(0, 84, 0.5, 0),
-		Size = UDim2.fromOffset(340, 420),
-		BackgroundColor3 = Color3.fromRGB(28, 32, 44),
-		BorderSizePixel = 0,
-		Active = true,
-		Draggable = true,
+	chancesPanel = gnew("Frame", {
+		Name = "ChancesPanel", Visible = false, AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(WIN_W, WIN_H),
+		BackgroundColor3 = THEME.White, BorderSizePixel = 0, Active = true, Draggable = true, ZIndex = 1,
 	}, chancesGui)
-	new("UICorner", { CornerRadius = UDim.new(0, 10) }, chancesPanel)
-
-	new("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(12, 6),
-		Size = UDim2.new(1, -50, 0, 28),
-		Text = "Egg chances (local only)",
-		TextColor3 = Color3.new(1, 1, 1),
-		Font = Enum.Font.GothamBold,
-		TextSize = 16,
-		TextXAlignment = Enum.TextXAlignment.Left,
+	local pscale = gnew("UIScale", { Scale = 1 }, chancesPanel)
+	gnew("UICorner", { CornerRadius = UDim.new(0.05, 0) }, chancesPanel)
+	gnew("UIStroke", {
+		Color = THEME.Stroke, Thickness = 5.234, ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual,
+		LineJoinMode = Enum.LineJoinMode.Round,
 	}, chancesPanel)
 
-	local closeBtn = new("TextButton", {
-		Position = UDim2.new(1, -34, 0, 6),
-		Size = UDim2.fromOffset(26, 26),
-		BackgroundColor3 = Color3.fromRGB(200, 60, 60),
-		BorderSizePixel = 0,
-		Text = "X",
-		TextColor3 = Color3.new(1, 1, 1),
-		Font = Enum.Font.GothamBold,
-		TextSize = 14,
+	-- two tilted layers behind the window
+	local bg1 = gnew("Frame", {
+		Name = "bg", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.51),
+		Size = UDim2.fromScale(1.02, 1.05), Rotation = -4.5, ZIndex = -4,
+		BackgroundColor3 = THEME.Stroke, BorderSizePixel = 0,
 	}, chancesPanel)
-	new("UICorner", { CornerRadius = UDim.new(0, 6) }, closeBtn)
+	gnew("UICorner", { CornerRadius = UDim.new(0.07, 0) }, bg1)
+	local bg2 = gnew("Frame", {
+		Name = "bg", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.494, 0.52),
+		Size = UDim2.fromScale(1.014, 1.03), Rotation = -2, ZIndex = -3,
+		BackgroundColor3 = THEME.Accent, BorderSizePixel = 0,
+	}, chancesPanel)
+	gnew("UICorner", { CornerRadius = UDim.new(0.07, 0) }, bg2)
+	local pattern = gnew("ImageLabel", {
+		Name = "pattern", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 1,
+		Image = "rbxassetid://6511368117", ImageColor3 = Color3.fromRGB(59, 180, 255), ImageTransparency = 0.95,
+		ScaleType = Enum.ScaleType.Tile, TileSize = UDim2.fromOffset(100, 100),
+	}, chancesPanel)
+	gnew("UICorner", { CornerRadius = UDim.new(0.07, 0) }, pattern)
 
-	scopeBtn = new("TextButton", {
-		Position = UDim2.fromOffset(12, 40),
-		Size = UDim2.new(1, -24, 0, 30),
-		BackgroundColor3 = Color3.fromRGB(60, 90, 160),
-		BorderSizePixel = 0,
-		Text = "",
-		TextColor3 = Color3.new(1, 1, 1),
-		Font = Enum.Font.GothamBold,
-		TextSize = 13,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-	}, chancesPanel)
-	new("UICorner", { CornerRadius = UDim.new(0, 8) }, scopeBtn)
+	-- tilted title sticking out above the window
+	glabel(chancesPanel, {
+		Name = "Title", Text = "Chances", AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(-0.03, 0, 0.07, -12), Size = UDim2.fromScale(0.9, 0.16), Rotation = -2, ZIndex = 50,
+		TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Bottom,
+		MaxTextSize = 50, StrokeThickness = 4.113,
+	})
+
+	-- red close button in the top right corner (like the inventory's X)
+	local closeBtn = gbutton(chancesPanel, {
+		Name = "Close", Text = "X", Kind = "red", Slice = 0.3, TextSize = 20,
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -4, 0, 4), Size = UDim2.fromOffset(36, 36),
+	})
+	closeBtn.ZIndex = 60
+	for _, d in ipairs(closeBtn:GetDescendants()) do
+		if d:IsA("GuiObject") then
+			d.ZIndex = 61
+		end
+	end
+
+	-- scope switch: ALL eggs / one egg
+	local scopeClick
+	scopeClick, scopeBtn = gbutton(chancesPanel, {
+		Name = "Scope", Text = "", Position = UDim2.fromOffset(12, 16), Size = UDim2.new(1, -24, 0, 30),
+		Slice = 0.23, TextSize = 14,
+	})
 
 	local rows = {
 		{ "luck", "Luck x (rare pets)" },
@@ -3707,51 +3789,31 @@ local chancesGui
 		{ "favPct", "Favourite pet %" },
 	}
 	for i, row in ipairs(rows) do
-		local y = 80 + (i - 1) * 38
-		new("TextLabel", {
-			BackgroundTransparency = 1,
-			Position = UDim2.fromOffset(12, y),
-			Size = UDim2.fromOffset(150, 30),
-			Text = row[2],
-			TextColor3 = Color3.fromRGB(220, 224, 235),
-			Font = Enum.Font.Gotham,
-			TextSize = 14,
+		local y = 56 + (i - 1) * 34
+		glabel(chancesPanel, {
+			Name = "Row" .. i, Text = row[2], Position = UDim2.fromOffset(14, y), Size = UDim2.fromOffset(130, 28),
+			TextXAlignment = Enum.TextXAlignment.Left, MaxTextSize = 16, StrokeThickness = 2.2,
+		})
+		local box = gnew("TextBox", {
+			Name = "Box" .. row[1], Position = UDim2.fromOffset(152, y), Size = UDim2.new(1, -166, 0, 28),
+			BackgroundColor3 = Color3.fromRGB(232, 244, 252), BorderSizePixel = 0, Text = "", PlaceholderText = "",
+			PlaceholderColor3 = Color3.fromRGB(125, 140, 152), TextColor3 = THEME.Stroke,
+			Font = Enum.Font.FredokaOne, TextSize = 15, ClearTextOnFocus = false,
 			TextXAlignment = Enum.TextXAlignment.Left,
 		}, chancesPanel)
-		local box = new("TextBox", {
-			Position = UDim2.fromOffset(166, y),
-			Size = UDim2.new(1, -178, 0, 30),
-			BackgroundColor3 = Color3.fromRGB(44, 50, 68),
-			BorderSizePixel = 0,
-			Text = "",
-			PlaceholderText = "",
-			PlaceholderColor3 = Color3.fromRGB(130, 136, 155),
-			TextColor3 = Color3.new(1, 1, 1),
-			Font = Enum.Font.Gotham,
-			TextSize = 14,
-			ClearTextOnFocus = false,
-		}, chancesPanel)
-		new("UICorner", { CornerRadius = UDim.new(0, 6) }, box)
+		gnew("UICorner", { CornerRadius = UDim.new(0, 8) }, box)
+		gnew("UIStroke", { Color = THEME.Stroke, Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, box)
+		gnew("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, box)
 		boxes[row[1]] = box
 		box.FocusLost:Connect(function()
 			setField(row[1], box.Text)
 		end)
 	end
 
-	local function presetButton(text, x, w, y, color, fn)
-		local b = new("TextButton", {
-			Position = UDim2.fromOffset(x, y),
-			Size = UDim2.fromOffset(w, 28),
-			BackgroundColor3 = color,
-			BorderSizePixel = 0,
-			Text = text,
-			TextColor3 = Color3.new(1, 1, 1),
-			Font = Enum.Font.GothamBold,
-			TextSize = 12,
-		}, chancesPanel)
-		new("UICorner", { CornerRadius = UDim.new(0, 6) }, b)
-		b.Activated:Connect(fn)
-	end
+	infoLabel = glabel(chancesPanel, {
+		Name = "Info", Text = "", Position = UDim2.fromOffset(12, 296), Size = UDim2.new(1, -24, 0, 16),
+		TextColor3 = Color3.fromRGB(103, 255, 103), MaxTextSize = 13, StrokeThickness = 1.8,
+	})
 
 	local function preset(values)
 		local t = currentTable(true)
@@ -3761,16 +3823,28 @@ local chancesGui
 		saveSettings()
 		refreshBoxes()
 	end
-	presetButton("100% Gold", 12, 98, 352, Color3.fromRGB(190, 150, 30), function()
+	local function presetButton(text, x, w, tint, fn)
+		local b = gbutton(chancesPanel, {
+			Name = text, Text = text, Position = UDim2.fromOffset(x, 318), Size = UDim2.fromOffset(w, 28),
+			Slice = 0.23, TextSize = 13, Tint = tint,
+		})
+		b.Activated:Connect(fn)
+	end
+	-- three equal buttons across the window
+	presetButton("100% Gold", 12, (WIN_W - 24) / 3 - 6, Color3.fromRGB(255, 200, 60), function()
 		preset({ g = 100, r = 0, sh = 0, dm = 0 })
 	end)
-	presetButton("100% Rainbow", 118, 104, 352, Color3.fromRGB(150, 70, 190), function()
+	presetButton("100% Rainbow", 12 + (WIN_W - 24) / 3, (WIN_W - 24) / 3 - 6, Color3.fromRGB(220, 130, 255), function()
 		preset({ g = 0, r = 100, sh = 0, dm = 0 })
 	end)
-	presetButton("100% Shiny", 230, 98, 352, Color3.fromRGB(50, 150, 190), function()
+	presetButton("100% Shiny", 12 + 2 * (WIN_W - 24) / 3, (WIN_W - 24) / 3 - 6, Color3.fromRGB(120, 235, 255), function()
 		preset({ g = 0, r = 0, sh = 100, dm = 0 })
 	end)
-	presetButton("Reset this scope", 12, 316, 384, Color3.fromRGB(200, 60, 60), function()
+	local resetBtn = gbutton(chancesPanel, {
+		Name = "Reset", Text = "Reset this scope", Kind = "red", Position = UDim2.fromOffset(12, 356),
+		Size = UDim2.new(1, -24, 0, 30), Slice = 0.26, TextSize = 16,
+	})
+	resetBtn.Activated:Connect(function()
 		local s = scopes[scopeIdx]
 		if s == "ALL" then
 			settings.global = {}
@@ -3781,18 +3855,7 @@ local chancesGui
 		refreshBoxes()
 	end)
 
-	infoLabel = new("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(12, 322),
-		Size = UDim2.new(1, -24, 0, 26),
-		Text = "",
-		TextColor3 = Color3.fromRGB(150, 220, 160),
-		Font = Enum.Font.Gotham,
-		TextSize = 12,
-		TextWrapped = true,
-	}, chancesPanel)
-
-	scopeBtn.Activated:Connect(function()
+	scopeClick.Activated:Connect(function()
 		scopeIdx = scopeIdx % #scopes + 1
 		refreshBoxes()
 	end)
@@ -3816,6 +3879,18 @@ local chancesGui
 		local want = _G.PetsChancesGui == true
 		if want ~= chancesPanel.Visible then
 			pcall(setOpen, want)
+		end
+	end)
+	-- keep the window a sensible size on any screen
+	connections[#connections + 1] = RunService.RenderStepped:Connect(function()
+		if unloaded or not chancesPanel.Visible then
+			return
+		end
+		local cam = workspace.CurrentCamera
+		local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
+		local k = math.clamp(math.min(vp.Y * 0.72 / WIN_H, vp.X * 0.92 / WIN_W), 0.5, 1.6)
+		if pscale.Scale ~= k then
+			pscale.Scale = k
 		end
 	end)
 	refreshScopes()
