@@ -9,7 +9,7 @@ local env = (getgenv and getgenv()) or _G
 local KEY, HOOK_KEY = "__AutoGolden", "__AutoGoldenHook"
 
 -- ===== НАСТРОЙКИ =====
-local PETS_PER_CRAFT = 6     -- минимум 5; больше = выше шанс, но дороже
+local PETS_PER_CRAFT = 6     -- по умолчанию; в гуишке меняется слайдером (_G.AutoGoldenPets, 1-6)
 local DELAY          = 0.5   -- пауза между крафтами (сек)
 local SKIP_RARITIES  = {}    -- например { "Secret", "Mythical" } — этих не трогать
 -- ======================
@@ -109,7 +109,7 @@ end
 local crafts, fails = 0, 0
 
 local function craftStep()
-	local n = math.max(5, PETS_PER_CRAFT)
+	local n = math.clamp(math.floor(tonumber(_G.AutoGoldenPets) or PETS_PER_CRAFT), 1, 6)
 	local key, group, chosen = findGroup(n)
 	if not key then
 		-- групп нет: ждём новых петов и пробуем снова с чистого листа
