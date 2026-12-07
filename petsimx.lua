@@ -4,7 +4,7 @@ local CheatName = "Evade"
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = false -- печатает в F9 что приходит из дропдауна
+local DEBUG = false -- печатает в F9 что приходит из дропдауна testik
 
 local function dprint(...)
 	if DEBUG then print("[GUI]", ...) end
@@ -136,16 +136,10 @@ Library.Theme.Accent = Accent
 Library.Theme.AccentGradient = Gradient
 Library:ChangeTheme("Accent", Accent)
 Library:ChangeTheme("AccentGradient", Gradient)
-local Window = Library:Window({
-    Name = "Pet Sim X",
-    SubName = "Meowl Sploit",
-    Logo = "https://i.postimg.cc/R09KZw72/Bez-imeni-1.png"
-})
-
 -- ===== ФИКС 1: не показываем GUI, пока не применится сохранённый пресет =====
--- Если у игрока есть автозагружаемый конфиг, прячем весь ScreenGui на время сборки окна
--- и показываем его в самом конце, когда настройки уже применены.
+-- Прячем ScreenGui ДО создания окна, чтобы оно не мелькало вообще.
 local Holder = Library.Holder and Library.Holder.Instance
+local Window
 local guiRevealed = false
 local hasPreset = false
 
@@ -153,6 +147,26 @@ pcall(function()
 	local name = Library:GetAutoLoadConfig()
 	hasPreset = name ~= nil and isfile(Library.Folders.Configs .. "/" .. name)
 end)
+
+local function revealGui()
+	if guiRevealed then return end
+	guiRevealed = true
+	if Holder then Holder.Enabled = true end
+	if Window and not Window.IsOpen then
+		pcall(Window.RawSetOpen, Window, true)
+	end
+end
+
+if hasPreset and Holder then
+	Holder.Enabled = false
+	task.delay(25, revealGui) -- страховка: если скрипт упадёт, GUI всё равно покажется
+end
+
+Window = Library:Window({
+    Name = "Pet Sim X",
+    SubName = "Meowl Sploit",
+    Logo = "https://i.postimg.cc/R09KZw72/Bez-imeni-1.png"
+})
 
 -- ===== ФИКС 2: загрузка пресета больше не закрывает окно =====
 -- Причина: в конфиге лежит кейбинд меню (MenuBind). При загрузке он вызывает свой callback,
@@ -177,19 +191,20 @@ do
 	end
 end
 
-local function revealGui()
-	if guiRevealed then return end
-	guiRevealed = true
-	if Holder then Holder.Enabled = true end
-	-- окно всегда должно быть открыто после запуска
-	if not Window.IsOpen then
-		pcall(Window.RawSetOpen, Window, true)
-	end
-end
 
+
+-- Окно создалось скрытым. Если ScreenGui был выключен, а центрирование не посчиталось
+-- (размер 0) - центрируем заново, на секунду включив GUI.
 if hasPreset and Holder then
-	Holder.Enabled = false
-	task.delay(25, revealGui) -- страховка: если скрипт упадёт посередине, GUI всё равно покажется
+	local main = Window.Items and Window.Items["MainFrame"] and Window.Items["MainFrame"].Instance
+	if main and main.AbsoluteSize.X == 0 then
+		Holder.Enabled = true
+		main.AnchorPoint = Vector2.new(0.5, 0.5)
+		main.Position = UDim2.new(0.5, 0, 0.5, 0)
+		task.wait()
+		pcall(function() Window:SetCenter() end)
+		Holder.Enabled = false
+	end
 end
 
 -------------------------Helpers-----------------------
