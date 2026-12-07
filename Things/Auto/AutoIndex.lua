@@ -1,4 +1,4 @@
--- LocalScript: IndexFarm v2 (fix удаления)
+-- LocalScript: IndexFarm v2 (fix удаления)йцуй
 -- Индекс: обычный пет -> golden (Golden Machine) -> rainbow (Rainbow Machine)
 -- Пока открывает яйца, следит за инвентарём и крафтит сам.
 --
@@ -98,6 +98,7 @@ local X = {
 	Priority  = "easy",   -- какую цель брать первой: "easy" (самые лёгкие) | "rare" (самые редкие) | "cheap" (яйца подешевле) | "random"
 	EggMode   = "chance", -- какое яйцо выбирать для пета: "chance" (максимальный шанс) | "cheap" (самое дешёвое) | "value" (дешевле всего в сумме)
 	MaxChance = 100,      -- не брать яйца, где шанс этого пета больше N % (100 = любые; ниже = только редкие дропы)
+	MaxPricePct = 100,    -- не покупать яйца дороже N % от твоей валюты этого мира (100 = любые, на которые хватает)
 	allowed   = nil,      -- nil = любые редкости; иначе { [редкость] = true } - только эти петы становятся целями
 	lastV     = nil,
 }
@@ -996,6 +997,7 @@ function X.sync()
 		end
 	end
 	fill(SKIP_RARITIES, c.SkipRarities)
+	fill(KEEP_RARITIES, c.KeepRarities) -- редкости, которые не удаляем (пусто = удалять всех, кроме защищённых)
 
 	if c.Priority == "easy" or c.Priority == "rare" or c.Priority == "cheap" or c.Priority == "random" then X.Priority = c.Priority end
 	if c.EggMode == "chance" or c.EggMode == "cheap" or c.EggMode == "value" then X.EggMode = c.EggMode end
@@ -1003,6 +1005,7 @@ function X.sync()
 	local v
 	v = num(c.MinChance, 0, 100);          if v then MIN_CHANCE = v end
 	v = num(c.MaxChance, 0, 100);          if v then X.MaxChance = v end
+	v = num(c.MaxPricePct, 0, 100);        if v then X.MaxPricePct = v end
 	v = num(c.MaxExpectedOpens, 1, 1e12);  if v then MAX_EXPECTED_OPENS = (v >= 100000) and 1e12 or v end -- 100000 и выше = без лимита
 	v = num(c.Delay, 0, 10);               if v then DELAY = v end
 	v = num(c.TravelArea, 0, 100000);      if v then TRAVEL_COST_AREA = v end
@@ -1465,7 +1468,10 @@ local function buildCandidates(variant, wantBroke)
 
 			local cost = eggCost(egg)
 			local drops = resolveDrops(egg)
-			local afford = getCurrency(egg.currency) >= cost
+			local have = getCurrency(egg.currency)
+			local afford = have >= cost
+			-- фильтр "не покупать дорогие яйца": цена яйца не больше N % от монет этого мира
+			local priceOk = X.MaxPricePct >= 100 or cost <= have * X.MaxPricePct / 100
 			if drops then
 				local total = 0
 				for _, d in ipairs(drops) do total += d[2] end
@@ -1484,7 +1490,7 @@ local function buildCandidates(variant, wantBroke)
 							local cur = best[petId]
 							local pd = Dir.Pets[petId]
 							local rarityOk = X.allowed == nil or (pd ~= nil and X.allowed[pd.rarity] == true)
-							if rarityOk and (n == 0 or afford or wantBroke) and chance * 100 >= MIN_CHANCE and chance * 100 <= X.MaxChance
+							if rarityOk and (n == 0 or (priceOk and (afford or wantBroke))) and chance * 100 >= MIN_CHANCE and chance * 100 <= X.MaxChance
 								and score <= MAX_EXPECTED_OPENS
 								and (not cur or X.eggBetter(score, cost, cur.score, cur.cost)) then
 								best[petId] = {
