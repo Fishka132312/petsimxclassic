@@ -1,4 +1,4 @@
--- LocalScript: IndexFarm v2 (fix удаления)йцуй
+-- LocalScript: IndexFarm v2 (fix удаления)
 -- Индекс: обычный пет -> golden (Golden Machine) -> rainbow (Rainbow Machine)
 -- Пока открывает яйца, следит за инвентарём и крафтит сам.
 --
@@ -13,6 +13,9 @@
 --   _G.AutoIndexFarm = true   -- включить фарм индекса
 --   _G.AutoIndexFarm = false  -- выключить (останавливается и ждёт; можно включить снова)
 -- Повторный запуск скрипта полностью отключает прошлую копию (пойманные Remote сохраняются).
+--
+-- НАСТРОЙКИ можно менять из GUI (petsimx.lua -> Auto -> Index Targets / Index Advanced): они пишутся в _G.IndexCfg
+-- и применяются на лету. Блок НАСТРОЙКИ ниже - значения по умолчанию.
 
 local env = (getgenv and getgenv()) or _G
 local KEY, HOOK_KEY, HANDLER_KEY = "__IndexFarm2", "__IndexFarm2Hook_v4", "__IndexFarm2Handler"
@@ -87,6 +90,18 @@ local CURRENCY_FARM = {
 	TRAVEL_GRACE = 20, STUCK_TIMEOUT = 10, MAX_ASSIGN_TIME = 30, REJECT_COOLDOWN = 25, MAX_HITS = 60,
 }
 -- ======================
+
+-- ===== НАСТРОЙКИ ИЗ GUI =====
+-- petsimx.lua пишет выбор в _G.IndexCfg, X.sync() копирует его в переменные выше (на лету, без перезапуска).
+-- Если GUI ничего не менял - работают значения из блока НАСТРОЙКИ.
+local X = {
+	Priority  = "easy",   -- какую цель брать первой: "easy" (самые лёгкие) | "rare" (самые редкие) | "cheap" (яйца подешевле) | "random"
+	EggMode   = "chance", -- какое яйцо выбирать для пета: "chance" (максимальный шанс) | "cheap" (самое дешёвое) | "value" (дешевле всего в сумме)
+	MaxChance = 100,      -- не брать яйца, где шанс этого пета больше N % (100 = любые; ниже = только редкие дропы)
+	allowed   = nil,      -- nil = любые редкости; иначе { [редкость] = true } - только эти петы становятся целями
+	lastV     = nil,
+}
+_G.IndexCfg = _G.IndexCfg or {}
 
 -- выключаем старую копию, но сохраняем пойманные Remote
 local prev = env[KEY]
@@ -365,7 +380,7 @@ end -- do
 
 local VARIANT_EN = { "normal", "golden", "rainbow" }
 
-do
+function X.refreshNeeds()
 	local function hasVar(v)
 		for _, x in ipairs(VARIANTS) do if x == v then return true end end
 		return false
@@ -378,6 +393,7 @@ do
 		coin    = CURRENCY_FARM.ENABLED and true or false,
 	}
 end
+X.refreshNeeds()
 
 if Library.Shared.IsTradingPlaza then
 	setStatus("Trading Plaza: teleports are disabled, join a normal world")
@@ -798,7 +814,7 @@ end
 -- режим открытия
 -- как в оригинальном Eggs.lua: 3 = геймпасс "Triple Egg Open", 8 = save.OwnsOctupleEggs
 local MAX_MODE = 1
-do
+function X.applyOpenMode()
 	local save = Library.Save.Get()
 	local hasTriple = Library.Gamepasses.Owns(Dir.Gamepasses["Triple Egg Open"].ID)
 	local hasOctuple = save and save.OwnsOctupleEggs
@@ -813,6 +829,7 @@ do
 		MAX_MODE = 1
 	end
 end
+X.applyOpenMode()
 
 -- сколько яиц открыть за раз: максимум из доступных, на который хватает валюты
 -- сколько у игрока валюты (как в Currency.lua: в хардкоре отдельные валюты лежат в HardcoreCurrency)
@@ -891,6 +908,131 @@ local CRAFT = {
 		remote = "rainbowRemote", machine = "rainbow", n = math.max(5, RAINBOW_PETS),
 	},
 }
+
+-- какое яйцо лучше для одного и того же пета (score = ожидаемое число открытий, cost = цена яйца)
+function X.eggBetter(score, cost, curScore, curCost)
+	local m = X.EggMode
+	if m == "cheap" then
+		if cost ~= curCost then return cost < curCost end
+		return score < curScore
+	elseif m == "value" then
+		local a, b = score * cost, curScore * curCost
+		if a ~= b then return a < b end
+		return score < curScore
+	end
+	return score < curScore or (score == curScore and cost < curCost)
+end
+
+-- по какому числу сортируем цели (меньше = раньше). Цели, которые можно скрафтить прямо сейчас (need = 0), всегда первые
+function X.base(c)
+	local p = X.Priority
+	if p == "easy" then return c.score end
+	if c.need == 0 then return -1e18 end
+	if p == "rare" then return -(1 / c.chance) end -- чем реже дроп, тем раньше
+	if p == "cheap" then return c.cost end
+	if p == "random" then
+		c.rnd = c.rnd or (math.random() * 1000)
+		return c.rnd
+	end
+	return c.score
+end
+
+-- список редкостей из Directory (для выпадающих списков в GUI)
+do
+	local okR = pcall(function()
+		local order = { Basic = 1, Common = 1, Rare = 2, Epic = 3, Legendary = 4, Mythical = 5, Mythic = 5, Secret = 6, Event = 7, Exclusive = 8 }
+		local seen, list = {}, {}
+		for _, d in pairs(Dir.Pets) do
+			local r = type(d) == "table" and d.rarity
+			if type(r) == "string" and not seen[r] then
+				seen[r] = true
+				list[#list + 1] = r
+			end
+		end
+		table.sort(list, function(a, b)
+			local oa, ob = order[a] or 50, order[b] or 50
+			if oa ~= ob then return oa < ob end
+			return a < b
+		end)
+		state.rarities = list
+	end)
+	state.hasCfg = true -- GUI по этому флагу понимает, что AutoIndex.lua новой версии
+end
+
+-- применить настройки из _G.IndexCfg (вызывается из управляющего потока, срабатывает только при изменении)
+function X.sync()
+	local c = _G.IndexCfg
+	if type(c) ~= "table" or c._v == X.lastV then return end
+	X.lastV = c._v
+
+	local function num(v, lo, hi)
+		v = tonumber(v)
+		if v then return math.max(lo, math.min(hi, v)) end
+	end
+	local function bool(v, cur)
+		if v == nil then return cur end
+		return v and true or false
+	end
+	local function fill(dst, src)
+		if type(src) ~= "table" then return end
+		for i = #dst, 1, -1 do dst[i] = nil end
+		for _, v in ipairs(src) do dst[#dst + 1] = v end
+	end
+
+	-- варианты: таблица меняется на месте, поэтому весь остальной код сразу видит новые значения
+	if type(c.Variants) == "table" then
+		local want = {}
+		for v = 1, 3 do if c.Variants[v] then want[#want + 1] = v end end
+		if #want > 0 then fill(VARIANTS, want) end
+	end
+
+	-- редкости: только эти петы становятся целями / эти редкости не крафтим
+	if type(c.OnlyRarities) == "table" then
+		if #c.OnlyRarities > 0 then
+			X.allowed = {}
+			for _, r in ipairs(c.OnlyRarities) do X.allowed[r] = true end
+		else
+			X.allowed = nil
+		end
+	end
+	fill(SKIP_RARITIES, c.SkipRarities)
+
+	if c.Priority == "easy" or c.Priority == "rare" or c.Priority == "cheap" or c.Priority == "random" then X.Priority = c.Priority end
+	if c.EggMode == "chance" or c.EggMode == "cheap" or c.EggMode == "value" then X.EggMode = c.EggMode end
+
+	local v
+	v = num(c.MinChance, 0, 100);          if v then MIN_CHANCE = v end
+	v = num(c.MaxChance, 0, 100);          if v then X.MaxChance = v end
+	v = num(c.MaxExpectedOpens, 1, 1e12);  if v then MAX_EXPECTED_OPENS = (v >= 100000) and 1e12 or v end -- 100000 и выше = без лимита
+	v = num(c.Delay, 0, 10);               if v then DELAY = v end
+	v = num(c.TravelArea, 0, 100000);      if v then TRAVEL_COST_AREA = v end
+	v = num(c.TravelWorld, 0, 100000);     if v then TRAVEL_COST_WORLD = v end
+	v = num(c.MinPetsLeft, 0, 10000);      if v then MIN_PETS_LEFT = v end
+	v = num(c.KeepExtra, 0, 100);          if v then KEEP_EXTRA_COPIES = math.floor(v) end
+	v = num(c.GoldenPets, 5, 6);           if v then GOLDEN_PETS = math.floor(v) end
+	v = num(c.RainbowPets, 5, 6);          if v then RAINBOW_PETS = math.floor(v) end
+	CRAFT.golden.n = math.max(5, GOLDEN_PETS)
+	CRAFT.rainbow.n = math.max(5, RAINBOW_PETS)
+
+	MIXED_VARIANTS      = bool(c.Mixed, MIXED_VARIANTS)        -- применяется при следующем запуске
+	USE_GOLDEN_EGGS     = bool(c.UseGoldenEggs, USE_GOLDEN_EGGS)
+	CONTINUE_AFTER      = bool(c.ContinueAfter, CONTINUE_AFTER)
+	WAIT_EGG_ANIMATION  = bool(c.WaitAnimation, WAIT_EGG_ANIMATION)
+	STOP_ON_MOVE        = bool(c.StopOnMove, STOP_ON_MOVE)
+	DELETE_JUNK         = bool(c.DeleteJunk, DELETE_JUNK)
+	DRY_RUN             = bool(c.DryRun, DRY_RUN)
+	KEEP_SHINY          = bool(c.KeepShiny, KEEP_SHINY)
+	CURRENCY_FARM.ENABLED = bool(c.CurrencyFarm, CURRENCY_FARM.ENABLED)
+
+	if c.OpenMode ~= nil then
+		local m = tonumber(c.OpenMode)
+		if m == 0 or m == 1 or m == 3 or m == 8 then
+			OPEN_MODE = m
+			pcall(X.applyOpenMode)
+		end
+	end
+	pcall(X.refreshNeeds)
+end
 
 local function inList(list, v)
 	for _, x in ipairs(list) do if x == v then return true end end
@@ -1340,8 +1482,11 @@ local function buildCandidates(variant, wantBroke)
 							local chance = weight / total
 							local score = (n == 0) and 0 or (n / chance)
 							local cur = best[petId]
-							if (n == 0 or afford or wantBroke) and chance * 100 >= MIN_CHANCE and score <= MAX_EXPECTED_OPENS
-								and (not cur or score < cur.score or (score == cur.score and cost < cur.cost)) then
+							local pd = Dir.Pets[petId]
+							local rarityOk = X.allowed == nil or (pd ~= nil and X.allowed[pd.rarity] == true)
+							if rarityOk and (n == 0 or afford or wantBroke) and chance * 100 >= MIN_CHANCE and chance * 100 <= X.MaxChance
+								and score <= MAX_EXPECTED_OPENS
+								and (not cur or X.eggBetter(score, cost, cur.score, cur.cost)) then
 								best[petId] = {
 									petId = petId, key = key, variant = variant,
 									name = Dir.Pets[petId] and Dir.Pets[petId].name or petId,
@@ -1401,7 +1546,7 @@ local function applyTravel(list)
 				cost = TRAVEL_COST_WORLD
 			end
 		end
-		c.rank = c.score + cost
+		c.rank = X.base(c) + cost
 	end
 	table.sort(list, function(a, b)
 		if a.rank ~= b.rank then return a.rank < b.rank end
@@ -2685,6 +2830,7 @@ end
 
 -- ===== главный цикл =====
 local function main()
+	pcall(X.sync)
 	state.running = true
 	setStatus("Starting...")
 	autoRemotes()
@@ -2731,7 +2877,7 @@ local function main()
 				if found then t = found else state.pinned = nil end
 			end
 
-			setStatus(string.format("Target: %s (%s) from %s", t.name, VARIANT_EN[t.variant] or "?", t.egg))
+			setStatus(string.format("Target: %s (%s) from %s | chance %s%%", t.name, VARIANT_EN[t.variant] or "?", t.egg, string.format("%.4g", t.chance * 100)))
 
 			local proceed = true
 			if t.need > 0 then
@@ -2901,6 +3047,7 @@ startIndexWatcher() -- один раз за запуск скрипта (ран�
 state.mainActive = false
 state.thread = task.spawn(function()
 	while state.active do
+		pcall(X.sync)
 		local on = _G.AutoIndexFarm and true or false
 
 		if on and not state.mainActive then
