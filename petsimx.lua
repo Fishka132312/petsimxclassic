@@ -1,41 +1,113 @@
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----ыыыйййцц
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))()
 local CheatName = "Evade"
 
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = false -- печатает в F9 что приходит из дропдауна; потом поставь false
+local DEBUG = false -- печатает в F9 что приходит из дропдауна вф
 
 local function dprint(...)
 	if DEBUG then print("[GUI]", ...) end
 end
 
 local scripts = {
-
+  'AutoFarm/AutoCollectOrbsLootBags.lua',
+  'AutoFarm/AutoFarm.lua',
+  'AutoFarm/FarmStats.lua',
+  'Eggs/EggsOpen.lua',
+  'Eggs/JustAutoOpen.lua',
+  'Auto/AutoGolden.lua',
+  'Auto/AutoRainbow.lua',
+  'Auto/AutoIndex.lua',
+  'Auto/AutoEnchant.lua',
+  'Auto/AutoRankRewards.lua',
+  'Misc/AntiLag.lua',
+  'Misc/AntiLagDa.lua',
+  'Custom/Teams.lua',
+  'Custom/PetChanger.lua',
 }
 
 local baseUrl = 'https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/'
 local failedScripts = {}
 
-for i, scriptName in ipairs(scripts) do
-    local fullUrl = baseUrl .. scriptName
-    
-    local success, err = pcall(function()
-        local code = game:HttpGet(fullUrl)
-        if code then
-            loadstring(code)()
-        else
-            warn("Не удалось получить код для: " .. scriptName)
-            table.insert(failedScripts, scriptName)
-        end
-    end)
-    
-    if not success then
-        warn("Ошибка при загрузке " .. scriptName .. ": " .. tostring(err))
-        table.insert(failedScripts, scriptName)
-    end
-    
-    task.wait(0.5)
+-- ===== ЗАГРУЗКА СКРИПТОВ (параллельно) =====
+-- Если после этого что-то сломается из-за хуков __namecall - верни последовательную загрузку
+-- (task.wait(0.1) между скриптами вместо параллели).
+do
+	local pending = #scripts
+	for _, scriptName in ipairs(scripts) do
+		task.spawn(function()
+			local ok, err = pcall(function()
+				local code = game:HttpGet(baseUrl .. scriptName)
+				if not code then error("пустой ответ") end
+				loadstring(code)()
+			end)
+			if not ok then
+				warn("Ошибка при загрузке " .. scriptName .. ": " .. tostring(err))
+				table.insert(failedScripts, scriptName)
+			end
+			pending -= 1
+		end)
+		task.wait(0.05) -- небольшой сдвиг, чтобы порядок запуска сохранился
+	end
+	local waited = 0
+	while pending > 0 and waited < 30 do
+		task.wait(0.1)
+		waited += 0.1
+	end
+end
+
+-- ===== ПРЕЗАГРУЗКА: все ожидания ДО создания окна =====
+-- Окно появляется сразу целиком и с нужными цветами, а не достраивается на глазах.
+do
+	local function waitUntil(cond, max)
+		local t = 0
+		while not cond() and t < max do
+			task.wait(0.25)
+			t += 0.25
+		end
+	end
+
+	waitUntil(function() return _G.PetTools end, 4)
+	waitUntil(function() return _G.EggTools end, 4)
+
+	-- локации и типы монет: появились и 2 сек не меняются (максимум 20 сек)
+	local function snapshot()
+		local T = _G.PetTools
+		local cm = T and T.CoinManager
+		if not cm then return 0, "" end
+		local loc = cm.GetLocationNames()
+		local types = cm.GetCoinTypes and cm.GetCoinTypes() or {}
+		return #loc, table.concat(loc, "|") .. "##" .. table.concat(types, "|")
+	end
+	do
+		local waited, stable, last = 0, 0, ""
+		while waited < 20 do
+			local n, sig = snapshot()
+			if n > 0 and sig == last then
+				stable += 0.5
+				if stable >= 2 then break end
+			else
+				stable, last = 0, sig
+			end
+			task.wait(0.5)
+			waited += 0.5
+		end
+	end
+
+	-- экипированные петы (до 5 сек)
+	waitUntil(function()
+		local T = _G.PetTools
+		if not (T and T.GetPetCount) then return false end
+		local ok, n = pcall(T.GetPetCount)
+		return ok and type(n) == "number" and n > 0
+	end, 5)
+
+	-- яйца на карте (до 10 сек)
+	waitUntil(function()
+		local E = _G.EggTools
+		return E and #E.GetEggNames() > 0
+	end, 10)
 end
 
 Library.Folders = {
@@ -150,14 +222,6 @@ AutoFarmSection:Divider()
 
 -- ===== УПРАВЛЕНИЕ ФАРМОМ ПЕТАМИ =====
 -- Логика лежит в AutoFarm/AutoFarm.lua (он создаёт _G.PetTools при загрузке)
-do
-	local waited = 0
-	while not _G.PetTools and waited < 4 do
-		task.wait(0.25)
-		waited += 0.25
-	end
-end
-
 local selectedLocations = {}
 
 local function getLocationItems()
@@ -173,23 +237,7 @@ local function getTypeItems()
 	return {}
 end
 
--- Ждём, пока монеты загрузятся: списки локаций и типов должны появиться и 2 сек не меняться (максимум 20 сек)
-do
-	local waited, stable, last = 0, 0, ""
-	while waited < 20 do
-		local sig = table.concat(getLocationItems(), "|") .. "##" .. table.concat(getTypeItems(), "|")
-		if #getLocationItems() > 0 and sig == last then
-			stable += 0.5
-			if stable >= 2 then break end
-		else
-			stable = 0
-			last = sig
-		end
-		task.wait(0.5)
-		waited += 0.5
-	end
-	dprint("локаций на старте:", #getLocationItems(), "| типов монет:", #getTypeItems())
-end
+dprint("локаций на старте:", #getLocationItems(), "| типов монет:", #getTypeItems())
 
 local LocationDropdown = AutoFarmSection:Dropdown({
 	Name = "Farm Locations",
@@ -295,6 +343,11 @@ local PetsFarmToggle = AutoFarmSection:Toggle({
 
 		if Value then
 			if #selectedLocations == 0 then
+				-- при запуске GUI конфиг может включить тоггл раньше, чем придут локации:
+				-- тогда запустит блок автозапуска ниже
+				selectedLocations = normalize(Library.Flags["FarmLocations"])
+			end
+			if #selectedLocations == 0 then
 				Library:Notification({
 					Title = "Pets Farm",
 					Description = "Select at least one location",
@@ -309,6 +362,30 @@ local PetsFarmToggle = AutoFarmSection:Toggle({
 		end
 	end
 })
+
+-- Автозапуск фарма, если тоггл был включён сохранённым конфигом при запуске GUI
+task.spawn(function()
+	for _ = 1, 20 do
+		task.wait(0.5)
+		if not Library.Flags["PetsAutoFarm"] then return end
+		local tools = _G.PetTools
+		if tools and tools.AutoFarm then
+			if tools.AutoFarm.Enabled then return end
+			if #selectedLocations == 0 then
+				selectedLocations = normalize(Library.Flags["FarmLocations"])
+			end
+			if #selectedTypes == 0 then
+				selectedTypes = normalize(Library.Flags["FarmCoinTypes"])
+			end
+			if #selectedLocations > 0 then
+				tools.AutoFarm.Stop()
+				if tools.AutoFarm.SetCoinTypes then tools.AutoFarm.SetCoinTypes(selectedTypes) end
+				tools.AutoFarm.Start(selectedLocations)
+				return
+			end
+		end
+	end
+end)
 
 -- Автообновление списка локаций
 task.spawn(function()
@@ -353,8 +430,6 @@ local StatsToggle = CollectSection:Toggle({
 	end
 })
 
-
-
 -- ===== НАСТРОЙКИ ФАРМА ПЕТАМИ =====
 -- Всё пишется прямо в _G.PetTools.Config (его читает AutoFarm.lua), так что работает и во время фарма.
 local function farmCfg()
@@ -375,7 +450,7 @@ local function cfgDefault(key, fallback)
 	return v
 end
 
--- сколько петов сейчас экипировано (ждём, пока они появятся в Workspace.__THINGS.Pets)
+-- сколько петов сейчас экипировано
 local function getPetCount()
 	local tools = _G.PetTools
 	if tools and tools.GetPetCount then
@@ -385,13 +460,6 @@ local function getPetCount()
 	return 0
 end
 
-do
-	local waited = 0
-	while getPetCount() == 0 and waited < 5 do
-		task.wait(0.5)
-		waited += 0.5
-	end
-end
 -- максимум слайдеров = число петов на старте (минимум 2, чтобы слайдер не вырождался)
 local PetCountAtStart = math.max(getPetCount(), 2)
 dprint("петов экипировано:", getPetCount())
@@ -599,14 +667,6 @@ FarmSettings:Slider({
 
 -------------------------Eggs-----------------------
 -- Логика лежит в Eggs/EggsOpen.lua (он создаёт _G.EggTools при загрузке)
-do
-	local waited = 0
-	while not _G.EggTools and waited < 4 do
-		task.wait(0.25)
-		waited += 0.25
-	end
-end
-
 local EggsCat = Window:Category("Eggs")
 local EggsPage = Window:Page({
 	Name = "Eggs",
@@ -622,15 +682,7 @@ local function getEggItems()
 	return tools and tools.GetEggNames() or {}
 end
 
--- Ждём, пока скрипт отсканирует яйца на карте
-do
-	local waited = 0
-	while #getEggItems() == 0 and waited < 10 do
-		task.wait(0.5)
-		waited += 0.5
-	end
-	dprint("яиц на старте:", #getEggItems())
-end
+dprint("яиц на старте:", #getEggItems())
 
 local EggSection = EggsPage:Section({ Name = "Egg Opener", Side = 1, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/eggs.png" })
 
@@ -989,13 +1041,11 @@ CraftSection:Slider({
 -- (переменные могут меняться клавишами Z / X внутри скриптов крафта)
 -- Тоггл меняем ТОЛЬКО если переменную изменил сам скрипт, а не по сравнению с Library.Flags
 task.spawn(function()
-	local genv = (getgenv and getgenv()) or _G
 	local lastG = _G.AutoGoldenCraft and true or false
 	local lastR = _G.AutoRainbowCraft and true or false
 
 	while true do
 		task.wait(1)
-
 
 		local g = _G.AutoGoldenCraft and true or false
 		if g ~= lastG then
