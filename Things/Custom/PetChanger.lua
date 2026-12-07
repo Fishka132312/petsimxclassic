@@ -1,5 +1,5 @@
 --// PetSkins.lua
---// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
+--// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).www
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
 --// itself turns into a full list of every pet in the game (same cell design, same search box).
@@ -1056,7 +1056,7 @@ local settings = { global = {}, eggs = {} }
 --   fav    : pet name or id you want to get, favPct : percent chance that exactly this pet drops
 ----------------------------------------------------------------------
 local SETTINGS_FILE = "PetSkinChances.json"
-local FIELDS = { "g", "r", "sh", "dm" } -- all values are percents ADDED on top of the egg's own chances
+local FIELDS = { "luck", "g", "r", "sh", "dm" } -- luck = x multiplier for rare pets; g/r/sh/dm = percents ADDED on top of the egg's own chances
 
 local function cleanCfg(src)
 	local out = {}
@@ -3588,13 +3588,16 @@ local chancesGui
 		for _, k in ipairs(FIELDS) do
 			local b = boxes[k]
 			if b then
-				b.PlaceholderText = "+0"
+				b.PlaceholderText = k == "luck" and "1 (normal)" or "+0"
 				b.Text = t[k] ~= nil and fmtNum(t[k]) or ""
 			end
 		end
 		if infoLabel then
 			local cfg = effectiveCfg(s ~= "ALL" and s or nil)
 			local parts = {}
+			if (cfg.luck or 1) > 1 then
+				parts[#parts + 1] = "Luck x" .. fmtNum(cfg.luck)
+			end
 			for _, p in ipairs({ { "g", "Gold" }, { "r", "Rainbow" }, { "sh", "Shiny" }, { "dm", "Dark Matter" } }) do
 				if (cfg[p[1]] or 0) > 0 then
 					parts[#parts + 1] = p[2] .. " +" .. fmtNum(cfg[p[1]]) .. "%"
@@ -3609,8 +3612,10 @@ local chancesGui
 		text = string.gsub(tostring(text or ""), "^%s+", "")
 		text = string.gsub(text, "%s+$", "")
 		local n = tonumber(text)
-		if n == nil or n <= 0 then
+		if n == nil or n <= 0 or (k == "luck" and n <= 1) then
 			t[k] = nil
+		elseif k == "luck" then
+			t[k] = math.clamp(n, 1, 1000000)
 		else
 			t[k] = math.clamp(n, 0, 100)
 		end
@@ -3632,7 +3637,7 @@ local chancesGui
 		Accent = Color3.fromRGB(59, 177, 252),
 		White = Color3.new(1, 1, 1),
 	}
-	local WIN_W, WIN_H = 340, 310
+	local WIN_W, WIN_H = 340, 344
 
 	local function gnew(class, props, parent)
 		local o = Instance.new(class)
@@ -3763,6 +3768,7 @@ local chancesGui
 	})
 
 	local rows = {
+		{ "luck", "Luck x (rare pets)" },
 		{ "g", "Added Golden %" },
 		{ "r", "Added Rainbow %" },
 		{ "sh", "Added Shiny %" },
@@ -3791,7 +3797,7 @@ local chancesGui
 	end
 
 	infoLabel = glabel(chancesPanel, {
-		Name = "Info", Text = "", Position = UDim2.fromOffset(12, 194), Size = UDim2.new(1, -24, 0, 16),
+		Name = "Info", Text = "", Position = UDim2.fromOffset(12, 228), Size = UDim2.new(1, -24, 0, 16),
 		TextColor3 = Color3.fromRGB(103, 255, 103), MaxTextSize = 13, StrokeThickness = 1.8,
 	})
 
@@ -3813,7 +3819,7 @@ local chancesGui
 	local BW = (WIN_W - 24) / 3 - 6
 	local function presetButton(text, x, tint, fn)
 		local b, lbl = gbutton(chancesPanel, {
-			Name = text, Text = text, Position = UDim2.fromOffset(x, 218), Size = UDim2.fromOffset(BW, 28),
+			Name = text, Text = text, Position = UDim2.fromOffset(x, 252), Size = UDim2.fromOffset(BW, 28),
 			Slice = 0.23, TextSize = 13, Tint = tint,
 		})
 		b.Activated:Connect(fn)
@@ -3828,7 +3834,7 @@ local chancesGui
 	-- Shiny: light grey button (not the blue game image), white text with the game's dark outline
 	local shBtn = gnew("TextButton", {
 		Name = "100% Shiny", Text = "", AutoButtonColor = false, ClipsDescendants = true,
-		Position = UDim2.fromOffset(12 + 2 * (WIN_W - 24) / 3, 218), Size = UDim2.fromOffset(BW, 28),
+		Position = UDim2.fromOffset(12 + 2 * (WIN_W - 24) / 3, 252), Size = UDim2.fromOffset(BW, 28),
 		BackgroundColor3 = Color3.fromRGB(222, 222, 228), BorderSizePixel = 0,
 	}, chancesPanel)
 	gnew("UICorner", { CornerRadius = UDim.new(0, 8) }, shBtn)
@@ -3848,18 +3854,29 @@ local chancesGui
 		rbBtn.ImageColor3 = Color3.fromHSV((os.clock() * 0.4) % 1, 0.75, 1)
 	end)
 
-	-- the game's own shine sweep (same as on shiny pets) running across the whole Shiny button
+	-- the game's own shine sweep (as on shiny pets): rare, random moments, exactly inside the Shiny button
 	pcall(function()
 		local assets = Library.Assets.UI.Inventory
 		local TweenService = game:GetService("TweenService")
+		-- clip box with exactly the button's size: nothing of the shine can leave the button
+		local clip = gnew("Frame", {
+			Name = "ShineClip", BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true,
+			Size = UDim2.fromScale(1, 1), ZIndex = shBtn.ZIndex,
+		}, shBtn)
+		clip.Active = false
+		gnew("UICorner", { CornerRadius = UDim.new(0, 8) }, clip)
 		task.spawn(function()
+			task.wait(2 + math.random() * 6)
 			while chancesGui.Parent and not unloaded do
 				if chancesPanel.Visible then
 					pcall(function()
 						local sw = assets.Shine:Clone()
-						sw.Position = UDim2.new(0.5, 0, 0.5, 0)
-						sw.Parent = shBtn
-						local z = shBtn.ZIndex + 3
+						sw.AnchorPoint = Vector2.new(0.5, 0.5)
+						sw.Position = UDim2.fromScale(0.5, 0.5)
+						sw.Size = UDim2.fromScale(1, 1)
+						sw.Parent = clip
+						-- same layer as the button's background: the text stays on top of it
+						local z = shBtn.ZIndex
 						if sw:IsA("GuiObject") then
 							sw.ZIndex = z
 						end
@@ -3877,12 +3894,12 @@ local chancesGui
 						end)
 					end)
 				end
-				task.wait(0.5 + math.random() * 1.5)
+				task.wait(5 + math.random() * 10) -- random pause, 5 to 15 seconds
 			end
 		end)
 	end)
 	local resetBtn = gbutton(chancesPanel, {
-		Name = "Reset", Text = "Reset this scope", Kind = "red", Position = UDim2.fromOffset(12, 258),
+		Name = "Reset", Text = "Reset this scope", Kind = "red", Position = UDim2.fromOffset(12, 292),
 		Size = UDim2.new(1, -24, 0, 30), Slice = 0.26, TextSize = 16,
 	})
 	resetBtn.Activated:Connect(function()
