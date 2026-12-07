@@ -1,4 +1,4 @@
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----ыыыйййцц
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))() -----1
 local CheatName = "Evade"
 
 local Players = game:GetService("Players")
@@ -1075,27 +1075,38 @@ _G.IndexCfg = _G.IndexCfg or {}
 local IndexCfg = _G.IndexCfg
 IndexCfg.Variants = IndexCfg.Variants or { true, true, true }
 
+local function idxBump()
+	IndexCfg._v = (IndexCfg._v or 0) + 1
+end
+
 local function idxSet(key, value)
 	IndexCfg[key] = value
-	IndexCfg._v = (IndexCfg._v or 0) + 1
+	idxBump()
 end
 
 local function idxVariant(i, value)
 	IndexCfg.Variants[i] = value and true or false
-	IndexCfg._v = (IndexCfg._v or 0) + 1
+	idxBump()
 end
 
-local IDX_PRIORITY = {
-	["Easiest first"]       = "easy",
-	["Rarest first"]        = "rare",
-	["Cheapest eggs first"] = "cheap",
-	["Random"]              = "random",
+-- Egg choice управляет и выбором яйца для пета, и порядком целей:
+--   Best chance  = яйцо с лучшим шансом на пета, сначала самые лёгкие петы
+--   Cheapest egg = самое дешёвое яйцо, сначала цели с дешёвыми яйцами
+--   Any          = петы в случайном порядке
+local IDX_EGG_CHOICE = {
+	["Best chance"]  = { priority = "easy",   egg = "chance" },
+	["Cheapest egg"] = { priority = "cheap",  egg = "cheap"  },
+	["Any"]          = { priority = "random", egg = "chance" },
 }
-local IDX_EGG_MODE = {
-	["Best chance"]  = "chance",
-	["Cheapest egg"] = "cheap",
-	["Best value"]   = "value",
-}
+
+local function idxApplyEggChoice(label)
+	local c = IDX_EGG_CHOICE[label]
+	if not c then return false end
+	IndexCfg.Priority = c.priority
+	IndexCfg.EggMode = c.egg
+	idxBump()
+	return true
+end
 
 -- редкости берём из игры (AutoIndex.lua их собрал), если не вышло - стандартный набор
 local function idxRarities()
@@ -1106,6 +1117,11 @@ local function idxRarities()
 	end
 	return { "Basic", "Rare", "Epic", "Legendary", "Mythical", "Secret" }
 end
+
+-- старые настройки редкостей (из прошлой версии GUI) сбрасываем: этих списков в GUI больше нет
+IndexCfg.OnlyRarities = {}
+IndexCfg.SkipRarities = {}
+idxBump()
 
 do
 	local genv = (getgenv and getgenv()) or _G
@@ -1124,7 +1140,111 @@ end
 
 local IDX_ICON = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/index.png"
 
--- Eggs (левая колонка, под статусом)
+-- сюда складываем элементы GUI, чтобы пресеты могли двигать ползунки и тогглы
+local ctl = {}
+
+-- ===== ПРЕСЕТЫ =====
+local PRESET_ORDER = { "Balanced", "Budget", "Rare Hunter", "Normals Only", "Golden & Rainbow", "AFK Saver" }
+
+local PRESETS = {
+	["Balanced"] = {
+		desc = "Default. Easiest pets first, best-chance eggs, any price, everything on.",
+		egg = "Best chance", price = 100, minC = 0, maxC = 100, maxEggs = 3000,
+		normal = true, golden = true, rainbow = true, farm = true, stop = true,
+	},
+	["Budget"] = {
+		desc = "Cheapest eggs only, and only eggs up to 10% of your coins. Gentle on your balance, no coin farming.",
+		egg = "Cheapest egg", price = 10, minC = 0, maxC = 100, maxEggs = 3000,
+		normal = true, golden = true, rainbow = true, farm = false, stop = true,
+	},
+	["Rare Hunter"] = {
+		desc = "Only drops with 1% chance or lower and no limit on eggs per pet. Slow, but goes for the hard ones.",
+		egg = "Best chance", price = 100, minC = 0, maxC = 1, maxEggs = 100000,
+		normal = true, golden = true, rainbow = true, farm = true, stop = true,
+	},
+	["Normals Only"] = {
+		desc = "Hatches normal pets only. No Golden or Rainbow crafting. Simple and fast.",
+		egg = "Best chance", price = 100, minC = 0, maxC = 100, maxEggs = 1500,
+		normal = true, golden = false, rainbow = false, farm = true, stop = true,
+	},
+	["Golden & Rainbow"] = {
+		desc = "Focus on Golden and Rainbow pets. Normal pets are hatched only as craft material.",
+		egg = "Best chance", price = 100, minC = 0, maxC = 100, maxEggs = 3000,
+		normal = false, golden = true, rainbow = true, farm = true, stop = true,
+	},
+	["AFK Saver"] = {
+		desc = "For leaving it running: random order, eggs up to 25% of your coins, keeps going if the character moves.",
+		egg = "Any", price = 25, minC = 0, maxC = 100, maxEggs = 3000,
+		normal = true, golden = true, rainbow = true, farm = true, stop = false,
+	},
+}
+
+local function applyPreset(name)
+	local p = PRESETS[name]
+	if not p then return end
+
+	-- 1) значения для скрипта
+	idxApplyEggChoice(p.egg)
+	IndexCfg.MaxPricePct = p.price
+	IndexCfg.MinChance = p.minC
+	IndexCfg.MaxChance = p.maxC
+	IndexCfg.MaxExpectedOpens = p.maxEggs
+	IndexCfg.Variants[1], IndexCfg.Variants[2], IndexCfg.Variants[3] = p.normal, p.golden, p.rainbow
+	IndexCfg.CurrencyFarm = p.farm
+	IndexCfg.StopOnMove = p.stop
+	idxBump()
+
+	-- 2) двигаем элементы GUI под пресет
+	local function setUi(el, value)
+		if el then pcall(function() el:Set(value) end) end
+	end
+	setUi(ctl.egg, p.egg)
+	setUi(ctl.price, p.price)
+	setUi(ctl.minC, p.minC)
+	setUi(ctl.maxC, p.maxC)
+	setUi(ctl.maxEggs, p.maxEggs)
+	setUi(ctl.normal, p.normal)
+	setUi(ctl.golden, p.golden)
+	setUi(ctl.rainbow, p.rainbow)
+	setUi(ctl.farm, p.farm)
+	setUi(ctl.stop, p.stop)
+
+	-- 3) если Set() вызвал колбэки, они могли записать то же самое; подстрахуемся ещё раз
+	idxApplyEggChoice(p.egg)
+	IndexCfg.MaxPricePct = p.price
+	IndexCfg.MinChance = p.minC
+	IndexCfg.MaxChance = p.maxC
+	IndexCfg.MaxExpectedOpens = p.maxEggs
+	IndexCfg.Variants[1], IndexCfg.Variants[2], IndexCfg.Variants[3] = p.normal, p.golden, p.rainbow
+	IndexCfg.CurrencyFarm = p.farm
+	IndexCfg.StopOnMove = p.stop
+	idxBump()
+end
+
+local IdxPresets = IndexPage:Section({ Name = "Presets", Side = 1, Icon = IDX_ICON })
+
+local PresetInfo = IdxPresets:Paragraph({
+	Name = "Quick setups",
+	Text = "Pick a preset to set Eggs and Targets in one tap. You can still change every setting afterwards."
+})
+
+IdxPresets:Divider()
+
+IdxPresets:Dropdown({
+	Name = "Preset",
+	Tooltip = "Balanced, Budget, Rare Hunter, Normals Only, Golden & Rainbow, AFK Saver. Does not touch the Delete pets settings",
+	Flag = "IdxPreset",
+	Items = PRESET_ORDER,
+	Multi = false,
+	Callback = function(Value)
+		local name = normalize(Value)[1]
+		if not (name and PRESETS[name]) then return end
+		applyPreset(name)
+		pcall(function() PresetInfo:SetText(name .. ": " .. PRESETS[name].desc) end)
+	end
+})
+
+-- Eggs (левая колонка)
 local IdxEggs = IndexPage:Section({ Name = "Eggs", Side = 1, Icon = IDX_ICON })
 
 IdxEggs:Paragraph({
@@ -1134,20 +1254,19 @@ IdxEggs:Paragraph({
 
 IdxEggs:Divider()
 
-IdxEggs:Dropdown({
+ctl.egg = IdxEggs:Dropdown({
 	Name = "Egg choice",
-	Tooltip = "Which egg to open for a pet that drops from several eggs. Best chance = fewest opens. Cheapest egg = lowest price per open. Best value = lowest total price (opens x price)",
-	Flag = "IdxEggMode",
-	Items = { "Best chance", "Cheapest egg", "Best value" },
+	Tooltip = "Best chance = the egg with the best drop chance for each pet, easiest pets first. Cheapest egg = the cheapest egg, cheap targets first. Any = missing pets in random order",
+	Flag = "IdxEggChoice",
+	Items = { "Best chance", "Cheapest egg", "Any" },
 	Default = "Best chance",
 	Multi = false,
 	Callback = function(Value)
-		local v = IDX_EGG_MODE[normalize(Value)[1] or ""]
-		if v then idxSet("EggMode", v) end
+		idxApplyEggChoice(normalize(Value)[1] or "")
 	end
 })
 
-IdxEggs:Slider({
+ctl.price = IdxEggs:Slider({
 	Name = "Max egg price",
 	Tooltip = "Don't buy eggs that cost more than this share of your coins of that world. 100 = any egg you can afford. 10 = only eggs costing up to a tenth of your balance. Below 100 it also won't farm coins for pricey eggs",
 	Flag = "IdxMaxPrice",
@@ -1159,7 +1278,7 @@ IdxEggs:Slider({
 	Callback = function(Value) idxSet("MaxPricePct", Value) end
 })
 
-IdxEggs:Slider({
+ctl.minC = IdxEggs:Slider({
 	Name = "Min drop chance",
 	Tooltip = "Skip eggs where the pet drops less often than this. 0 = any. Higher = only common drops",
 	Flag = "IdxMinChance",
@@ -1171,7 +1290,7 @@ IdxEggs:Slider({
 	Callback = function(Value) idxSet("MinChance", Value) end
 })
 
-IdxEggs:Slider({
+ctl.maxC = IdxEggs:Slider({
 	Name = "Max drop chance",
 	Tooltip = "Skip eggs where the pet drops more often than this. 100 = any. Lower = only rare drops",
 	Flag = "IdxMaxChance",
@@ -1183,7 +1302,7 @@ IdxEggs:Slider({
 	Callback = function(Value) idxSet("MaxChance", Value) end
 })
 
-IdxEggs:Slider({
+ctl.maxEggs = IdxEggs:Slider({
 	Name = "Max eggs per pet",
 	Tooltip = "Skip pets that need more eggs than this on average. Far right = no limit (for the rarest pets)",
 	Flag = "IdxMaxOpens",
@@ -1195,7 +1314,7 @@ IdxEggs:Slider({
 	Callback = function(Value) idxSet("MaxExpectedOpens", Value) end
 })
 
-IdxEggs:Toggle({
+ctl.farm = IdxEggs:Toggle({
 	Name = "Farm currency when broke",
 	Tooltip = "When you can't afford the egg, go to the best area and break coins with your pets",
 	Flag = "IdxCurrencyFarm",
@@ -1203,7 +1322,7 @@ IdxEggs:Toggle({
 	Callback = function(Value) idxSet("CurrencyFarm", Value) end
 })
 
-IdxEggs:Toggle({
+ctl.stop = IdxEggs:Toggle({
 	Name = "Stop when I move",
 	Tooltip = "Turn Auto Index off if you walk the character yourself",
 	Flag = "IdxStopOnMove",
@@ -1215,69 +1334,34 @@ IdxEggs:Toggle({
 local IdxTargets = IndexPage:Section({ Name = "Targets", Side = 2, Icon = IDX_ICON })
 
 IdxTargets:Paragraph({
-	Name = "What to hunt",
-	Text = "Pick which pets Auto Index goes after and in what order."
+	Name = "What to collect",
+	Text = "Choose which pet types go into your index."
 })
 
 IdxTargets:Divider()
 
-IdxTargets:Toggle({
-	Name = "Normal pets",
-	Tooltip = "Collect normal pets in the index",
+ctl.normal = IdxTargets:Toggle({
+	Name = "Hatch Normal pets",
+	Tooltip = "Hatch normal pets for the index",
 	Flag = "IdxVarNormal",
 	Default = true,
 	Callback = function(Value) idxVariant(1, Value) end
 })
 
-IdxTargets:Toggle({
-	Name = "Golden pets",
-	Tooltip = "Collect Golden pets (craft in the Golden Machine or hatch from golden eggs)",
+ctl.golden = IdxTargets:Toggle({
+	Name = "Craft/Hatch Golden pets",
+	Tooltip = "Get Golden pets: craft them in the Golden Machine or hatch them from golden eggs",
 	Flag = "IdxVarGolden",
 	Default = true,
 	Callback = function(Value) idxVariant(2, Value) end
 })
 
-IdxTargets:Toggle({
-	Name = "Rainbow pets",
-	Tooltip = "Collect Rainbow pets (craft in the Rainbow Machine). Needs a lot of pets",
+ctl.rainbow = IdxTargets:Toggle({
+	Name = "Craft/Hatch Rainbow pets",
+	Tooltip = "Get Rainbow pets: craft them in the Rainbow Machine. Needs a lot of pets",
 	Flag = "IdxVarRainbow",
 	Default = true,
 	Callback = function(Value) idxVariant(3, Value) end
-})
-
-IdxTargets:Dropdown({
-	Name = "Target order",
-	Tooltip = "Easiest first = pets that drop most often. Rarest first = lowest drop chance first. Cheapest eggs first = cheapest egg price first. Random = any missing pet",
-	Flag = "IdxPriority",
-	Items = { "Easiest first", "Rarest first", "Cheapest eggs first", "Random" },
-	Default = "Easiest first",
-	Multi = false,
-	Callback = function(Value)
-		local v = IDX_PRIORITY[normalize(Value)[1] or ""]
-		if v then idxSet("Priority", v) end
-	end
-})
-
-IdxTargets:Dropdown({
-	Name = "Only these rarities",
-	Tooltip = "Hunt only pets of the chosen rarities (nothing selected = all rarities)",
-	Flag = "IdxOnlyRarities",
-	Items = idxRarities(),
-	Multi = true,
-	Callback = function(Value)
-		idxSet("OnlyRarities", normalize(Value))
-	end
-})
-
-IdxTargets:Dropdown({
-	Name = "Don't craft rarities",
-	Tooltip = "Pets of these rarities are never put into the Golden / Rainbow machines",
-	Flag = "IdxSkipRarities",
-	Items = idxRarities(),
-	Multi = true,
-	Callback = function(Value)
-		idxSet("SkipRarities", normalize(Value))
-	end
 })
 
 IdxTargets:Slider({
