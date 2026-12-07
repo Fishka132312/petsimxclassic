@@ -4,27 +4,14 @@ local CheatName = "Evade"
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = true -- печатает в F9 что приходит из дропдауна; потом поставь false
+local DEBUG = false -- печатает в F9 что приходит из дропдауна; потом поставь false
 
 local function dprint(...)
 	if DEBUG then print("[GUI]", ...) end
 end
 
 local scripts = {
-  'AutoFarm/AutoCollectOrbsLootBags.lua',
-  'AutoFarm/AutoFarm.lua',
-  'AutoFarm/FarmStats.lua',
-  'Eggs/EggsOpen.lua',
-  'Eggs/JustAutoOpen.lua',
-  'Auto/AutoGolden.lua',
-  'Auto/AutoRainbow.lua',
-  'Auto/AutoIndex.lua',
-  'Auto/AutoEnchant.lua',
-  'Auto/AutoRankRewards.lua',
-  'Misc/AntiLag.lua',
-  'Misc/AntiLagDa.lua',
-  'Custom/Teams.lua',
-  'Custom/PetChanger.lua',
+
 }
 
 local baseUrl = 'https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/'
