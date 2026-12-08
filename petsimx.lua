@@ -1374,6 +1374,7 @@ local IDX_EGG_CHOICE = {
 	["Best chance"]  = { priority = "easy",   egg = "chance" },
 	["Cheapest egg"] = { priority = "cheap",  egg = "cheap"  },
 	["Any"]          = { priority = "random", egg = "chance" },
+	["World by world"] = { priority = "order", egg = "order" },
 }
 
 local function idxApplyEggChoice(label)
@@ -1533,14 +1534,58 @@ IdxEggs:Divider()
 
 ctl.egg = IdxEggs:Dropdown({
 	Name = "Egg choice",
-	Tooltip = "Best chance = the egg with the best drop chance for each pet, easiest pets first. Cheapest egg = the cheapest egg, cheap targets first. Any = missing pets in random order",
+	Tooltip = "Best chance = the egg with the best drop chance for each pet, easiest pets first. Cheapest egg = the cheapest egg, cheap targets first. Any = missing pets in random order. World by world = from the first egg of the first world upwards",
 	Flag = "IdxEggChoice",
-	Items = { "Best chance", "Cheapest egg", "Any" },
+	Items = { "Best chance", "Cheapest egg", "World by world", "Any" },
 	Default = "Best chance",
 	Multi = false,
 	Callback = function(Value)
 		idxApplyEggChoice(normalize(Value)[1] or "")
 	end
+})
+
+IdxEggs:Dropdown({
+	Name = "Don't hatch rarities",
+	Tooltip = "Pets of the selected rarities are not targeted. They can still drop by chance. Nothing selected = hatch all",
+	Flag = "IdxHatchSkip",
+	Items = idxRarities(),
+	Multi = true,
+	Callback = function(Value) idxSet("HatchSkipRarities", normalize(Value)) end
+})
+
+do
+	local s = ((getgenv and getgenv()) or _G).__IndexFarm2
+	if s and type(s.worlds) == "table" then
+		IdxEggs:Dropdown({
+			Name = "Skip worlds",
+			Tooltip = "Don't hatch eggs from the selected worlds. Nothing selected = all worlds",
+			Flag = "IdxSkipWorlds",
+			Items = s.worlds,
+			Multi = true,
+			Callback = function(Value) idxSet("SkipWorlds", normalize(Value)) end
+		})
+	end
+end
+
+IdxEggs:Button({
+	Name = "Skip current target",
+	Tooltip = "Drop the current pet and pick another one (same as the C key)",
+	Callback = function()
+		local s = ((getgenv and getgenv()) or _G).__IndexFarm2
+		if s and s.running then s.skipRequested = true end
+	end
+})
+
+IdxEggs:Slider({
+	Name = "Restart if stuck for",
+	Tooltip = "If nothing happens for this long, Auto Index restarts itself",
+	Flag = "IdxStuckTime",
+	Min = 90,
+	Max = 600,
+	Default = 120,
+	Suffix = " s",
+	Decimals = 10,
+	Callback = function(Value) idxSet("StuckTime", Value) end
 })
 
 ctl.price = IdxEggs:Slider({
