@@ -728,6 +728,13 @@ function DM.area()
 			end
 		end
 	end
+	if not best and not DM.areaWarned then
+		DM.areaWarned = true
+		local names = {}
+		for wn in pairs(Dir.Worlds) do names[#names + 1] = tostring(wn) end
+		table.sort(names)
+		warn("[IndexFarm] Dark Matter: область машины не найдена. Миры игры: " .. table.concat(names, ", ") .. ". Впиши нужную область в DM.AREA")
+	end
 	return best and best.name
 end
 
@@ -1245,35 +1252,41 @@ local function craft(petId, what)
 	return "refused"
 end
 
--- что крафтить для цели прямо сейчас
+-- что крафтить для цели прямо сейчас.
+-- Крафт идёт ПАЧКАМИ: пока не набрано всё, что нужно на следующий уровень целиком, петов только копим (яйца), а в мир с машиной
+-- идём один раз и крафтим подряд всё. Раньше скрипт бегал к машине после каждых 6 петов.
 local function tryCraft(t)
 	if t.variant == 1 then return "wait" end
+	local GP, RP = CRAFT.golden.n, CRAFT.rainbow.n
 	if t.variant == 4 then
-		-- Dark Matter: 1) хватает rainbow -> кладём в машину  2) иначе rainbow из golden  3) иначе golden из обычных
+		-- Dark Matter: 1) хватает rainbow -> кладём в машину  2) хватает golden на все недостающие rainbow -> крафтим их подряд
+		-- 3) хватает обычных на все недостающие golden -> крафтим их подряд
 		local s0 = DM.convert(t.petId)
 		if s0 ~= "wait" then return s0 end
 		local rbNeed = math.max(0, DM.count(HC) - countOf(t.petId, "rainbow"))
 		if rbNeed == 0 then return "wait" end
-		local s, c = craft(t.petId, "rainbow")
-		if s ~= "wait" and s ~= "nomachine" then return s, c end
-		if not t.direct and rbNeed * CRAFT.rainbow.n - countOf(t.petId, "golden") > 0 then
-			local s2, c2 = craft(t.petId, "golden")
-			if s2 ~= "wait" then return s2, c2 end
+		local goldNeed = math.max(0, rbNeed * RP - countOf(t.petId, "golden"))
+		if goldNeed == 0 then
+			return craft(t.petId, "rainbow")
 		end
-		return s
+		if not t.direct and countOf(t.petId, "normal") >= goldNeed * GP then
+			return craft(t.petId, "golden")
+		end
+		return "wait"
 	end
 	if t.variant == 2 then
 		if t.direct then return "wait" end
 		return craft(t.petId, "golden")
 	end
-	-- rainbow: сначала rainbow из 6 golden, иначе golden из 6 обычных
-	local s, c = craft(t.petId, "rainbow")
-	if s ~= "wait" and s ~= "nomachine" then return s, c end
-	if not t.direct then
-		local s2, c2 = craft(t.petId, "golden")
-		if s2 ~= "wait" then return s2, c2 end
+	-- rainbow: golden хватает -> rainbow, иначе копим обычных на все недостающие golden и крафтим их подряд
+	local goldNeed = math.max(0, RP - countOf(t.petId, "golden"))
+	if goldNeed == 0 then
+		return craft(t.petId, "rainbow")
 	end
-	return s
+	if not t.direct and countOf(t.petId, "normal") >= goldNeed * GP then
+		return craft(t.petId, "golden")
+	end
+	return "wait"
 end
 
 -- ===== удаление ненужных петов (только выпавших из яиц в этом запуске) =====
