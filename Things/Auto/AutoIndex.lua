@@ -170,6 +170,7 @@ local state = {
 	deleteRemote = prev and remoteOk(prev.deleteRemote) and prev.deleteRemote or nil,
 	coinRF = prev and remoteOk(prev.coinRF) and prev.coinRF or nil,
 	coinRE = prev and remoteOk(prev.coinRE) and prev.coinRE or nil,
+	log = prev and prev.log or {}, -- журнал действий для GUI (последние ~30)
 	dmOurs = prev and prev.dmOurs or {}, -- подписи слотов Dark Matter машины, в которые положил петов этот скрипт (всё остальное в машине - твоё)
 	deleteDirectFailed = false,
 	deleteHintAt = 0,
@@ -183,6 +184,20 @@ env[KEY] = state
 local function setStatus(text, isPrompt)
 	state.status = text
 	state.promptActive = isPrompt and true or false
+end
+
+-- журнал действий (показывается в GUI, вкладка Auto Index -> Plan). Одинаковые подряд события склеиваются в "xN"
+local function logEvent(text)
+	local log = state.log
+	local last = log[#log]
+	local stamp = os.date("%H:%M:%S")
+	if last and last.text == text then
+		last.count += 1
+		last.at = stamp
+	else
+		log[#log + 1] = { text = text, count = 1, at = stamp }
+		if #log > 30 then table.remove(log, 1) end
+	end
 end
 
 -- снять "ACTION NEEDED" после того, как ожидание ручного действия закончилось
@@ -1350,7 +1365,10 @@ local function craft(petId, what, ownOnly)
 	task.wait(0.5)
 	Library.Variables.UsingMachine = false
 
-	if res[1] and res[2] then return "crafted" end
+	if res[1] and res[2] then
+		logEvent(string.format("Crafted %s: %s x%d", c.label, dirPet and dirPet.name or petId, #chosen))
+		return "crafted"
+	end
 	return "refused"
 end
 
@@ -1647,6 +1665,8 @@ function DM.convert(petId)
 			if type(q) == "table" and not beforeSigs[DM.sig(q)] then state.dmOurs[DM.sig(q)] = true end -- новый слот = наш
 		end
 		DM.convertFails = 0
+		logEvent(string.format("Dark Matter: %s x%d put into the machine%s", dirPet and dirPet.name or petId, #chosen,
+			(row and row.waitTime) and (" (" .. DM.fmt(row.waitTime) .. ")") or ""))
 		return "queued"
 	end
 	DM.convertFails = (DM.convertFails or 0) + 1
@@ -1766,6 +1786,7 @@ function DM.collect()
 		end
 	end
 	DM.collectFails = 0
+	logEvent("Dark Matter: collected " .. #todo .. " from the machine")
 	task.wait(0.5)
 	return true
 end
@@ -1840,6 +1861,39 @@ state.dmList = function()
 		end
 	end
 	table.sort(out, function(a, b) return a.left < b.left end)
+	return out
+end
+-- план для GUI: что делаем сейчас (с шагами), кого собираем дальше, последние события
+state.plan = function()
+	local out = { queue = state.planQueue or {}, log = {} }
+	local t = state.curTarget
+	if t and state.running then
+		local cur = { name = t.name, variant = VARIANT_EN[t.variant] or "?", egg = t.egg, chance = t.chance, steps = {} }
+		if t.variant == 4 then
+			local own, RP, GP = not DM.USE_OWN, CRAFT.rainbow.n, CRAFT.golden.n
+			local rbN = DM.count(HC)
+			local rb = countOf(t.petId, "rainbow", own)
+			local gd = countOf(t.petId, "golden", own)
+			local nm = countOf(t.petId, "normal", own)
+			cur.steps[#cur.steps + 1] = string.format("Rainbow %d/%d", math.min(rb, rbN), rbN)
+			local rbMiss = math.max(0, rbN - rb)
+			if rbMiss > 0 then
+				local gNeed = rbMiss * RP
+				cur.steps[#cur.steps + 1] = string.format("Golden %d/%d", math.min(gd, gNeed), gNeed)
+				local gMiss = math.max(0, gNeed - gd)
+				if gMiss > 0 and not t.direct then
+					cur.steps[#cur.steps + 1] = string.format("Normal %d/%d", math.min(nm, gMiss * GP), gMiss * GP)
+				end
+			end
+		else
+			cur.steps[1] = "Need " .. tostring(t.need) .. " more"
+		end
+		out.current = cur
+	end
+	for i = math.max(1, #state.log - 9), #state.log do
+		local e = state.log[i]
+		out.log[#out.log + 1] = { text = e.text, count = e.count, at = e.at }
+	end
 	return out
 end
 pcall(function() state.dmMax = DM.maxPets(false) end) -- GUI берёт отсюда максимум для ползунка
@@ -2319,6 +2373,7 @@ local function farm(t)
 			machineTries += 1
 			local err = tostring(state.machineErr or "?")
 			setStatus(string.format("Machine unreachable (%d/3): %s", machineTries, err))
+			logEvent(string.format("Machine unreachable (%d/3)", machineTries))
 			if machineTries >= 3 then
 				if t.variant == 4 and not info then
 					DM.ENABLED = false
@@ -3511,6 +3566,14 @@ local function main()
 			end
 			local list = (variant == 0) and buildAllCandidates() or buildCandidates(variant)
 			applyTravel(list)
+			do
+				local q = {}
+				for i = 1, math.min(#list, 6) do
+					local c = list[i]
+					q[i] = { name = c.name, variant = VARIANT_EN[c.variant] or "?", egg = c.egg, need = c.need, chance = c.chance }
+				end
+				state.planQueue = q
+			end
 			if #list == 0 then
 				local bt = CURRENCY_FARM.ENABLED and CF.pickBroke(variant)
 				if bt then
@@ -3551,6 +3614,11 @@ local function main()
 				DM.focusId = t.petId
 			end
 
+			state.curTarget = t
+			if state.loggedKey ~= t.key then
+				state.loggedKey = t.key
+				logEvent(string.format("Target: %s (%s), egg %s", t.name, VARIANT_EN[t.variant] or "?", tostring(t.egg)))
+			end
 			setStatus(string.format("Target: %s (%s) from %s | chance %s%%", t.name, VARIANT_EN[t.variant] or "?", t.egg, string.format("%.4g", t.chance * 100)))
 
 			local proceed = true
@@ -3571,9 +3639,11 @@ local function main()
 				local result = farm(t)
 				if result ~= "stopped" then harvest() flushDeletes(true) end
 				if result == "owned" then
+					logEvent(string.format("Done: %s (%s) is in the index", t.name, VARIANT_EN[t.variant] or "?"))
 					if state.pinned == t.key then state.pinned = nil end
 					if not CONTINUE_AFTER then finished = true break end
 				elseif result == "failed" then
+					logEvent(string.format("Skipped for now: %s (%s), will retry later", t.name, VARIANT_EN[t.variant] or "?"))
 					if state.pinned == t.key then state.pinned = nil end
 					coolDown(t.key)
 				elseif result == "skipped" then
