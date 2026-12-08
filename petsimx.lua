@@ -4,7 +4,7 @@ local CheatName = "Evade"
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = false -- печатает в F9 что приходит из дропдауна www
+local DEBUG = false -- печатает в F9 что приходит из дропдауна da
 
 local function dprint(...)
 	if DEBUG then print("[GUI]", ...) end
@@ -1167,6 +1167,7 @@ task.spawn(function()
 	local genv = (getgenv and getgenv()) or _G
 	while true do
 		task.wait(1)
+		local okU, errU = pcall(function()
 		local s = genv.__IndexFarm2
 
 		-- список машины
@@ -1178,7 +1179,7 @@ task.spawn(function()
 		else
 			local ok, list = pcall(s.dmList)
 			if not ok or type(list) ~= "table" then
-				text = "Could not read the machine queue"
+				text = "Could not read the machine queue: " .. tostring(list)
 			elseif #list == 0 then
 				text = "The machine is empty"
 			else
@@ -1224,9 +1225,10 @@ task.spawn(function()
 						for i = #cur.steps, 1, -1 do parts[#parts + 1] = cur.steps[i] end
 						l[#l + 1] = table.concat(parts, "  >  ")
 					end
+					if s.status then l[#l + 1] = "Now: " .. tostring(s.status) end
 					nowT = table.concat(l, "\n")
 				else
-					nowT = "Idle (Auto Index is not running)"
+					nowT = s.status and tostring(s.status) or "Idle (Auto Index is not running)"
 				end
 
 				if plan.queue and #plan.queue > 0 then
@@ -1254,6 +1256,12 @@ task.spawn(function()
 		pcall(function() planNow:SetText(nowT) end)
 		pcall(function() planNext:SetText(nextT) end)
 		pcall(function() planLog:SetText(logT) end)
+		end)
+		if not okU then
+			warn("[AutoIndex GUI] " .. tostring(errU))
+			pcall(function() dmInfo:SetText("GUI error: " .. tostring(errU)) end)
+			pcall(function() planNow:SetText("GUI error: " .. tostring(errU)) end)
+		end
 	end
 end)
 end
@@ -1271,8 +1279,9 @@ task.spawn(function()
 	while true do
 		task.wait(1)
 
-		local s = genv.__IndexFarm2
 		local lines = {}
+		local okS, errS = pcall(function()
+		local s = genv.__IndexFarm2
 
 		if not s then
 			lines[1] = "AutoIndex.lua not loaded. Check console (F9)"
@@ -1310,6 +1319,11 @@ task.spawn(function()
 			end
 		end
 
+		end)
+		if not okS then
+			warn("[AutoIndex GUI] " .. tostring(errS))
+			lines[#lines + 1] = "GUI error: " .. tostring(errS)
+		end
 		pcall(function() IndexInfo:SetText(table.concat(lines, "\n")) end)
 
 		-- если фарм остановился сам (клавиша X, движение, конец целей) - выключаем тоггл
