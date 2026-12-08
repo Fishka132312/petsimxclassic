@@ -95,13 +95,27 @@ do
 		end
 	end
 
-	-- экипированные петы (до 5 сек)
-	waitUntil(function()
-		local T = _G.PetTools
-		if not (T and T.GetPetCount) then return false end
-		local ok, n = pcall(T.GetPetCount)
-		return ok and type(n) == "number" and n > 0
-	end, 5)
+	-- экипированные петы: появились и 1.5 сек не меняются (максимум 10 сек)
+	-- (раньше ждали только n > 0 -> окно строилось, когда прогрузилась часть петов, и слайдер получал меньший максимум)
+	do
+		local waited, stable, last = 0, 0, -1
+		while waited < 10 do
+			local T = _G.PetTools
+			local n = 0
+			if T and T.GetPetCount then
+				local ok, v = pcall(T.GetPetCount)
+				if ok and type(v) == "number" then n = v end
+			end
+			if n > 0 and n == last then
+				stable += 0.5
+				if stable >= 1.5 then break end
+			else
+				stable, last = 0, n
+			end
+			task.wait(0.5)
+			waited += 0.5
+		end
+	end
 
 	-- яйца на карте (до 10 сек)
 	waitUntil(function()
@@ -560,7 +574,8 @@ end)
 FarmSettings:Divider()
 
 -- Сколько петов
-FarmSettings:Slider({
+local PetsPerCoinSlider, MaxPetsSlider
+PetsPerCoinSlider = FarmSettings:Slider({
 	Name = "Pets per coin",
 	Tooltip = "How many pets go to each coin at first (max = your equipped pets). 1 = every pet takes its own coin",
 	Flag = "FarmPetsPerCoin",
@@ -583,7 +598,7 @@ FarmSettings:Toggle({
 	end
 })
 
-FarmSettings:Slider({
+MaxPetsSlider = FarmSettings:Slider({
 	Name = "Max pets per coin",
 	Tooltip = "Limit for extra pets on a single coin",
 	Flag = "FarmMaxPetsPerCoin",
@@ -595,6 +610,54 @@ FarmSettings:Slider({
 		setCfg("MaxPetsPerCoin", math.floor(Value))
 	end
 })
+
+-- Максимум слайдеров всегда = сколько петов экипировано СЕЙЧАС (растёт и падает вместе с экипировкой).
+-- Библиотека GUI может называть метод по-разному, поэтому пробуем несколько вариантов.
+local function setSliderMax(slider, max)
+	if not slider then return false end
+	for _, method in ipairs({ "SetMax", "UpdateMax", "SetMaximum", "SetMaxValue" }) do
+		local fn = slider[method]
+		if type(fn) == "function" then
+			if pcall(fn, slider, max) then return true end
+		end
+	end
+	for _, method in ipairs({ "SetRange", "UpdateRange" }) do
+		local fn = slider[method]
+		if type(fn) == "function" then
+			if pcall(fn, slider, 1, max) then return true end
+		end
+	end
+	if type(slider) == "table" then
+		local ok = pcall(function() slider.Max = max end)
+		return ok
+	end
+	return false
+end
+
+local appliedPetMax = PetCountAtStart
+local sliderMaxWarned = false
+task.spawn(function()
+	while true do
+		task.wait(1)
+		local n = math.max(getPetCount(), 2)
+		if n ~= appliedPetMax then
+			local ok1 = setSliderMax(PetsPerCoinSlider, n)
+			local ok2 = setSliderMax(MaxPetsSlider, n)
+			if ok1 or ok2 then
+				appliedPetMax = n
+				-- если текущее значение вылезло за новый максимум - подрезаем
+				local cfg = farmCfg()
+				if cfg then
+					if (tonumber(cfg.PetsPerCoin) or 1) > n then pcall(function() PetsPerCoinSlider:Set(n) end) end
+					if (tonumber(cfg.MaxPetsPerCoin) or 1) > n then pcall(function() MaxPetsSlider:Set(n) end) end
+				end
+			elseif not sliderMaxWarned then
+				sliderMaxWarned = true
+				warn("[GUI] библиотека не умеет менять Max слайдера на лету: пэтов " .. n .. ", слайдер остался на " .. appliedPetMax)
+			end
+		end
+	end
+end)
 
 FarmSettings:Divider()
 
