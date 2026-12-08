@@ -4,7 +4,7 @@ local CheatName = "Evade"
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = false -- печатает в F9 что приходит из дропдауна sss
+local DEBUG = false -- печатает в F9 что приходит из дропдауна ww
 
 local function dprint(...)
 	if DEBUG then print("[GUI]", ...) end
@@ -265,12 +265,12 @@ end
 local AutoFarmCat = Window:Category("Event")
 local EventPage = Window:Page({
 		Name = "Auto Farm",
-		Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/autofarm.png",
+		Icon = "https://files.catbox.moe/45tmdr.png,
 		Category = AutoFarmCat
 })
 
 --AutoFarm--
-local AutoFarmSection = EventPage:Section({Name = "Auto Farm", Side = 1, Icon = "https://i.postimg.cc/tCDF4BRx/Bez-imeni-1.png"})
+local AutoFarmSection = EventPage:Section({Name = "Auto Farm", Side = 1, Icon = "https://files.catbox.moe/asd5ld.png"})
 
 AutoFarmSection:Image({
     Id = "https://tr.rbxcdn.com/180DAY-e56b664ddfffd78fa53a7674d75d7841/768/432/Image/Webp/noFilter",
@@ -466,7 +466,7 @@ task.spawn(function()
 	end
 end)
 
-local CollectSection = EventPage:Section({ Name = "Collect & Stats", Side = 2, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/stats.png" })
+local CollectSection = EventPage:Section({ Name = "Collect & Stats", Side = 2, Icon = "https://files.catbox.moe/qtltd4.png" })
 
 CollectSection:Paragraph({
 	Name = "Collect",
@@ -533,7 +533,7 @@ local FarmSettings = EventPage:Section({
 	Name = "Farm Settings",
 	Description = "Pets count and speed (applies instantly)",
 	Side = 2,
-	Icon = "https://i.postimg.cc/tCDF4BRx/Bez-imeni-1.png"
+	Icon = "https://files.catbox.moe/3giadu.png"
 })
 
 local PetsInfo = FarmSettings:Paragraph({
@@ -735,7 +735,7 @@ FarmSettings:Slider({
 local EggsCat = Window:Category("Eggs")
 local EggsPage = Window:Page({
 	Name = "Eggs",
-	Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/eggs.png",
+	Icon = "https://files.catbox.moe/5ew30s.png",
 	Category = EggsCat
 })
 
@@ -749,7 +749,7 @@ end
 
 dprint("яиц на старте:", #getEggItems())
 
-local EggSection = EggsPage:Section({ Name = "Egg Opener", Side = 1, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/eggs.png" })
+local EggSection = EggsPage:Section({ Name = "Egg Opener", Side = 1, Icon = "https://files.catbox.moe/5ew30s.png" })
 
 local EggInfo = EggSection:Paragraph({
 	Name = "Status",
@@ -955,7 +955,7 @@ task.spawn(function()
 	end
 end)
 
-local QuickSection = EggsPage:Section({ Name = "Quick Open", Side = 2, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/quick_open.png" })
+local QuickSection = EggsPage:Section({ Name = "Quick Open", Side = 2, Icon = "https://files.catbox.moe/61a2kb.png" })
 
 QuickSection:Paragraph({
 	Name = "Quick Open",
@@ -1040,18 +1040,18 @@ end)
 local AutoCat = Window:Category("Auto")
 local AutoPage = Window:Page({
 	Name = "Auto",
-	Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/auto.png",
+	Icon = "https://files.catbox.moe/ibf7ki.png",
 	Category = AutoCat
 })
 
 -- Auto Machines: отдельная вкладка (Crafting + Enchant)
 local MachinesPage = Window:Page({
 	Name = "Auto Machines",
-	Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/crafting.png",
+	Icon = "https://files.catbox.moe/0rhbrh.png"
 	Category = AutoCat
 })
 
-local CraftSection = MachinesPage:Section({ Name = "Crafting", Side = 1, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/crafting.png" })
+local CraftSection = MachinesPage:Section({ Name = "Crafting", Side = 1, Icon = "https://files.catbox.moe/slyp4u.png" })
 
 local AutoGoldenToggle = CraftSection:Toggle({
 	Name = "Auto Golden",
@@ -1129,11 +1129,11 @@ end)
 -- Auto Index: отдельная вкладка
 local IndexPage = Window:Page({
 	Name = "Auto Index",
-	Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/index.png",
+	Icon = "https://files.catbox.moe/qzxx7p.png",
 	Category = AutoCat
 })
 
-local IndexSection = IndexPage:Section({ Name = "Index", Side = 1, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/index.png" })
+local IndexSection = IndexPage:Section({ Name = "Index", Side = 1, Icon = "https://files.catbox.moe/k9woxe.png" })
 
 local IndexInfo = IndexSection:Paragraph({
 	Name = "Status",
@@ -1165,11 +1165,11 @@ end
 
 -- Dark Matter machine (слева, сразу под кнопкой): какие петы сейчас в машине и сколько минут до каждого
 do
-local IdxDM = IndexPage:Section({ Name = "Dark Matter machine", Side = 1, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/index.png" })
+local IdxDM = IndexPage:Section({ Name = "Dark Matter machine", Side = 1, Icon = "https://files.catbox.moe/5u8pwe.png" })
 local dmInfo = IdxDM:Paragraph({ Name = "Pets in the machine", Text = "-" })
 
 -- Plan (справа сверху): что скрипт делает сейчас, кого собирает дальше и последние действия
-local IdxPlan = IndexPage:Section({ Name = "Plan", Side = 2, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/index.png" })
+local IdxPlan = IndexPage:Section({ Name = "Plan", Side = 2, Icon = "https://files.catbox.moe/8rtovs.png" })
 local planNow = IdxPlan:Paragraph({ Name = "Doing now", Text = "-" })
 local planNext = IdxPlan:Paragraph({ Name = "Next up", Text = "-" })
 local planLog = IdxPlan:Paragraph({ Name = "Recent actions", Text = "-" })
@@ -1503,7 +1503,7 @@ local function applyPreset(name)
 	idxBump()
 end
 
-local IdxPresets = IndexPage:Section({ Name = "Presets", Side = 1, Icon = IDX_ICON })
+local IdxPresets = IndexPage:Section({ Name = "Presets", Side = 1, Icon = IDX_ICON, Icon = "https://files.catbox.moe/f2cc2b.png" })
 
 local PresetInfo = IdxPresets:Paragraph({
 	Name = "Quick setups",
@@ -1731,7 +1731,7 @@ do
 end
 
 -- Delete (правая колонка)
-local IdxDelete = IndexPage:Section({ Name = "Delete pets", Side = 2, Icon = IDX_ICON })
+local IdxDelete = IndexPage:Section({ Name = "Delete pets", Side = 2, Icon = IDX_ICON, Icon = "https://files.catbox.moe/avb2iy.png" })
 
 IdxDelete:Paragraph({
 	Name = "Clean up the inventory",
@@ -1816,7 +1816,7 @@ IdxDelete:Slider({
 	Callback = function(Value) idxSet("MinPetsLeft", Value) end
 })
 
-local RewardsSection = AutoPage:Section({ Name = "Rewards", Side = 1 })
+local RewardsSection = AutoPage:Section({ Name = "Rewards", Side = 1, Icon = "https://files.catbox.moe/omancx.png" })
 
 RewardsSection:Paragraph({
 	Name = "Rewards",
@@ -1867,7 +1867,7 @@ task.spawn(function()
 	end
 end)
 
-local EnchantSection = MachinesPage:Section({ Name = "Enchant", Side = 2 })
+local EnchantSection = MachinesPage:Section({ Name = "Enchant", Side = 2 Icon = "https://files.catbox.moe/7s7rnw.png" })
 
 EnchantSection:Paragraph({
 	Name = "Auto Enchant",
@@ -1912,12 +1912,12 @@ end)
 local GameCat = Window:Category("Game")
 local MiscPage = Window:Page({
 	Name = "Misc",
-	Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/misc.png",
+	Icon = "https://files.catbox.moe/91samw.png",
 	Category = GameCat
 })
 
 --Performance--
-local PerfSection = MiscPage:Section({ Name = "Performance", Side = 1, Icon = "https://i.postimg.cc/CxnfNm71/Bez-imeni-1.png" })
+local PerfSection = MiscPage:Section({ Name = "Performance", Side = 1, Icon = "https://files.catbox.moe/vrzgdu.png" })
 
 PerfSection:Paragraph({
 	Name = "Boost FPS",
@@ -1992,7 +1992,7 @@ PerfSection:Button({
 })
 
 --Utility--
-local UtilSection = MiscPage:Section({ Name = "Utility", Side = 2, Icon = "https://i.postimg.cc/CxnfNm71/Bez-imeni-1.png" })
+local UtilSection = MiscPage:Section({ Name = "Utility", Side = 2, Icon = "https://files.catbox.moe/f8remu.png" })
 
 UtilSection:Paragraph({
 	Name = "Tools",
@@ -2038,11 +2038,11 @@ UtilSection:Button({
 local CustomCat = Window:Category("Custom")
 local CustomPage = Window:Page({
 	Name = "Custom",
-	Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/custom.png",
+	Icon = "https://files.catbox.moe/3a0ty0.png",
 	Category = CustomCat
 })
 
-local CustomSection = CustomPage:Section({ Name = "Teams", Side = 1 })
+local CustomSection = CustomPage:Section({ Name = "Teams", Side = 1, Icon = "https://files.catbox.moe/ucuo9v.png" })
 
 CustomSection:Paragraph({
 	Name = "Pet Teams",
@@ -2076,7 +2076,7 @@ task.spawn(function()
 	end
 end)
 
-local CustomPetsSection = CustomPage:Section({ Name = "Pets & Unlocks", Side = 2 })
+local CustomPetsSection = CustomPage:Section({ Name = "Pets & Unlocks", Side = 2, Icon = "https://files.catbox.moe/g8eagk.png" })
 
 CustomPetsSection:Paragraph({
 	Name = "Customize",
