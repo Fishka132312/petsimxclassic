@@ -1072,6 +1072,7 @@ end
 
 -- ===== инвентарь и крафт =====
 local used = {}
+local farmed = {}                 -- uid -> true: пет выпал из яйца, которое открыл скрипт (объявлен ЗДЕСЬ, до bestGroup/countOf, иначе они видят глобальную nil)
 local craftSnap, craftLast = nil, 0 -- снимок инвентаря перед крафтом (чтобы найти скрафченных петов и потом удалить их, когда они засчитаны в индекс)
 
 local CRAFT = {
@@ -1411,7 +1412,7 @@ local function tryCraft(t)
 end
 
 -- ===== удаление ненужных петов (только выпавших из яиц в этом запуске) =====
-local farmed = {}                 -- uid -> true: пет выпал из яйца, которое открыл скрипт
+farmed = {}                       -- (объявлена выше, у local used)
 local snapUids, snapEgg, snapTries = nil, nil, 0
 local deletedTotal = 0
 local lastFlushAt = 0
@@ -1871,10 +1872,13 @@ state.plan = function()
 		local cur = { name = t.name, variant = VARIANT_EN[t.variant] or "?", egg = t.egg, chance = t.chance, steps = {} }
 		if t.variant == 4 then
 			local own, RP, GP = not DM.USE_OWN, CRAFT.rainbow.n, CRAFT.golden.n
-			local rbN = DM.count(HC)
-			local rb = countOf(t.petId, "rainbow", own)
-			local gd = countOf(t.petId, "golden", own)
-			local nm = countOf(t.petId, "normal", own)
+			local function cnt(kind)
+				local okC, n = pcall(countOf, t.petId, kind, own)
+				return okC and n or 0
+			end
+			local okN, rbN = pcall(DM.count, HC)
+			if not okN then rbN = 0 end
+			local rb, gd, nm = cnt("rainbow"), cnt("golden"), cnt("normal")
 			cur.steps[#cur.steps + 1] = string.format("Rainbow %d/%d", math.min(rb, rbN), rbN)
 			local rbMiss = math.max(0, rbN - rb)
 			if rbMiss > 0 then
