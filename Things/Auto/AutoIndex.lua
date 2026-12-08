@@ -9,6 +9,11 @@
 --   * УДАЛЕНИЕ: удали вручную ОДНОГО ненужного пета (корзина -> выбрать пета -> Delete -> подтвердить)
 -- Скрипт сам скажет в логе, когда ему нужен какой-то Remote. Фарм при этом НЕ останавливается (кроме яиц/крафта).
 --
+-- DARK MATTER (необязательно, выключено изначально; включается в GUI: Auto Index -> Targets -> Craft Dark Matter pets):
+--   скрипт набирает N одинаковых RAINBOW петов (обычные -> golden -> rainbow), телепортируется в мир Tech к Dark Matter машине,
+--   кладёт петов (чем больше N, тем быстрее: 1 пет ~ неделя, максимум ~ 30 минут), возвращается фармить дальше, а когда
+--   таймер вышел - снова идёт в Tech и забирает готовых петов. Они попадают в индекс и (если включено) удаляются.
+--
 -- УПРАВЛЕНИЕ ПЕРЕМЕННОЙ (выключена изначально):
 --   _G.AutoIndexFarm = true   -- включить фарм индекса
 --   _G.AutoIndexFarm = false  -- выключить (останавливается и ждёт; можно включить снова)
@@ -45,6 +50,16 @@ local BOOTSTRAP_WAIT	= 180   -- сколько секунд ждать твоё 
 local MACHINE_AREA	= "Town" -- область с машинами Golden/Rainbow (если такой области нет - авто: первая область первого мира)
 local MACHINE_FAIL_COOLDOWN = 45 -- сколько секунд не пытаться снова дойти до машины после неудачи (фарм яиц при этом идёт дальше)
 local MACHINE_OFFSET	= 8	 -- на каком расстоянии от машины встаём (студы)
+
+-- Dark Matter (вся логика лежит в таблице DM, чтобы не раздувать число локальных переменных файла)
+local DM = {
+	ENABLED = false, -- крафтить Dark Matter петов для индекса (GUI: Auto Index -> Targets)
+	PETS    = 0,     -- сколько rainbow петов класть в машину за раз (0 = максимум, который разрешает игра; GUI: ползунок)
+	AREA    = nil,   -- область с Dark Matter машиной; nil = авто (мир Tech). Если авто не нашло - впиши имя области, например "Tech Spawn"
+	DELETE  = true,  -- удалять Dark Matter петов, которых скрипт забрал из машины, как только они засчитаны в индекс
+	FAIL_COOLDOWN = 60, -- сек. не пытаться снова после неудачи
+	cache = {},
+}
 
 -- автопоиск Remote (без телепорта к яйцу и без ручных действий)
 local AUTO_REMOTES      = true  -- true = Remote яиц/удаления/Golden/Rainbow/монет ищутся сами при старте (через Network). Хук остаётся запасным вариантом
@@ -146,6 +161,9 @@ local state = {
 	eggMethod = prev and prev.eggMethod,
 	goldRemote = prev and remoteOk(prev.goldRemote) and prev.goldRemote or nil,
 	rainbowRemote = prev and remoteOk(prev.rainbowRemote) and prev.rainbowRemote or nil,
+	dmConvRemote = prev and remoteOk(prev.dmConvRemote) and prev.dmConvRemote or nil,
+	dmRedeemAllRemote = prev and remoteOk(prev.dmRedeemAllRemote) and prev.dmRedeemAllRemote or nil,
+	dmRedeemRemote = prev and remoteOk(prev.dmRedeemRemote) and prev.dmRedeemRemote or nil,
 	deleteRemote = prev and remoteOk(prev.deleteRemote) and prev.deleteRemote or nil,
 	coinRF = prev and remoteOk(prev.coinRF) and prev.coinRF or nil,
 	coinRE = prev and remoteOk(prev.coinRE) and prev.coinRE or nil,
@@ -360,6 +378,19 @@ autoRemotes = function()
 		end
 		mark("rainbowRemote", r, n)
 	end
+	-- Dark Matter машина: Convert To Dark Matter / Redeem All Dark Matter Pets / Redeem Dark Matter Pet
+	if state.needs.darkmatter and rfHelper then
+		for _, d in ipairs({
+			{ "dmConvRemote", "Convert To Dark Matter" },
+			{ "dmRedeemAllRemote", "Redeem All Dark Matter Pets" },
+			{ "dmRedeemRemote", "Redeem Dark Matter Pet" },
+		}) do
+			if not remoteOk(state[d[1]]) then
+				local r, n = resolveFirst(rfHelper, { d[2] }, "RemoteFunction")
+				mark(d[1], r, n)
+			end
+		end
+	end
 	-- монеты
 	if state.needs.coin and not (remoteOk(state.coinRF) and remoteOk(state.coinRE)) then
 		local rf, re, rfN, reN = nil, nil, nil, nil
@@ -379,7 +410,7 @@ autoRemotes = function()
 end
 end -- do
 
-local VARIANT_EN = { "normal", "golden", "rainbow" }
+local VARIANT_EN = { "normal", "golden", "rainbow", "dark matter" }
 
 function X.refreshNeeds()
 	local function hasVar(v)
@@ -389,8 +420,9 @@ function X.refreshNeeds()
 	-- какие Remote-ы вообще нужны при текущих настройках (GUI показывает только их)
 	state.needs = {
 		delete  = (DELETE_JUNK and not DRY_RUN) and true or false,
-		golden  = (hasVar(2) or hasVar(3)) and true or false,
-		rainbow = hasVar(3),
+		golden  = (hasVar(2) or hasVar(3) or DM.ENABLED) and true or false,
+		rainbow = (hasVar(3) or DM.ENABLED) and true or false,
+		darkmatter = DM.ENABLED and true or false,
 		coin    = CURRENCY_FARM.ENABLED and true or false,
 	}
 end
@@ -679,9 +711,26 @@ local function machineArea()
 	return pick
 end
 
--- мы сейчас в том мире, где стоят машины?
-local function inMachineWorld()
-	local mArea = machineArea()
+-- область с Dark Matter машиной (мир Tech): DM.AREA -> любая доступная область мира/области с "tech" в названии (самая первая)
+function DM.area()
+	if DM.AREA and areaUsable(DM.AREA) then return DM.AREA end
+	local best
+	for an, a in pairs(Dir.Areas) do
+		local wn = tostring(a.world or "")
+		if not a.hidden and (wn:lower():find("tech", 1, true) or an:lower():find("tech", 1, true)) and areaUsable(an) then
+			local w = Dir.Worlds[a.world]
+			local s1, s2 = (w and w.worldOrder) or 0, a.mult or 0
+			if not best or s1 < best.s1 or (s1 == best.s1 and s2 < best.s2) then
+				best = { name = an, s1 = s1, s2 = s2 }
+			end
+		end
+	end
+	return best and best.name
+end
+
+-- мы сейчас в том мире, где стоит машина? (kind = "darkmatter" -> мир Tech, иначе мир Golden/Rainbow машин)
+local function inMachineWorld(kind)
+	local mArea = (kind == "darkmatter") and DM.area() or machineArea()
 	local a = mArea and Dir.Areas[mArea]
 	return a ~= nil and curWorld() == a.world
 end
@@ -689,7 +738,7 @@ end
 -- ищем модель машины по имени (ID/Remote игры не нужны): "Golden Machine" / "Rainbow Machine"
 -- ВАЖНО: ищем только когда мы в мире машин, иначе можно найти устаревшую/чужую модель и "подойти" к ней не в том мире
 local function findMachine(kind)
-	if not inMachineWorld() then
+	if not inMachineWorld(kind) then
 		machineCache[kind] = nil
 		return nil
 	end
@@ -697,10 +746,11 @@ local function findMachine(kind)
 	if cached and cached.Parent and cached:IsDescendantOf(workspace) then return cached end
 	machineCache[kind] = nil
 
-	local words = (kind == "golden") and { "golden", "gold" } or { "rainbow" }
+	local words = (kind == "golden") and { "golden", "gold" }
+		or ((kind == "darkmatter") and { "dark matter", "darkmatter", "dark" } or { "rainbow" })
 	local function match(n)
 		n = n:lower()
-		if not n:find("machine", 1, true) then return false end
+		if not n:find("machine", 1, true) and not (kind == "darkmatter" and n:find("matter", 1, true)) then return false end
 		for _, w in ipairs(words) do
 			if n:find(w, 1, true) then return true end
 		end
@@ -748,17 +798,17 @@ end
 
 -- телепорт к машине: kind = "golden" | "rainbow". Возвращает true | false, причина
 local function goToMachine(kind)
-	local mArea = machineArea()
-	if not mArea then return false, "не нашёл область с машинами" end
+	local mArea = (kind == "darkmatter") and DM.area() or machineArea()
+	if not mArea then return false, (kind == "darkmatter") and "не нашёл область мира Tech (впиши имя в DM.AREA)" or "не нашёл область с машинами" end
 	local mWorld = Dir.Areas[mArea].world
 
 	-- уже стоим у этой машины в нужном мире
-	if state.atMachine == kind and inMachineWorld()
+	if state.atMachine == kind and inMachineWorld(kind)
 		and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
 		return true
 	end
 	if (machineFail[kind] or 0) > os.clock() then return false, "машина недоступна (повторю позже)" end
-	setStatus("Going to the " .. (kind == "golden" and "Golden" or "Rainbow") .. " Machine")
+	setStatus("Going to the " .. (kind == "golden" and "Golden" or (kind == "darkmatter" and "Dark Matter" or "Rainbow")) .. " Machine")
 
 	local function fail(msg)
 		machineFail[kind] = os.clock() + MACHINE_FAIL_COOLDOWN
@@ -768,11 +818,11 @@ local function goToMachine(kind)
 
 	-- 1) мы не в мире машин (яйцо в другом мире) -> сначала телепорт в Town
 	local teleported = false
-	if not inMachineWorld() then
+	if not inMachineWorld(kind) then
 		local ok, err = safeTeleport(mArea)
 		if not ok then return fail("телепорт в «" .. mArea .. "» не удался: " .. tostring(err)) end
 		teleported = true
-		if not inMachineWorld() then
+		if not inMachineWorld(kind) then
 			return fail("после телепорта мир не сменился (сейчас: " .. tostring(curWorld()) .. ")")
 		end
 	end
@@ -1026,6 +1076,9 @@ function X.sync()
 	DRY_RUN             = bool(c.DryRun, DRY_RUN)
 	KEEP_SHINY          = bool(c.KeepShiny, KEEP_SHINY)
 	CURRENCY_FARM.ENABLED = bool(c.CurrencyFarm, CURRENCY_FARM.ENABLED)
+	DM.ENABLED          = bool(c.DarkMatter, DM.ENABLED)
+	DM.DELETE           = bool(c.DeleteDarkMatter, DM.DELETE)
+	v = num(c.DarkMatterPets, 1, 100);     if v then DM.PETS = math.floor(v) end
 
 	if c.OpenMode ~= nil then
 		local m = tonumber(c.OpenMode)
@@ -1048,6 +1101,14 @@ local function kindOf(pet)
 	return pet.g and "golden" or "normal"
 end
 
+-- то же + "rainbow" (rainbow петы нужны только для Dark Matter машины; в Golden/Rainbow крафте они по-прежнему не участвуют)
+function DM.kind(pet)
+	local k = kindOf(pet)
+	if k then return k end
+	if pet.r and not pet.g and not pet.dm and not pet.l then return "rainbow" end
+	return nil
+end
+
 -- можно ли вообще крафтить этого пета в машинах
 local function craftable(petId)
 	local d = Dir.Pets[petId]
@@ -1064,7 +1125,7 @@ local function bestGroup(petId, kind)
 	if not save then return {}, false end
 	local groups, best = {}, nil
 	for _, pet in ipairs(save.Pets) do
-		if tostring(pet.id) == petId and not used[pet.uid] and kindOf(pet) == kind and (not HC or pet.hc) then
+		if tostring(pet.id) == petId and not used[pet.uid] and DM.kind(pet) == kind and (not HC or pet.hc) then
 			local k = (pet.hc and "hc" or "") .. "|" .. (pet.sh and "sh" or "")
 			local g = groups[k]
 			if not g then
@@ -1104,6 +1165,13 @@ end
 local function needFor(petId, variant, direct)
 	if variant == 1 or (variant == 2 and direct) then return 1 end
 	local GP, RP = CRAFT.golden.n, CRAFT.rainbow.n
+	if variant == 4 then
+		-- Dark Matter: нужно DM.count() rainbow петов; каждый rainbow = RP golden, каждый golden = GP обычных
+		local rbNeed = math.max(0, DM.count(HC) - countOf(petId, "rainbow"))
+		local goldNeed4 = math.max(0, rbNeed * RP - countOf(petId, "golden"))
+		if direct then return goldNeed4 end
+		return math.max(0, goldNeed4 * GP - countOf(petId, "normal"))
+	end
 	if variant == 2 then
 		return math.max(0, GP - countOf(petId, "normal"))
 	end
@@ -1175,6 +1243,20 @@ end
 -- что крафтить для цели прямо сейчас
 local function tryCraft(t)
 	if t.variant == 1 then return "wait" end
+	if t.variant == 4 then
+		-- Dark Matter: 1) хватает rainbow -> кладём в машину  2) иначе rainbow из golden  3) иначе golden из обычных
+		local s0 = DM.convert(t.petId)
+		if s0 ~= "wait" then return s0 end
+		local rbNeed = math.max(0, DM.count(HC) - countOf(t.petId, "rainbow"))
+		if rbNeed == 0 then return "wait" end
+		local s, c = craft(t.petId, "rainbow")
+		if s ~= "wait" and s ~= "nomachine" then return s, c end
+		if not t.direct and rbNeed * CRAFT.rainbow.n - countOf(t.petId, "golden") > 0 then
+			local s2, c2 = craft(t.petId, "golden")
+			if s2 ~= "wait" then return s2, c2 end
+		end
+		return s
+	end
 	if t.variant == 2 then
 		if t.direct then return "wait" end
 		return craft(t.petId, "golden")
@@ -1250,17 +1332,301 @@ local function harvestCrafts()
 	if os.clock() - craftLast > 15 then craftSnap = nil end
 end
 
+-- ===== Dark Matter =====
+-- Машина стоит в мире Tech. В неё кладутся N одинаковых RAINBOW петов (N = DM.count(): ползунок в GUI, максимум = сколько
+-- разрешает игра). Пока они "варятся" (1 пет ~ неделя, максимум петов ~ 30 минут) скрипт фармит дальше; когда таймер вышел -
+-- возвращается в Tech и забирает петов (Redeem All). Remote-ы: "Convert To Dark Matter", "Redeem All Dark Matter Pets",
+-- "Redeem Dark Matter Pet" - ищутся автоматически, если не нашлись - вызываются через Library.Network.
+
+-- сколько петов максимум можно положить (строки в настройках машины)
+function DM.maxPets(hc)
+	local key = hc and "hc" or "n"
+	local c = DM.cache[key]
+	if c and os.clock() - c.t < 10 then return c.n end
+	local n = 6
+	local ok, rows = pcall(Library.RebornBalance.MachineRows, Library.Shared.DarkMatterMachineSettings, hc and true or nil)
+	if ok and type(rows) == "table" and #rows > 0 then n = #rows end
+	DM.cache[key] = { t = os.clock(), n = n }
+	return n
+end
+
+-- сколько петов кладём в этот раз: DM.PETS (из GUI), но не больше максимума игры; 0 = максимум
+function DM.count(hc)
+	local mx = DM.maxPets(hc)
+	local n = tonumber(DM.PETS) or 0
+	if n <= 0 then return mx end
+	return math.max(1, math.min(math.floor(n), mx))
+end
+
+function DM.fmt(sec)
+	sec = math.max(0, math.floor(sec or 0))
+	local ok, s = pcall(Library.Functions.TimeString, sec)
+	if ok and type(s) == "string" then return s end
+	return string.format("%d:%02d:%02d", sec // 3600, sec % 3600 // 60, sec % 60)
+end
+
+-- ----- очередь машины (save.DarkMatterQueue: слот -> { petId, readyTime, hardcore }) -----
+function DM.queue()
+	local save = Library.Save.Get()
+	local q = save and save.DarkMatterQueue
+	return type(q) == "table" and q or {}
+end
+
+function DM.queueCount()
+	local n = 0
+	for _ in pairs(DM.queue()) do n += 1 end
+	return n
+end
+
+function DM.queuedIds()
+	local ids = {}
+	for _, q in pairs(DM.queue()) do
+		if type(q) == "table" and q.petId ~= nil then ids[tostring(q.petId)] = true end
+	end
+	return ids
+end
+
+-- все слоты заняты (если игра не говорит, сколько слотов, считаем что свободно - сервер сам откажет)
+function DM.full()
+	if (DM.fullUntil or 0) > os.clock() then return true end
+	local save = Library.Save.Get()
+	local slots = save and save.DarkMatterSlots
+	if type(slots) == "number" and slots > 0 then
+		return DM.queueCount() >= slots
+	end
+	return false
+end
+
+-- серверное время (как в игре: Get OSTime + прошедшее время клиента)
+function DM.now()
+	if not DM.t0 then
+		local ok, t = pcall(Library.Network.Invoke, "Get OSTime")
+		DM.t0 = (ok and tonumber(t)) or os.time()
+		DM.c0 = os.clock()
+	end
+	return DM.t0 + (os.clock() - DM.c0)
+end
+
+function DM.readySlots()
+	local list, now = {}, DM.now()
+	for slot, q in pairs(DM.queue()) do
+		if type(q) == "table" and (tonumber(q.readyTime) or math.huge) - now <= 1 then list[#list + 1] = slot end
+	end
+	return list
+end
+
+-- сколько секунд до ближайшего готового пета (nil = очередь пуста)
+function DM.nextLeft()
+	local best, now = nil, DM.now()
+	for _, q in pairs(DM.queue()) do
+		if type(q) == "table" and tonumber(q.readyTime) then
+			local left = q.readyTime - now
+			if not best or left < best then best = left end
+		end
+	end
+	return best
+end
+
+function DM.ready()
+	return (DM.collectFailUntil or 0) < os.clock() and #DM.readySlots() > 0
+end
+
+-- то же, но не чаще раза в 5 сек (для проверки внутри цикла фарма)
+function DM.due()
+	if os.clock() < (DM.dueAt or 0) then return false end
+	DM.dueAt = os.clock() + 5
+	return DM.ready()
+end
+
+-- сколько rainbow нужно держать для Dark Matter этого пета (0 = не нужно)
+function DM.wanted(id, owned)
+	if not DM.ENABLED then return 0 end
+	local k = id .. "-4"
+	if not collectableAll[k] or owned[k] then return 0 end
+	if DM.queuedIds()[id] then return 0 end
+	if not craftable(id) then return 0 end
+	return DM.count(HC)
+end
+
+-- ----- вызовы сервера -----
+function DM.ensureRemotes()
+	if remoteOk(state.dmConvRemote) and remoteOk(state.dmRedeemAllRemote) then return end
+	if os.clock() - (DM.lastResolve or -1e9) < 60 then return end
+	DM.lastResolve = os.clock()
+	pcall(X.refreshNeeds)
+	pcall(autoRemotes)
+end
+
+-- remote из state[field] (найденный автопоиском), иначе напрямую через Library.Network. Возвращает table.pack(pcall-результат)
+function DM.invoke(name, field, ...)
+	local args = table.pack(...)
+	local r = state[field]
+	if remoteOk(r) then
+		return table.pack(pcall(function() return r:InvokeServer(table.unpack(args, 1, args.n)) end))
+	end
+	state[field] = nil
+	return table.pack(pcall(Library.Network.Invoke, name, table.unpack(args, 1, args.n)))
+end
+
+-- положить DM.count() rainbow петов в машину. "wait" = ещё не хватает петов | "queued" | "refused" | "nomachine"
+function DM.convert(petId)
+	if (DM.convertFailUntil or 0) > os.clock() then return "wait" end
+	local uids, hc = bestGroup(petId, "rainbow")
+	local n = DM.count(hc)
+	if #uids < n or DM.full() then return "wait" end
+
+	local chosen = {}
+	for _, uid in ipairs(uids) do
+		if inBooth(uid) then
+			used[uid] = true
+		else
+			chosen[#chosen + 1] = uid
+			if #chosen >= n then break end
+		end
+	end
+	if #chosen < n or not keepsAPet(chosen) then return "wait" end
+
+	DM.ensureRemotes()
+	local okM, errM = goToMachine("darkmatter")
+	if not okM then
+		warn("[IndexFarm] Dark Matter: не дошёл до машины: " .. tostring(errM))
+		return "nomachine"
+	end
+	for _, uid in ipairs(chosen) do used[uid] = true end
+
+	local dirPet = Dir.Pets[petId]
+	local okR, rows = pcall(Library.RebornBalance.MachineRows, Library.Shared.DarkMatterMachineSettings, hc and true or nil)
+	local row = okR and type(rows) == "table" and rows[math.min(#chosen, #rows)] or nil
+	setStatus(string.format("Dark Matter: %s x%d%s", dirPet and dirPet.name or petId, #chosen,
+		(row and row.waitTime) and (" (" .. DM.fmt(row.waitTime) .. ")") or ""))
+
+	local before = DM.queueCount()
+	local res = DM.invoke("Convert To Dark Matter", "dmConvRemote", chosen)
+	local okC = res[1] and res[2] and true or false
+	-- сейв обновляется не сразу: смотрим, появился ли слот в очереди
+	local t0 = os.clock()
+	while DM.queueCount() <= before and os.clock() - t0 < 3 do task.wait(0.25) end
+	if DM.queueCount() > before then
+		DM.convertFails = 0
+		return "queued"
+	end
+	DM.convertFails = (DM.convertFails or 0) + 1
+	DM.convertFailUntil = os.clock() + DM.FAIL_COOLDOWN
+	if not okC and tostring(res[3] or ""):lower():find("slot", 1, true) then DM.fullUntil = os.clock() + 300 end
+	warn("[IndexFarm] Dark Matter: машина отказала: " .. tostring(res[1] and res[3] or res[2]))
+	return "refused"
+end
+
+-- забрать готовых петов (Redeem All, а если не вышло - по одному). true = очередь уменьшилась
+function DM.collect()
+	if not (state.active and state.running) then return false end
+	local ready = DM.readySlots()
+	if #ready == 0 then return false end
+
+	local function fail(msg)
+		DM.collectFails = (DM.collectFails or 0) + 1
+		DM.collectFailUntil = os.clock() + DM.FAIL_COOLDOWN
+		warn("[IndexFarm] Dark Matter: " .. msg)
+		return false
+	end
+
+	local okM, errM = goToMachine("darkmatter")
+	if not okM then return fail("не дошёл до машины: " .. tostring(errM)) end
+	DM.ensureRemotes()
+	setStatus("Collecting Dark Matter pets: " .. #ready .. " ready")
+
+	DM.snap, DM.snapAt = snapshotPets(), os.clock() -- новые Dark Matter петы потом пойдут в список на удаление
+	local before = DM.queueCount()
+	local function shrunk(sec)
+		local t0 = os.clock()
+		while DM.queueCount() >= before and os.clock() - t0 < sec do task.wait(0.25) end
+		return DM.queueCount() < before
+	end
+
+	DM.invoke("Redeem All Dark Matter Pets", "dmRedeemAllRemote")
+	if not shrunk(3) then
+		for _, slot in ipairs(ready) do
+			DM.invoke("Redeem Dark Matter Pet", "dmRedeemRemote", slot)
+			task.wait(0.3)
+		end
+		if not shrunk(3) then return fail("сервер не отдал петов (возможно, ещё не готовы)") end
+	end
+	DM.collectFails = 0
+	task.wait(0.5)
+	return true
+end
+
+-- ждём таймер машины, когда делать больше нечего. "collected" | "empty" | "failed" | "stopped"
+function DM.waitAndCollect()
+	DM.collectFails = 0
+	while state.active and state.running do
+		if isMoving() then stop("you moved the character") return "stopped" end
+		if DM.queueCount() == 0 then return "empty" end
+		local ready = #DM.readySlots() > 0
+		if ready and (DM.collectFailUntil or 0) <= os.clock() then
+			if DM.collect() then return "collected" end
+			if (DM.collectFails or 0) >= 5 then
+				setStatus("Dark Matter: could not collect the pets (see the console)")
+				return "failed"
+			end
+		elseif ready then
+			setStatus("Dark Matter: retrying to collect soon")
+			task.wait(2)
+		else
+			setStatus("Waiting for Dark Matter: " .. DM.fmt(DM.nextLeft() or 0) .. " left")
+			task.wait(1)
+		end
+	end
+	return "stopped"
+end
+
+-- новые Dark Matter петы после Redeem -> в список "наших" (удалятся, когда будут засчитаны в индекс; см. DM.DELETE)
+function DM.harvest()
+	if not DM.snap then return end
+	local save = Library.Save.Get()
+	if save then
+		for _, pet in ipairs(save.Pets) do
+			if pet.dm and not DM.snap[pet.uid] then farmed[pet.uid] = true end
+		end
+	end
+	if os.clock() - (DM.snapAt or 0) > 30 then DM.snap = nil end
+end
+
+-- строка статуса для GUI
+state.dmInfo = function()
+	local n = DM.queueCount()
+	local save = Library.Save.Get()
+	local slots = save and save.DarkMatterSlots
+	local txt = "Dark Matter: queue " .. n .. ((type(slots) == "number" and slots > 0) and ("/" .. slots) or "")
+	if n > 0 then
+		local ready = #DM.readySlots()
+		if ready > 0 then
+			txt = txt .. ", " .. ready .. " ready"
+		else
+			txt = txt .. ", next in " .. DM.fmt(DM.nextLeft() or 0)
+		end
+	end
+	return txt
+end
+pcall(function() state.dmMax = DM.maxPets(false) end) -- GUI берёт отсюда максимум для ползунка
+
 local function pendingVariant(id, v, owned)
 	return inList(VARIANTS, v) and collectableAll[id .. "-" .. v] and not owned[id .. "-" .. v]
 end
 
 -- сколько копий нужно держать для крафта (nil = пет для крафта не нужен)
 local function capFor(id, kind, owned)
+	local dmN = DM.wanted(id, owned) -- сколько rainbow нужно для Dark Matter этого пета (0 = не нужно)
+	local GP, RP = CRAFT.golden.n, CRAFT.rainbow.n
 	if kind == "normal" then
-		if pendingVariant(id, 3, owned) then return CRAFT.rainbow.n * CRAFT.golden.n + KEEP_EXTRA_COPIES end
-		if pendingVariant(id, 2, owned) then return CRAFT.golden.n + KEEP_EXTRA_COPIES end
-	elseif kind == "golden" and pendingVariant(id, 3, owned) then
-		return CRAFT.rainbow.n + KEEP_EXTRA_COPIES
+		if dmN > 0 then return RP * GP * dmN + KEEP_EXTRA_COPIES end
+		if pendingVariant(id, 3, owned) then return RP * GP + KEEP_EXTRA_COPIES end
+		if pendingVariant(id, 2, owned) then return GP + KEEP_EXTRA_COPIES end
+	elseif kind == "golden" then
+		if dmN > 0 then return RP * dmN + KEEP_EXTRA_COPIES end
+		if pendingVariant(id, 3, owned) then return RP + KEEP_EXTRA_COPIES end
+	elseif kind == "rainbow" then
+		if dmN > 0 then return dmN + KEEP_EXTRA_COPIES end
 	end
 	return nil
 end
@@ -1275,11 +1641,17 @@ local function keepReason(pet, save, owned)
 	if d.isPremium or d.isGift or pet.merchData or d.rarity == "Event" or d.rarity == "Exclusive" then return "ценный" end
 	if tostring(d.rarity or ""):lower():find("mythic", 1, true) then return "Mythic (всегда оставляем)" end
 	if inList(KEEP_RARITIES, d.rarity) then return "редкость " .. tostring(d.rarity) end
-	if pet.dm then return "мутация" end
+	if pet.dm and not (DM.DELETE and farmed[pet.uid]) then return "мутация" end
 	if KEEP_SHINY and pet.sh then return "shiny" end
 	local okEq, eq = pcall(Library.Shared.HasPetEquipped, save, pet)
 	if okEq and eq then return "надет" end
 	if inBooth(pet.uid) then return "trading booth" end
+
+	if pet.dm then
+		-- Dark Matter, который скрипт забрал из машины: можно удалять, когда он уже засчитан в индекс
+		if owned[id .. "-4"] or not collectableAll[id .. "-4"] then return nil end
+		return "ещё нет в индексе"
+	end
 
 	local kind = kindOf(pet)
 	local variant
@@ -1296,7 +1668,8 @@ local function keepReason(pet, save, owned)
 	if collectableAll[id .. "-" .. variant] and not owned[id .. "-" .. variant] then
 		return "ещё нет в индексе"
 	end
-	if kind and craftable(id) and capFor(id, kind, owned) then return "need" end
+	local pk = DM.kind(pet) -- в том числе "rainbow": такие петы нужны для Dark Matter
+	if pk and craftable(id) and capFor(id, pk, owned) then return "need" end
 	return nil
 end
 
@@ -1335,6 +1708,7 @@ local function flushDeletes(force)
 	if not force and os.clock() - lastFlushAt < FLUSH_INTERVAL then return end
 	lastFlushAt = os.clock()
 	harvestCrafts()
+	DM.harvest()
 	local save = Library.Save.Get()
 	if not (save and next(farmed)) then return end
 
@@ -1353,7 +1727,7 @@ local function flushDeletes(force)
 	local present, counts = {}, {}
 	for _, pet in ipairs(save.Pets) do
 		present[pet.uid] = true
-		local k = kindOf(pet)
+		local k = DM.kind(pet)
 		if k then
 			local ck = tostring(pet.id) .. "|" .. k
 			counts[ck] = (counts[ck] or 0) + 1
@@ -1370,7 +1744,7 @@ local function flushDeletes(force)
 			if r == nil then
 				del[#del + 1] = pet
 			elseif r == "need" then
-				local k = tostring(pet.id) .. "|" .. kindOf(pet)
+				local k = tostring(pet.id) .. "|" .. DM.kind(pet)
 				needGroups[k] = needGroups[k] or {}
 				table.insert(needGroups[k], pet)
 			end
@@ -1436,6 +1810,9 @@ end
 local function buildCandidates(variant, wantBroke)
 	local save = Library.Save.Get()
 	if not (save and save.Collection) then return {} end
+	-- Dark Matter цели: только если функция включена и в очереди машины есть свободный слот
+	if variant == 4 and not (DM.ENABLED and not DM.full()) then return {} end
+	local dmQ = (variant == 4) and DM.queuedIds() or {}
 
 	local owned = {}
 	for _, k in ipairs(save.Collection) do owned[k] = true end
@@ -1481,7 +1858,7 @@ local function buildCandidates(variant, wantBroke)
 						local petId, weight = tostring(d[1]), d[2]
 						local key = petId .. "-" .. variant
 						if weight > 0 and not (d[3] and not HC)
-							and collectable[petId] and not owned[key] and not isCooling(key)
+							and collectable[petId] and not owned[key] and not isCooling(key) and not dmQ[petId]
 							and (variant == 1 or (variant == 2 and direct) or craftable(petId)) then
 
 							local n = need(petId, direct)
@@ -1521,7 +1898,9 @@ end
 -- все варианты сразу: выбираем самую выгодную цель среди обычных / Golden / Rainbow
 local function buildAllCandidates(wantBroke)
 	local all = {}
-	for _, v in ipairs(VARIANTS) do
+	local vs = table.clone(VARIANTS)
+	if DM.ENABLED then vs[#vs + 1] = 4 end
+	for _, v in ipairs(vs) do
 		for _, c in ipairs(buildCandidates(v, wantBroke)) do all[#all + 1] = c end
 	end
 	table.sort(all, function(a, b)
@@ -1668,6 +2047,8 @@ local function farm(t)
 		flushDeletes(false)
 
 		if hasPet(t.key) then return "owned" end
+		-- Dark Matter доделалась: выходим в главный цикл, он сходит в Tech и заберёт петов
+		if DM.ENABLED and DM.due() then return "replan" end
 		if state.skipRequested then
 			state.skipRequested = false
 			return "skipped"
@@ -1675,7 +2056,9 @@ local function farm(t)
 
 		-- 1) крафт, если в инвентаре уже хватает петов
 		local status, info = tryCraft(t)
-		if status == "crafted" then
+		if status == "queued" then
+			return "queued" -- пет положен в Dark Matter машину, ждём таймер, фармим дальше
+		elseif status == "crafted" then
 			craftFails = 0
 			task.wait(CRAFT_DELAY)
 			continue
@@ -2852,12 +3235,17 @@ local function main()
 	end
 
 	local finished = false
-	local passes = MIXED_VARIANTS and { 0 } or VARIANTS
+	local passes = MIXED_VARIANTS and { 0 } or table.clone(VARIANTS)
+	if not MIXED_VARIANTS and DM.ENABLED then passes[#passes + 1] = 4 end
 	for _, variant in ipairs(passes) do
 		if finished or not (state.active and state.running) then break end
 
 		while state.active and state.running do
 			used = {}
+			-- Dark Matter готова: сходить в Tech и забрать петов
+			if DM.ENABLED and DM.ready() then
+				if DM.collect() then harvest() flushDeletes(true) end
+			end
 			local list = (variant == 0) and buildAllCandidates() or buildCandidates(variant)
 			applyTravel(list)
 			if #list == 0 then
@@ -2870,6 +3258,18 @@ local function main()
 					end
 					task.wait(1)
 					continue
+				end
+				-- целей больше нет, но в Dark Matter машине ещё варятся петы: ждём таймер, забираем, проверяем индекс заново
+				if DM.ENABLED and DM.queueCount() > 0 then
+					local r = DM.waitAndCollect()
+					if r == "stopped" then
+						finished = true
+						break
+					end
+					if r == "collected" or r == "empty" then
+						harvest() flushDeletes(true)
+						continue
+					end
 				end
 				break
 			end
