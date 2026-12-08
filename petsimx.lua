@@ -4,7 +4,7 @@ local CheatName = "Evade"
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = false -- печатает в F9 что приходит из дропдауна testikdasd
+local DEBUG = false -- печатает в F9 что приходит из дропдауна da
 
 local function dprint(...)
 	if DEBUG then print("[GUI]", ...) end
@@ -1152,6 +1152,109 @@ local AutoIndexToggle = IndexSection:Toggle({
 	end
 })
 
+-- Dark Matter machine (слева, сразу под кнопкой): какие петы сейчас в машине и сколько минут до каждого
+do
+local IdxDM = IndexPage:Section({ Name = "Dark Matter machine", Side = 1, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/index.png" })
+local dmInfo = IdxDM:Paragraph({ Name = "Pets in the machine", Text = "Waiting for AutoIndex.lua..." })
+
+-- Plan (справа сверху): что скрипт делает сейчас, кого собирает дальше и последние действия
+local IdxPlan = IndexPage:Section({ Name = "Plan", Side = 2, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/index.png" })
+local planNow = IdxPlan:Paragraph({ Name = "Doing now", Text = "Waiting for AutoIndex.lua..." })
+local planNext = IdxPlan:Paragraph({ Name = "Next up", Text = "-" })
+local planLog = IdxPlan:Paragraph({ Name = "Recent actions", Text = "-" })
+
+task.spawn(function()
+	local genv = (getgenv and getgenv()) or _G
+	while true do
+		task.wait(1)
+		local s = genv.__IndexFarm2
+
+		-- список машины
+		local text
+		if not s then
+			text = "AutoIndex.lua not loaded. Check console (F9)"
+		elseif type(s.dmList) ~= "function" then
+			text = "AutoIndex.lua is outdated (no Dark Matter list). Update it on GitHub"
+		else
+			local ok, list = pcall(s.dmList)
+			if not ok or type(list) ~= "table" then
+				text = "Could not read the machine queue"
+			elseif #list == 0 then
+				text = "The machine is empty"
+			else
+				local ready = 0
+				for _, p in ipairs(list) do
+					if p.ready then ready += 1 end
+				end
+				local lines = { "In the machine: " .. #list .. (ready > 0 and (", ready: " .. ready) or "") }
+				for i, p in ipairs(list) do
+					if i > 20 then
+						lines[#lines + 1] = "... +" .. (#list - 20) .. " more"
+						break
+					end
+					local who = p.mine and "script" or "yours"
+					if p.ready then
+						lines[#lines + 1] = string.format("%d. %s - READY (%s)", i, p.name, who)
+					else
+						lines[#lines + 1] = string.format("%d. %s - %d min (%s) (%s)", i, p.name, math.ceil(p.left / 60), p.text, who)
+					end
+				end
+				text = table.concat(lines, "\n")
+			end
+		end
+		pcall(function() dmInfo:SetText(text) end)
+
+		-- план
+		local nowT, nextT, logT = "Waiting for AutoIndex.lua...", "-", "-"
+		if s and type(s.plan) ~= "function" then
+			nowT = "AutoIndex.lua is outdated (no plan). Update it on GitHub"
+		elseif s then
+			local ok, plan = pcall(s.plan)
+			if ok and type(plan) == "table" then
+				local cur = plan.current
+				if cur then
+					local l = {
+						string.format("%s (%s)", tostring(cur.name), tostring(cur.variant)),
+					}
+					if cur.egg then
+						l[#l + 1] = string.format("Egg: %s, chance %s%%", tostring(cur.egg), string.format("%.4g", (tonumber(cur.chance) or 0) * 100))
+					end
+					if cur.steps and #cur.steps > 0 then
+						local parts = {}
+						for i = #cur.steps, 1, -1 do parts[#parts + 1] = cur.steps[i] end
+						l[#l + 1] = table.concat(parts, "  >  ")
+					end
+					nowT = table.concat(l, "\n")
+				else
+					nowT = "Idle (Auto Index is not running)"
+				end
+
+				if plan.queue and #plan.queue > 0 then
+					local l = {}
+					for i, q in ipairs(plan.queue) do
+						local need = (tonumber(q.need) or 0) > 0 and ("need " .. q.need) or "ready to craft"
+						l[#l + 1] = string.format("%d. %s (%s), %s", i, tostring(q.name), tostring(q.variant), need)
+					end
+					nextT = table.concat(l, "\n")
+				end
+
+				if plan.log and #plan.log > 0 then
+					local l = {}
+					for i = #plan.log, 1, -1 do
+						local e = plan.log[i]
+						l[#l + 1] = string.format("[%s] %s%s", tostring(e.at), tostring(e.text), (e.count or 1) > 1 and (" (x" .. e.count .. ")") or "")
+					end
+					logT = table.concat(l, "\n")
+				end
+			end
+		end
+		pcall(function() planNow:SetText(nowT) end)
+		pcall(function() planNext:SetText(nextT) end)
+		pcall(function() planLog:SetText(logT) end)
+	end
+end)
+end
+
 -- Статус Auto Index: какие Remote нужно выучить (learn) + что скрипт делает сейчас.
 -- Данные берём из состояния AutoIndex.lua (getgenv().__IndexFarm2)
 local function remoteLearned(r)
@@ -1510,6 +1613,17 @@ ctl.rainbow = IdxTargets:Toggle({
 	Callback = function(Value) idxVariant(3, Value) end
 })
 
+-- Dark Matter: rainbow петы -> Dark Matter машина -> Dark Matter пет в индекс (остальные настройки Dark Matter ниже, после ползунков)
+do
+	ctl.dm = IdxTargets:Toggle({
+		Name = "Craft Dark Matter pets",
+		Tooltip = "Collects the Dark Matter pets for the index: hatches, crafts Golden -> Rainbow, puts the Rainbow pets into the Dark Matter machine in the Tech world, keeps farming while they cook, then returns and collects them",
+		Flag = "IdxDarkMatter",
+		Default = false,
+		Callback = function(Value) idxSet("DarkMatter", Value) end
+	})
+end
+
 IdxTargets:Slider({
 	Name = "Pets per Golden craft",
 	Tooltip = "How many normal pets go into one Golden craft for the index",
@@ -1538,14 +1652,6 @@ do
 	local s = genv.__IndexFarm2
 	-- максимум берём у игры (сколько петов принимает машина); если AutoIndex.lua старой версии - 6
 	local dmMax = math.max(2, math.floor((s and tonumber(s.dmMax)) or 6))
-
-	ctl.dm = IdxTargets:Toggle({
-		Name = "Craft Dark Matter pets",
-		Tooltip = "Collects the Dark Matter pets for the index: hatches, crafts Golden -> Rainbow, puts the Rainbow pets into the Dark Matter machine in the Tech world, keeps farming while they cook, then returns and collects them",
-		Flag = "IdxDarkMatter",
-		Default = false,
-		Callback = function(Value) idxSet("DarkMatter", Value) end
-	})
 
 	ctl.dmPets = IdxTargets:Slider({
 		Name = "Pets per Dark Matter craft",
@@ -1619,53 +1725,6 @@ IdxDelete:Toggle({
 	Default = true,
 	Callback = function(Value) idxSet("DeleteDarkMatter", Value) end
 })
-
--- Dark Matter machine: какие петы сейчас в машине и сколько минут до каждого (обновляется раз в секунду)
-do
-	local IdxDM = IndexPage:Section({ Name = "Dark Matter machine", Side = 2, Icon = IDX_ICON })
-	local dmInfo = IdxDM:Paragraph({ Name = "Pets in the machine", Text = "Waiting for AutoIndex.lua..." })
-
-	task.spawn(function()
-		local genv = (getgenv and getgenv()) or _G
-		while true do
-			task.wait(1)
-			local s = genv.__IndexFarm2
-			local text
-			if not s then
-				text = "AutoIndex.lua not loaded. Check console (F9)"
-			elseif type(s.dmList) ~= "function" then
-				text = "AutoIndex.lua is outdated (no Dark Matter list). Update it on GitHub"
-			else
-				local ok, list = pcall(s.dmList)
-				if not ok or type(list) ~= "table" then
-					text = "Could not read the machine queue"
-				elseif #list == 0 then
-					text = "The machine is empty"
-				else
-					local ready = 0
-					for _, p in ipairs(list) do
-						if p.ready then ready += 1 end
-					end
-					local lines = { "In the machine: " .. #list .. (ready > 0 and (", ready: " .. ready) or "") }
-					for i, p in ipairs(list) do
-						if i > 20 then
-							lines[#lines + 1] = "... +" .. (#list - 20) .. " more"
-							break
-						end
-						local who = p.mine and "script" or "yours"
-						if p.ready then
-							lines[#lines + 1] = string.format("%d. %s - READY (%s)", i, p.name, who)
-						else
-							lines[#lines + 1] = string.format("%d. %s - %d min (%s) (%s)", i, p.name, math.ceil(p.left / 60), p.text, who)
-						end
-					end
-					text = table.concat(lines, "\n")
-				end
-			end
-			pcall(function() dmInfo:SetText(text) end)
-		end
-	end)
-end
 
 local RewardsSection = AutoPage:Section({ Name = "Rewards", Side = 1 })
 
