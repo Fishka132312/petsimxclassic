@@ -4,7 +4,7 @@ local CheatName = "Evade"
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = false -- печатает в F9 что приходит из дропдауна ww
+local DEBUG = false -- печатает в F9 что приходит из дропдауна www
 
 local function dprint(...)
 	if DEBUG then print("[GUI]", ...) end
@@ -265,7 +265,7 @@ end
 local AutoFarmCat = Window:Category("Event")
 local EventPage = Window:Page({
 		Name = "Auto Farm",
-		Icon = "https://files.catbox.moe/45tmdr.png,
+		Icon = "https://files.catbox.moe/45tmdr.png",
 		Category = AutoFarmCat
 })
 
@@ -1047,7 +1047,7 @@ local AutoPage = Window:Page({
 -- Auto Machines: отдельная вкладка (Crafting + Enchant)
 local MachinesPage = Window:Page({
 	Name = "Auto Machines",
-	Icon = "https://files.catbox.moe/0rhbrh.png"
+	Icon = "https://files.catbox.moe/0rhbrh.png",
 	Category = AutoCat
 })
 
@@ -1867,7 +1867,7 @@ task.spawn(function()
 	end
 end)
 
-local EnchantSection = MachinesPage:Section({ Name = "Enchant", Side = 2 Icon = "https://files.catbox.moe/7s7rnw.png" })
+local EnchantSection = MachinesPage:Section({ Name = "Enchant", Side = 2, Icon = "https://files.catbox.moe/7s7rnw.png" })
 
 EnchantSection:Paragraph({
 	Name = "Auto Enchant",
