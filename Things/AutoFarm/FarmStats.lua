@@ -1,9 +1,9 @@
--- PerHourCounter
--- Под каждой валютой в PlayerGui.Main.Right показывает уменьшенную копию с доходом в час.
--- Считается чистый доход: фарм минус траты. Если потратил больше, чем нафармил, будет минус.
+-- PerHourCounterыы
+-- Под каждой валютой в PlayerGui.Main.Right показывает уменьшенную копию с изменением за последние 5 минут.
+-- Показывает реальную разницу (получено минус потрачено), без пересчёта на час.
 --
 -- Подсчёт идёт ВСЕГДА, с момента запуска скрипта. Переменная только показывает/прячет GUI:
---   _G.StatsFarm = true   -> копии с доходом в час на экране
+--   _G.StatsFarm = true   -> копии с изменением за последние 5 минут на экране
 --   _G.StatsFarm = false  -> копий нет, но подсчёт продолжается
 -- Включишь снова: цифры сразу актуальные, счёт не сбрасывается.
 --
@@ -29,10 +29,10 @@ end
 local Players = game:GetService("Players")
 
 ---------------- НАСТРОЙКИ ----------------
-local WINDOW      = 300      -- за сколько последних секунд считать среднее (5 мин)
+local WINDOW      = 300      -- за сколько последних секунд показывать изменение (5 мин)
 local SCALE_W     = 0.8      -- ширина копии относительно оригинала
 local SCALE_H     = 0.75     -- высота копии относительно оригинала
-local SUFFIX      = "/h"     -- подпись: "/ч" или "/h"
+local SUFFIX      = ""       -- приписка после числа, например " /5m"
 local IGNORE      = { Rank = true } -- какие фреймы пропускать
 -------------------------------------------
 
@@ -116,14 +116,11 @@ local function updateText(st)
 		table.remove(st.samples, 1)
 	end
 	if not st.cAmount then return end
-	local elapsed = math.min(WINDOW, now - st.start)
-	if elapsed < 5 then st.cAmount.Text = "..." return end
-
-	-- сколько есть сейчас минус сколько было в начале окна
-	local perHour = (st.last - st.samples[1].v) / elapsed * 3600
-	local abs = math.abs(perHour)
+	-- реальное изменение за окно, без пересчёта на час
+	local diff = st.last - st.samples[1].v
+	local abs = math.abs(diff)
 	local sign = ""
-	if abs >= 0.5 then sign = perHour > 0 and "+" or "-" end
+	if abs >= 0.5 then sign = diff > 0 and "+" or "-" end
 	st.cAmount.Text = sign .. short(abs) .. SUFFIX
 end
 
@@ -159,7 +156,7 @@ local function makeClone(st)
 		end
 	end
 	cAmount.Visible = true
-	cAmount.Text = "..."
+	cAmount.Text = "0"
 	clone.Parent = right
 
 	st.clone, st.cAmount = clone, cAmount
@@ -205,6 +202,7 @@ local function setup(frame)
 		st.start = st.start or now
 		st.last = v
 		table.insert(st.samples, { t = now, v = v })
+		updateText(st) -- сразу показать изменение
 	end
 	st.poll() -- запоминаем стартовое значение
 
