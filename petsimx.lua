@@ -1198,6 +1198,10 @@ task.spawn(function()
 			if needs.coin then
 				row("Coins", remoteLearned(s.coinRF) and remoteLearned(s.coinRE), "click any coin once")
 			end
+			if needs.darkmatter and type(s.dmInfo) == "function" then
+				local okD, info = pcall(s.dmInfo)
+				if okD and info then lines[#lines + 1] = info end
+			end
 		end
 
 		pcall(function() IndexInfo:SetText(table.concat(lines, "\n")) end)
@@ -1528,6 +1532,33 @@ IdxTargets:Slider({
 	Callback = function(Value) idxSet("RainbowPets", Value) end
 })
 
+-- Dark Matter: rainbow петы -> Dark Matter машина (мир Tech) -> Dark Matter пет в индекс
+do
+	local genv = (getgenv and getgenv()) or _G
+	local s = genv.__IndexFarm2
+	-- максимум берём у игры (сколько петов принимает машина); если AutoIndex.lua старой версии - 6
+	local dmMax = math.max(2, math.floor((s and tonumber(s.dmMax)) or 6))
+
+	ctl.dm = IdxTargets:Toggle({
+		Name = "Craft Dark Matter pets",
+		Tooltip = "Collects the Dark Matter pets for the index: hatches, crafts Golden -> Rainbow, puts the Rainbow pets into the Dark Matter machine in the Tech world, keeps farming while they cook, then returns and collects them",
+		Flag = "IdxDarkMatter",
+		Default = false,
+		Callback = function(Value) idxSet("DarkMatter", Value) end
+	})
+
+	ctl.dmPets = IdxTargets:Slider({
+		Name = "Pets per Dark Matter craft",
+		Tooltip = "How many Rainbow pets go into the machine at once. More pets = much faster (max = about 30 min, 1 pet = about a week), but you need more Rainbow pets. Max by default",
+		Flag = "IdxDarkMatterPets",
+		Min = 1,
+		Max = dmMax,
+		Default = dmMax,
+		Decimals = 1,
+		Callback = function(Value) idxSet("DarkMatterPets", math.floor(Value)) end
+	})
+end
+
 -- Delete (правая колонка)
 local IdxDelete = IndexPage:Section({ Name = "Delete pets", Side = 2, Icon = IDX_ICON })
 
@@ -1563,6 +1594,14 @@ IdxDelete:Toggle({
 	Flag = "IdxKeepShiny",
 	Default = true,
 	Callback = function(Value) idxSet("KeepShiny", Value) end
+})
+
+IdxDelete:Toggle({
+	Name = "Delete Dark Matter pets",
+	Tooltip = "Delete the Dark Matter pets that Auto Index collected from the machine, once they are counted in the index. Turn off to keep them",
+	Flag = "IdxDeleteDM",
+	Default = true,
+	Callback = function(Value) idxSet("DeleteDarkMatter", Value) end
 })
 
 local RewardsSection = AutoPage:Section({ Name = "Rewards", Side = 1 })
