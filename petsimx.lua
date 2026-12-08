@@ -1399,6 +1399,8 @@ end
 -- старые настройки редкостей (из прошлой версии GUI) сбрасываем: этих списков в GUI больше нет
 IndexCfg.OnlyRarities = {}
 IndexCfg.SkipRarities = {}
+-- старые настройки, которых больше нет в GUI
+IndexCfg.DeleteDarkMatter, IndexCfg.GoldenPets, IndexCfg.RainbowPets = true, 6, 6
 idxBump()
 
 do
@@ -1697,28 +1699,6 @@ do
 	})
 end
 
-IdxTargets:Slider({
-	Name = "Pets per Golden craft",
-	Tooltip = "How many normal pets go into one Golden craft for the index",
-	Flag = "IdxGoldenPets",
-	Min = 5,
-	Max = 6,
-	Default = 6,
-	Decimals = 1,
-	Callback = function(Value) idxSet("GoldenPets", Value) end
-})
-
-IdxTargets:Slider({
-	Name = "Pets per Rainbow craft",
-	Tooltip = "How many Golden pets go into one Rainbow craft for the index",
-	Flag = "IdxRainbowPets",
-	Min = 5,
-	Max = 6,
-	Default = 6,
-	Decimals = 1,
-	Callback = function(Value) idxSet("RainbowPets", Value) end
-})
-
 -- Dark Matter: rainbow петы -> Dark Matter машина (мир Tech) -> Dark Matter пет в индекс
 do
 	local genv = (getgenv and getgenv()) or _G
@@ -1751,6 +1731,22 @@ do
 		Flag = "IdxDarkMatterUseOwn",
 		Default = false,
 		Callback = function(Value) idxSet("DarkMatterUseOwn", Value) end
+	})
+
+	IdxTargets:Dropdown({
+		Name = "Dark Matter: only rarities",
+		Tooltip = "Only pets of these rarities are made Dark Matter. Nothing selected = any rarity",
+		Flag = "IdxDMRarities",
+		Items = idxRarities(),
+		Multi = true,
+		Callback = function(Value) idxSet("DarkMatterRarities", normalize(Value)) end
+	})
+
+	IdxTargets:Textbox({
+		Flag = "IdxDMNames",
+		Placeholder = "Dark Matter only: pet names, comma separated",
+		Finished = true,
+		Callback = function(Value) idxSet("DarkMatterNames", Value) end
 	})
 end
 
@@ -1791,12 +1787,42 @@ IdxDelete:Toggle({
 	Callback = function(Value) idxSet("KeepShiny", Value) end
 })
 
-IdxDelete:Toggle({
-	Name = "Delete Dark Matter pets",
-	Tooltip = "Delete the Dark Matter pets that Auto Index collected from the machine, once they are counted in the index. Turn off to keep them",
-	Flag = "IdxDeleteDM",
-	Default = true,
-	Callback = function(Value) idxSet("DeleteDarkMatter", Value) end
+IdxDelete:Dropdown({
+	Name = "Keep types",
+	Tooltip = "These pet types are never deleted (they can still be used for crafting). Select Dark Matter to keep the pets collected from the machine",
+	Flag = "IdxKeepTypes",
+	Items = { "Normal", "Golden", "Rainbow", "Dark Matter" },
+	Multi = true,
+	Callback = function(Value) idxSet("KeepTypes", normalize(Value)) end
+})
+
+IdxDelete:Textbox({
+	Flag = "IdxKeepNames",
+	Placeholder = "Keep by name: cat, dragon",
+	Finished = true,
+	Callback = function(Value) idxSet("KeepNames", Value) end
+})
+
+IdxDelete:Slider({
+	Name = "Spare craft copies",
+	Tooltip = "Extra copies kept on top of what a craft needs",
+	Flag = "IdxKeepExtra",
+	Min = 0,
+	Max = 20,
+	Default = 4,
+	Decimals = 1,
+	Callback = function(Value) idxSet("KeepExtra", Value) end
+})
+
+IdxDelete:Slider({
+	Name = "Min pets in inventory",
+	Tooltip = "Nothing is deleted if fewer pets than this would remain",
+	Flag = "IdxMinPetsLeft",
+	Min = 0,
+	Max = 200,
+	Default = 20,
+	Decimals = 1,
+	Callback = function(Value) idxSet("MinPetsLeft", Value) end
 })
 
 local RewardsSection = AutoPage:Section({ Name = "Rewards", Side = 1 })
