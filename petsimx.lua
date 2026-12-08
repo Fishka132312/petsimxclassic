@@ -4,7 +4,7 @@ local CheatName = "Evade"
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = false -- печатает в F9 что приходит из дропдауна sss
+local DEBUG = false -- печатает в F9 что приходит из дропдауна ds
 
 local function dprint(...)
 	if DEBUG then print("[GUI]", ...) end
@@ -1701,22 +1701,6 @@ end
 
 -- Dark Matter: rainbow петы -> Dark Matter машина (мир Tech) -> Dark Matter пет в индекс
 do
-	local genv = (getgenv and getgenv()) or _G
-	local s = genv.__IndexFarm2
-	-- максимум берём у игры (сколько петов принимает машина); если AutoIndex.lua старой версии - 6
-	local dmMax = math.max(2, math.floor((s and tonumber(s.dmMax)) or 6))
-
-	ctl.dmPets = IdxTargets:Slider({
-		Name = "Pets per Dark Matter craft",
-		Tooltip = "How many Rainbow pets go into the machine at once. More pets = much faster (max = about 30 min, 1 pet = about a week), but you need more Rainbow pets. Max by default",
-		Flag = "IdxDarkMatterPets",
-		Min = 1,
-		Max = dmMax,
-		Default = dmMax,
-		Decimals = 1,
-		Callback = function(Value) idxSet("DarkMatterPets", math.floor(Value)) end
-	})
-
 	ctl.dmFirst = IdxTargets:Toggle({
 		Name = "Dark Matter first (cheapest pets)",
 		Tooltip = "Dark Matter targets go before everything else, the easiest (cheapest) pets first. The machine cooks in the background while the other targets are farmed. Off = Dark Matter is ranked like any other target",
@@ -1725,12 +1709,12 @@ do
 		Callback = function(Value) idxSet("DarkMatterFirst", Value) end
 	})
 
-	ctl.dmOwn = IdxTargets:Toggle({
-		Name = "Use my existing pets for Dark Matter",
-		Tooltip = "Off (default): Dark Matter crafts use only the pets Auto Index hatched or crafted itself during this run, your old Normal / Golden / Rainbow pets are not touched. On: pets already in your inventory (for example 6 Rainbow you already have) are counted and used too. Locked pets are never used",
-		Flag = "IdxDarkMatterUseOwn",
-		Default = false,
-		Callback = function(Value) idxSet("DarkMatterUseOwn", Value) end
+	ctl.useOwn = IdxTargets:Toggle({
+		Name = "Use my existing pets",
+		Tooltip = "On: Golden, Rainbow and Dark Matter crafts also use pets already in your inventory. Off: only pets hatched or crafted during this run. Locked and equipped pets are never used",
+		Flag = "IdxUseOwnPets",
+		Default = true,
+		Callback = function(Value) idxSet("UseOwnPets", Value) end
 	})
 
 	IdxTargets:Dropdown({
@@ -1742,12 +1726,6 @@ do
 		Callback = function(Value) idxSet("DarkMatterRarities", normalize(Value)) end
 	})
 
-	IdxTargets:Textbox({
-		Flag = "IdxDMNames",
-		Placeholder = "Dark Matter only: pet names, comma separated",
-		Finished = true,
-		Callback = function(Value) idxSet("DarkMatterNames", Value) end
-	})
 end
 
 -- Delete (правая колонка)
