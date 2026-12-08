@@ -1,4 +1,4 @@
--- LocalScript: IndexFarm v2 (fix удаления)йй
+-- LocalScript: IndexFarm v2 (fix удаления)ds
 -- Индекс: обычный пет -> golden (Golden Machine) -> rainbow (Rainbow Machine)
 -- Пока открывает яйца, следит за инвентарём и крафтит сам.
 --
@@ -54,10 +54,10 @@ local MACHINE_OFFSET	= 8	 -- на каком расстоянии от маши�
 -- Dark Matter (вся логика лежит в таблице DM, чтобы не раздувать число локальных переменных файла)
 local DM = {
 	ENABLED = false, -- крафтить Dark Matter петов для индекса (GUI: Auto Index -> Targets)
-	PETS    = 0,     -- сколько rainbow петов класть в машину за раз (0 = максимум, который разрешает игра; GUI: ползунок)
+	PETS    = 6,     -- rainbow петов в Dark Matter машину за раз
 	AREA    = nil,   -- область с Dark Matter машиной; nil = авто (мир Tech). Если авто не нашло - впиши имя области, например "Tech Spawn"
 	DELETE  = true,  -- удалять Dark Matter петов, которых скрипт забрал из машины, как только они засчитаны в индекс (ТВОИ петы, лежавшие в машине до запуска, не удаляются никогда)
-	USE_OWN = false, -- false = для Dark Matter берём только петов, которых скрипт сам выбил/скрафтил в этот запуск (твои старые rainbow/golden/обычные не трогаем); true = можно брать и уже лежащих в инвентаре (GUI: Auto Index -> Targets)
+	USE_OWN = true,  -- true = для всех крафтов (Golden, Rainbow, Dark Matter) берём и петов из инвентаря; false = только выбитых/скрафченных в этот запуск
 	FIRST   = true,  -- Dark Matter цели идут В ПЕРВУЮ ОЧЕРЕДЬ, самые лёгкие (дешёвые) первыми: машина варит в фоне, пока фармятся остальные цели (GUI: Auto Index -> Targets)
 	FAIL_COOLDOWN = 60, -- сек. не пытаться снова после неудачи
 	cache = {},
@@ -1216,7 +1216,6 @@ function X.dmAllowed(petId)
 	local d = Dir.Pets[petId]
 	if not d then return false end
 	if X.dmRarities and next(X.dmRarities) and not X.dmRarities[d.rarity] then return false end
-	if X.dmNames and #X.dmNames > 0 and not X.nameHit(X.dmNames, d.name) then return false end
 	return true
 end
 
@@ -1264,7 +1263,7 @@ function X.sync()
 	end
 	X.skipHatch, X.skipWorlds = set(c.HatchSkipRarities), set(c.SkipWorlds)
 	X.keepTypes, X.dmRarities = set(c.KeepTypes), set(c.DarkMatterRarities)
-	X.keepNames, X.dmNames = X.parseNames(c.KeepNames), X.parseNames(c.DarkMatterNames)
+	X.keepNames = X.parseNames(c.KeepNames)
 	local st = tonumber(c.StuckTime)
 	if st then X.STUCK_TIME = math.max(90, math.min(600, st)) end
 	fill(KEEP_RARITIES, c.KeepRarities) -- редкости, которые не удаляем (пусто = удалять всех, кроме защищённых)
@@ -1299,8 +1298,7 @@ function X.sync()
 	DM.ENABLED          = bool(c.DarkMatter, DM.ENABLED)
 	DM.DELETE           = bool(c.DeleteDarkMatter, DM.DELETE)
 	DM.FIRST            = bool(c.DarkMatterFirst, DM.FIRST)
-	DM.USE_OWN          = bool(c.DarkMatterUseOwn, DM.USE_OWN)
-	v = num(c.DarkMatterPets, 1, 100);     if v then DM.PETS = math.floor(v) end
+	DM.USE_OWN          = bool(c.UseOwnPets, DM.USE_OWN)
 
 	if c.OpenMode ~= nil then
 		local m = tonumber(c.OpenMode)
@@ -1341,13 +1339,20 @@ local function craftable(petId)
 	return true
 end
 
+-- надетых петов в крафт не берём
+local function isEquipped(save, pet)
+	local ok, eq = pcall(Library.Shared.HasPetEquipped, save, pet)
+	return ok and eq
+end
+
 -- самая большая группа одинаковых петов (одинаковые hc/shiny), которую можно положить в машину
 local function bestGroup(petId, kind, ownOnly)
 	local save = Library.Save.Get()
 	if not save then return {}, false end
 	local groups, best = {}, nil
 	for _, pet in ipairs(save.Pets) do
-		if tostring(pet.id) == petId and not used[pet.uid] and DM.kind(pet) == kind and (not HC or pet.hc) and (not ownOnly or farmed[pet.uid]) then
+		if tostring(pet.id) == petId and not used[pet.uid] and DM.kind(pet) == kind and (not HC or pet.hc) and (DM.USE_OWN or farmed[pet.uid])
+			and not isEquipped(save, pet) then
 			local k = (pet.hc and "hc" or "") .. "|" .. (pet.sh and "sh" or "")
 			local g = groups[k]
 			if not g then
