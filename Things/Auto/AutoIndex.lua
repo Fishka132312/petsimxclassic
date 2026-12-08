@@ -56,9 +56,11 @@ local DM = {
 	ENABLED = false, -- крафтить Dark Matter петов для индекса (GUI: Auto Index -> Targets)
 	PETS    = 0,     -- сколько rainbow петов класть в машину за раз (0 = максимум, который разрешает игра; GUI: ползунок)
 	AREA    = nil,   -- область с Dark Matter машиной; nil = авто (мир Tech). Если авто не нашло - впиши имя области, например "Tech Spawn"
-	DELETE  = true,  -- удалять Dark Matter петов, которых скрипт забрал из машины, как только они засчитаны в индекс
+	DELETE  = true,  -- удалять Dark Matter петов, которых скрипт забрал из машины, как только они засчитаны в индекс (ТВОИ петы, лежавшие в машине до запуска, не удаляются никогда)
+	FIRST   = true,  -- Dark Matter цели идут В ПЕРВУЮ ОЧЕРЕДЬ, самые лёгкие (дешёвые) первыми: машина варит в фоне, пока фармятся остальные цели (GUI: Auto Index -> Targets)
 	FAIL_COOLDOWN = 60, -- сек. не пытаться снова после неудачи
 	cache = {},
+	claims = {}, -- ожидающие записи: какие новые Dark Matter петы после Redeem считать "нашими" (см. DM.collect / DM.harvest)
 }
 
 -- автопоиск Remote (без телепорта к яйцу и без ручных действий)
@@ -167,6 +169,7 @@ local state = {
 	deleteRemote = prev and remoteOk(prev.deleteRemote) and prev.deleteRemote or nil,
 	coinRF = prev and remoteOk(prev.coinRF) and prev.coinRF or nil,
 	coinRE = prev and remoteOk(prev.coinRE) and prev.coinRE or nil,
+	dmOurs = prev and prev.dmOurs or {}, -- подписи слотов Dark Matter машины, в которые положил петов этот скрипт (всё остальное в машине - твоё)
 	deleteDirectFailed = false,
 	deleteHintAt = 0,
 	skipRequested = false,
@@ -976,16 +979,17 @@ end
 
 -- по какому числу сортируем цели (меньше = раньше). Цели, которые можно скрафтить прямо сейчас (need = 0), всегда первые
 function X.base(c)
-	local p = X.Priority
-	if p == "easy" then return c.score end
 	if c.need == 0 then return -1e18 end
-	if p == "rare" then return -(1 / c.chance) end -- чем реже дроп, тем раньше
-	if p == "cheap" then return c.cost end
-	if p == "random" then
+	local p, b = X.Priority, nil
+	if p == "rare" then b = -(1 / c.chance) -- чем реже дроп, тем раньше
+	elseif p == "cheap" then b = c.cost
+	elseif p == "random" then
 		c.rnd = c.rnd or (math.random() * 1000)
-		return c.rnd
-	end
-	return c.score
+		b = c.rnd
+	else b = c.score end
+	-- Dark Matter: машина варит петов в фоне, поэтому её цели берём раньше всех остальных (внутри них - самые лёгкие первыми)
+	if c.variant == 4 and DM.FIRST then b -= 1e15 end
+	return b
 end
 
 -- список редкостей из Directory (для выпадающих списков в GUI)
@@ -1078,6 +1082,7 @@ function X.sync()
 	CURRENCY_FARM.ENABLED = bool(c.CurrencyFarm, CURRENCY_FARM.ENABLED)
 	DM.ENABLED          = bool(c.DarkMatter, DM.ENABLED)
 	DM.DELETE           = bool(c.DeleteDarkMatter, DM.DELETE)
+	DM.FIRST            = bool(c.DarkMatterFirst, DM.FIRST)
 	v = num(c.DarkMatterPets, 1, 100);     if v then DM.PETS = math.floor(v) end
 
 	if c.OpenMode ~= nil then
@@ -1372,6 +1377,16 @@ function DM.queue()
 	return type(q) == "table" and q or {}
 end
 
+-- подпись слота очереди: пет + время готовности. Не зависит от номера слота (он может сдвинуться после выдачи соседнего)
+function DM.sig(q)
+	return tostring(q.petId) .. "|" .. tostring(q.readyTime)
+end
+
+-- слот положил этот скрипт? (всё, что лежало в машине до запуска или положено руками - ТВОЁ: забираем, но не удаляем)
+function DM.mine(q)
+	return state.dmOurs[DM.sig(q)] == true
+end
+
 function DM.queueCount()
 	local n = 0
 	for _ in pairs(DM.queue()) do n += 1 end
@@ -1501,12 +1516,19 @@ function DM.convert(petId)
 		(row and row.waitTime) and (" (" .. DM.fmt(row.waitTime) .. ")") or ""))
 
 	local before = DM.queueCount()
+	local beforeSigs = {}
+	for _, q in pairs(DM.queue()) do
+		if type(q) == "table" then beforeSigs[DM.sig(q)] = true end
+	end
 	local res = DM.invoke("Convert To Dark Matter", "dmConvRemote", chosen)
 	local okC = res[1] and res[2] and true or false
 	-- сейв обновляется не сразу: смотрим, появился ли слот в очереди
 	local t0 = os.clock()
 	while DM.queueCount() <= before and os.clock() - t0 < 3 do task.wait(0.25) end
 	if DM.queueCount() > before then
+		for _, q in pairs(DM.queue()) do
+			if type(q) == "table" and not beforeSigs[DM.sig(q)] then state.dmOurs[DM.sig(q)] = true end -- новый слот = наш
+		end
 		DM.convertFails = 0
 		return "queued"
 	end
@@ -1517,7 +1539,9 @@ function DM.convert(petId)
 	return "refused"
 end
 
--- забрать готовых петов (Redeem All, а если не вышло - по одному). true = очередь уменьшилась
+-- забрать готовых петов. true = очередь уменьшилась.
+-- ТВОИ петы (лежали в машине до запуска скрипта или положены руками) забираются, но в список на удаление НЕ попадают никогда.
+-- Если среди готовых есть и твои, и наши - забираем по одному слоту (так точно видно, какой пет откуда пришёл).
 function DM.collect()
 	if not (state.active and state.running) then return false end
 	local ready = DM.readySlots()
@@ -1533,23 +1557,96 @@ function DM.collect()
 	local okM, errM = goToMachine("darkmatter")
 	if not okM then return fail("не дошёл до машины: " .. tostring(errM)) end
 	DM.ensureRemotes()
-	setStatus("Collecting Dark Matter pets: " .. #ready .. " ready")
 
-	DM.snap, DM.snapAt = snapshotPets(), os.clock() -- новые Dark Matter петы потом пойдут в список на удаление
+	-- готовые слоты: чьи они (подписи, а не номера слотов)
+	local queue = DM.queue()
+	local todo, ourIds, foreignIds, foreignN = {}, {}, {}, 0
+	for _, slot in ipairs(ready) do
+		local q = queue[slot]
+		if type(q) == "table" then
+			local mine, id = DM.mine(q), tostring(q.petId)
+			todo[#todo + 1] = { sig = DM.sig(q), mine = mine, id = id }
+			if mine then
+				ourIds[id] = true
+			else
+				foreignIds[id] = true
+				foreignN += 1
+			end
+		end
+	end
+	setStatus("Collecting Dark Matter pets: " .. #ready .. " ready" .. (foreignN > 0 and (" (" .. foreignN .. " yours - will be kept)") or ""))
+
 	local before = DM.queueCount()
-	local function shrunk(sec)
+	local function shrunk(sec, from)
 		local t0 = os.clock()
-		while DM.queueCount() >= before and os.clock() - t0 < sec do task.wait(0.25) end
-		return DM.queueCount() < before
+		while DM.queueCount() >= from and os.clock() - t0 < sec do task.wait(0.25) end
+		return DM.queueCount() < from
+	end
+	local function newDM(snap)
+		local save, list = Library.Save.Get(), {}
+		if save then
+			for _, pet in ipairs(save.Pets) do
+				if pet.dm and not snap[pet.uid] then list[#list + 1] = pet end
+			end
+		end
+		return list
 	end
 
-	DM.invoke("Redeem All Dark Matter Pets", "dmRedeemAllRemote")
-	if not shrunk(3) then
-		for _, slot in ipairs(ready) do
-			DM.invoke("Redeem Dark Matter Pet", "dmRedeemRemote", slot)
-			task.wait(0.3)
+	if foreignN == 0 then
+		-- всё готовое положил скрипт: Redeem All, новые Dark Matter петы потом пойдут в список на удаление
+		local snap = snapshotPets()
+		DM.invoke("Redeem All Dark Matter Pets", "dmRedeemAllRemote")
+		local done = shrunk(3, before)
+		if not done then
+			for _, slot in ipairs(ready) do
+				DM.invoke("Redeem Dark Matter Pet", "dmRedeemRemote", slot)
+				task.wait(0.3)
+			end
+			done = shrunk(3, before)
 		end
-		if not shrunk(3) then return fail("сервер не отдал петов (возможно, ещё не готовы)") end
+		if not done then return fail("сервер не отдал петов (возможно, ещё не готовы)") end
+		DM.claims[#DM.claims + 1] = { snap = snap, at = os.clock() }
+	else
+		-- есть твои петы: по одному слоту, с точным учётом, откуда какой пет
+		local okAny = false
+		for _, item in ipairs(todo) do
+			local slot
+			for s2, q2 in pairs(DM.queue()) do
+				if type(q2) == "table" and DM.sig(q2) == item.sig then slot = s2 break end
+			end
+			if slot ~= nil then
+				local snap, nb = snapshotPets(), DM.queueCount()
+				DM.invoke("Redeem Dark Matter Pet", "dmRedeemRemote", slot)
+				if shrunk(3, nb) then
+					okAny = true
+					if item.mine then
+						-- ждём, пока пет появится в инвентаре (сейв обновляется не сразу), и помечаем только его
+						local list, t0 = {}, os.clock()
+						repeat
+							list = newDM(snap)
+							if #list == 0 then task.wait(0.25) end
+						until #list > 0 or os.clock() - t0 > 4
+						if #list > 0 then
+							for _, pet in ipairs(list) do farmed[pet.uid] = true end
+						elseif not foreignIds[item.id] then
+							DM.claims[#DM.claims + 1] = { snap = snap, ids = { [item.id] = true }, at = os.clock() }
+						end
+					end
+				end
+				task.wait(0.3)
+			end
+		end
+		if not okAny then
+			-- по одному не вышло: Redeem All, но в список на удаление идут только те, чей id НЕ совпадает ни с одним твоим готовым петом
+			local snap = snapshotPets()
+			DM.invoke("Redeem All Dark Matter Pets", "dmRedeemAllRemote")
+			if not shrunk(3, before) then return fail("сервер не отдал петов (возможно, ещё не готовы)") end
+			local ids = {}
+			for id in pairs(ourIds) do
+				if not foreignIds[id] then ids[id] = true end
+			end
+			DM.claims[#DM.claims + 1] = { snap = snap, ids = ids, at = os.clock() }
+		end
 	end
 	DM.collectFails = 0
 	task.wait(0.5)
@@ -1580,16 +1677,20 @@ function DM.waitAndCollect()
 	return "stopped"
 end
 
--- новые Dark Matter петы после Redeem -> в список "наших" (удалятся, когда будут засчитаны в индекс; см. DM.DELETE)
+-- новые Dark Matter петы после Redeem -> в список "наших" (удалятся, когда будут засчитаны в индекс; см. DM.DELETE).
+-- Каждая запись DM.claims смотрит 30 сек: какие новые dm петы (ещё не бывшие в снимке) считать нашими (ids = только эти id)
 function DM.harvest()
-	if not DM.snap then return end
+	if #DM.claims == 0 then return end
 	local save = Library.Save.Get()
-	if save then
-		for _, pet in ipairs(save.Pets) do
-			if pet.dm and not DM.snap[pet.uid] then farmed[pet.uid] = true end
+	for i = #DM.claims, 1, -1 do
+		local c = DM.claims[i]
+		if save then
+			for _, pet in ipairs(save.Pets) do
+				if pet.dm and not c.snap[pet.uid] and (not c.ids or c.ids[tostring(pet.id)]) then farmed[pet.uid] = true end
+			end
 		end
+		if os.clock() - c.at > 30 then table.remove(DM.claims, i) end
 	end
-	if os.clock() - (DM.snapAt or 0) > 30 then DM.snap = nil end
 end
 
 -- строка статуса для GUI
@@ -1607,6 +1708,22 @@ state.dmInfo = function()
 		end
 	end
 	return txt
+end
+-- список петов в машине для GUI: { name, left (сек), text (время строкой), mine (положил скрипт), ready }
+state.dmList = function()
+	local out, now = {}, DM.now()
+	for _, q in pairs(DM.queue()) do
+		if type(q) == "table" then
+			local d = Dir.Pets[tostring(q.petId)]
+			local left = (tonumber(q.readyTime) or now) - now
+			out[#out + 1] = {
+				name = d and d.name or tostring(q.petId), left = left, text = DM.fmt(left),
+				mine = DM.mine(q), ready = left <= 1, hc = q.hardcore and true or false,
+			}
+		end
+	end
+	table.sort(out, function(a, b) return a.left < b.left end)
+	return out
 end
 pcall(function() state.dmMax = DM.maxPets(false) end) -- GUI берёт отсюда максимум для ползунка
 
@@ -3223,6 +3340,19 @@ local function main()
 	state.running = true
 	setStatus("Starting...")
 	autoRemotes()
+	-- Dark Matter: что уже лежит в машине до нас. Готовое заберёт главный цикл (без удаления), остальное ждёт своего таймера
+	if DM.ENABLED then
+		local total, foreign = 0, 0
+		for _, q in pairs(DM.queue()) do
+			if type(q) == "table" then
+				total += 1
+				if not DM.mine(q) then foreign += 1 end
+			end
+		end
+		if total > 0 then
+			print(string.format("[IndexFarm] Dark Matter: в машине уже %d (твоих: %d). Готовых заберу, удалять их не буду; остальные дождутся таймера", total, foreign))
+		end
+	end
 	if CURRENCY_FARM.ENABLED and not BOOTSTRAP and not CF.ready() then
 		prompt("Click any coin ONCE so I can catch the coin remotes for currency farming")
 	end
