@@ -214,7 +214,9 @@ local EggTools = {}
 
 function EggTools.Refresh() scanEggs() end
 
--- Egg order: by the price shown over the egg (PriceHUD), cheaper first.
+-- Egg order: pairs "regular egg -> its Golden version", pairs go by the price of the
+-- regular egg (cheaper first). Price of the Golden egg is ignored when it has a regular one.
+-- A Golden egg without a regular version is a group of its own (sorted by its own price).
 -- Several copies of one egg -> the lowest price. Eggs without a readable price go to the end
 -- (in Workspace order, then by name).
 local PRICE_MULT = { K = 1e3, M = 1e6, B = 1e9, T = 1e12, QA = 1e15, QI = 1e18, SX = 1e21, SP = 1e24, OC = 1e27, NO = 1e30, DC = 1e33 }
@@ -230,7 +232,12 @@ local function readPrice(inst)
 	return ok and price or nil
 end
 
+local GOLDEN_PREFIX = "Golden "
+
 local function sortEggNames(names)
+	local has = {}
+	for _, id in ipairs(names) do has[id] = true end
+
 	local price = {}
 	for _, id in ipairs(names) do
 		local best
@@ -240,11 +247,27 @@ local function sortEggNames(names)
 		end
 		price[id] = best or math.huge
 	end
+
+	-- group key = name of the regular egg; golden = true for the Golden version
+	local function info(id)
+		if id:sub(1, #GOLDEN_PREFIX) == GOLDEN_PREFIX then
+			local base = id:sub(#GOLDEN_PREFIX + 1)
+			if has[base] then return base, true end
+		end
+		return id, false
+	end
+
 	table.sort(names, function(a, b)
-		if price[a] ~= price[b] then return price[a] < price[b] end
-		local oa, ob = eggOrder[a] or math.huge, eggOrder[b] or math.huge
-		if oa ~= ob then return oa < ob end
-		return a < b
+		local ka, ga = info(a)
+		local kb, gb = info(b)
+		if ka ~= kb then
+			local pa, pb = price[ka] or price[a], price[kb] or price[b]
+			if pa ~= pb then return pa < pb end
+			local oa, ob = eggOrder[ka] or math.huge, eggOrder[kb] or math.huge
+			if oa ~= ob then return oa < ob end
+			return ka < kb
+		end
+		return (not ga) and gb -- regular first, then its Golden version
 	end)
 end
 
