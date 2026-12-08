@@ -1,4 +1,4 @@
--- LocalScript: IndexFarm v2 (fix удаления)ds
+-- LocalScript: IndexFarm v2 (fix удаления)йй
 -- Индекс: обычный пет -> golden (Golden Machine) -> rainbow (Rainbow Machine)
 -- Пока открывает яйца, следит за инвентарём и крафтит сам.
 --
@@ -1266,6 +1266,7 @@ function X.sync()
 	X.keepNames = X.parseNames(c.KeepNames)
 	local st = tonumber(c.StuckTime)
 	if st then X.STUCK_TIME = math.max(90, math.min(600, st)) end
+	X.minFree = tonumber(c.MinFreeSlots) or X.minFree
 	fill(KEEP_RARITIES, c.KeepRarities) -- редкости, которые не удаляем (пусто = удалять всех, кроме защищённых)
 
 	if c.Priority == "order" or c.Priority == "easy" or c.Priority == "rare" or c.Priority == "cheap" or c.Priority == "random" then X.Priority = c.Priority end
@@ -2204,6 +2205,33 @@ local function flushDeletes(force)
 	deletedTotal += removedTotal
 end
 
+-- ===== место в инвентаре =====
+-- свободные слоты (nil = игра не отдала лимит, тогда не проверяем)
+function X.freeSlots()
+	local save = Library.Save.Get()
+	local max = save and tonumber(save.MaxSlots)
+	if not max then return nil end
+	state.invText = #save.Pets .. "/" .. max
+	return max - #save.Pets
+end
+
+-- хватает ли места под открытие; если нет - сначала удаляем ненужных (по обычным правилам удаления)
+function X.hasRoom(mode)
+	local need = mode + (X.minFree or 5)
+	local free = X.freeSlots()
+	if not free or free >= need then return true end
+	setStatus("Inventory almost full (" .. state.invText .. "), cleaning up")
+	for _ = 1, 5 do
+		local before = free
+		harvest()
+		flushDeletes(true)
+		free = X.freeSlots()
+		if not free or free >= need then return true end
+		if free <= before then break end -- удалять больше нечего
+	end
+	return free >= mode -- запаса нет, но само открытие ещё влезает только если мест >= mode
+end
+
 -- ===== поиск целей =====
 local function buildCandidates(variant, wantBroke)
 	local save = Library.Save.Get()
@@ -2525,6 +2553,14 @@ local function farm(t)
 		local mode = modeFor(t.cost, t.currency)
 		if not mode then
 			return CURRENCY_FARM.ENABLED and "broke" or "failed"
+		end
+
+		if not X.hasRoom(mode) then
+			local msg = "inventory is full (" .. tostring(state.invText) .. "), free some slots"
+			logEvent("Stopped: " .. msg)
+			notify("Auto Index: " .. msg, 15)
+			stop(msg)
+			return "stopped"
 		end
 
 		local before = openCount
