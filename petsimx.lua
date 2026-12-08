@@ -4,7 +4,7 @@ local CheatName = "Evade"
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = false -- печатает в F9 что приходит из дропдауна ds
+local DEBUG = false -- печатает в F9 что приходит из дропдауна sss
 
 local function dprint(...)
 	if DEBUG then print("[GUI]", ...) end
@@ -1306,6 +1306,8 @@ task.spawn(function()
 				end
 			end
 
+			if s.invText then lines[#lines + 1] = "Inventory: " .. s.invText end
+
 			local needs = s.needs or {}
 			local function row(label, learned, hint)
 				lines[#lines + 1] = label .. ": " .. (learned and "learned" or ("NOT learned - " .. hint))
@@ -1790,6 +1792,17 @@ IdxDelete:Slider({
 	Default = 4,
 	Decimals = 1,
 	Callback = function(Value) idxSet("KeepExtra", Value) end
+})
+
+IdxDelete:Slider({
+	Name = "Free slots to keep",
+	Tooltip = "When free space drops below this (plus one egg batch), junk is deleted. Auto Index stops if even one batch no longer fits",
+	Flag = "IdxMinFreeSlots",
+	Min = 0,
+	Max = 100,
+	Default = 5,
+	Decimals = 1,
+	Callback = function(Value) idxSet("MinFreeSlots", Value) end
 })
 
 IdxDelete:Slider({
