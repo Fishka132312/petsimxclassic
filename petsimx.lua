@@ -4,7 +4,7 @@ local CheatName = "Evade"
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = false -- печатает в F9 что приходит из дропдауна testik
+local DEBUG = false -- печатает в F9 что приходит из дропдауна testikdasd
 
 local function dprint(...)
 	if DEBUG then print("[GUI]", ...) end
@@ -1564,6 +1564,14 @@ do
 		Flag = "IdxDarkMatterFirst",
 		Default = true,
 		Callback = function(Value) idxSet("DarkMatterFirst", Value) end
+	})
+
+	ctl.dmOwn = IdxTargets:Toggle({
+		Name = "Use my existing pets for Dark Matter",
+		Tooltip = "Off (default): Dark Matter crafts use only the pets Auto Index hatched or crafted itself during this run, your old Normal / Golden / Rainbow pets are not touched. On: pets already in your inventory (for example 6 Rainbow you already have) are counted and used too. Locked pets are never used",
+		Flag = "IdxDarkMatterUseOwn",
+		Default = false,
+		Callback = function(Value) idxSet("DarkMatterUseOwn", Value) end
 	})
 end
 
