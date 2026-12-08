@@ -1192,6 +1192,34 @@ do
 	state.hasCfg = true -- GUI по этому флагу понимает, что AutoIndex.lua новой версии
 end
 
+-- имя пета подходит под один из введённых кусков (без учёта регистра)
+function X.nameHit(list, name)
+	name = tostring(name or ""):lower()
+	for _, part in ipairs(list or {}) do
+		if name:find(part, 1, true) then return true end
+	end
+	return false
+end
+
+-- "cat, dog" -> { "cat", "dog" }
+function X.parseNames(text)
+	local list = {}
+	for part in tostring(text or ""):lower():gmatch("[^,;]+") do
+		part = part:match("^%s*(.-)%s*$")
+		if part ~= "" then list[#list + 1] = part end
+	end
+	return list
+end
+
+-- можно ли делать этого пета Dark Matter (пустые фильтры = любого)
+function X.dmAllowed(petId)
+	local d = Dir.Pets[petId]
+	if not d then return false end
+	if X.dmRarities and next(X.dmRarities) and not X.dmRarities[d.rarity] then return false end
+	if X.dmNames and #X.dmNames > 0 and not X.nameHit(X.dmNames, d.name) then return false end
+	return true
+end
+
 -- применить настройки из _G.IndexCfg (вызывается из управляющего потока, срабатывает только при изменении)
 function X.sync()
 	local c = _G.IndexCfg
@@ -1235,6 +1263,8 @@ function X.sync()
 		return t
 	end
 	X.skipHatch, X.skipWorlds = set(c.HatchSkipRarities), set(c.SkipWorlds)
+	X.keepTypes, X.dmRarities = set(c.KeepTypes), set(c.DarkMatterRarities)
+	X.keepNames, X.dmNames = X.parseNames(c.KeepNames), X.parseNames(c.DarkMatterNames)
 	local st = tonumber(c.StuckTime)
 	if st then X.STUCK_TIME = math.max(90, math.min(600, st)) end
 	fill(KEEP_RARITIES, c.KeepRarities) -- редкости, которые не удаляем (пусто = удалять всех, кроме защищённых)
@@ -2001,6 +2031,9 @@ local function keepReason(pet, save, owned)
 	if d.isPremium or d.isGift or pet.merchData or d.rarity == "Event" or d.rarity == "Exclusive" then return "ценный" end
 	if tostring(d.rarity or ""):lower():find("mythic", 1, true) then return "Mythic (всегда оставляем)" end
 	if inList(KEEP_RARITIES, d.rarity) then return "редкость " .. tostring(d.rarity) end
+	local petType = pet.dm and "Dark Matter" or pet.r and "Rainbow" or pet.g and "Golden" or "Normal"
+	if X.keepTypes and X.keepTypes[petType] then return "тип " .. petType end
+	if X.nameHit(X.keepNames, d.name) then return "в списке по имени" end
 	if pet.dm and not (DM.DELETE and farmed[pet.uid]) then return "мутация" end
 	if KEEP_SHINY and pet.sh then return "shiny" end
 	local okEq, eq = pcall(Library.Shared.HasPetEquipped, save, pet)
@@ -2219,6 +2252,7 @@ local function buildCandidates(variant, wantBroke)
 						local key = petId .. "-" .. variant
 						if weight > 0 and not (d[3] and not HC)
 							and collectable[petId] and not owned[key] and not isCooling(key) and not dmQ[petId]
+							and (variant ~= 4 or X.dmAllowed(petId))
 							and (variant == 1 or (variant == 2 and direct) or craftable(petId)) then
 
 							local n = need(petId, direct)
