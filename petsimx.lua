@@ -4,7 +4,7 @@ local CheatName = "Evade"
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = false -- печатает в F9 что приходит из дропдауна da
+local DEBUG = false -- печатает в F9 что приходит из дропдауна www
 
 local function dprint(...)
 	if DEBUG then print("[GUI]", ...) end
@@ -1137,7 +1137,7 @@ local IndexSection = IndexPage:Section({ Name = "Index", Side = 1, Icon = "https
 
 local IndexInfo = IndexSection:Paragraph({
 	Name = "Status",
-	Text = "Waiting for AutoIndex.lua..."
+	Text = "-"
 })
 
 IndexSection:Divider()
@@ -1155,11 +1155,11 @@ local AutoIndexToggle = IndexSection:Toggle({
 -- Dark Matter machine (слева, сразу под кнопкой): какие петы сейчас в машине и сколько минут до каждого
 do
 local IdxDM = IndexPage:Section({ Name = "Dark Matter machine", Side = 1, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/index.png" })
-local dmInfo = IdxDM:Paragraph({ Name = "Pets in the machine", Text = "Waiting for AutoIndex.lua..." })
+local dmInfo = IdxDM:Paragraph({ Name = "Pets in the machine", Text = "-" })
 
 -- Plan (справа сверху): что скрипт делает сейчас, кого собирает дальше и последние действия
 local IdxPlan = IndexPage:Section({ Name = "Plan", Side = 2, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/index.png" })
-local planNow = IdxPlan:Paragraph({ Name = "Doing now", Text = "Waiting for AutoIndex.lua..." })
+local planNow = IdxPlan:Paragraph({ Name = "Doing now", Text = "-" })
 local planNext = IdxPlan:Paragraph({ Name = "Next up", Text = "-" })
 local planLog = IdxPlan:Paragraph({ Name = "Recent actions", Text = "-" })
 
@@ -1205,7 +1205,7 @@ task.spawn(function()
 		pcall(function() dmInfo:SetText(text) end)
 
 		-- план
-		local nowT, nextT, logT = "Waiting for AutoIndex.lua...", "-", "-"
+		local nowT, nextT, logT = "-", "-", "-"
 		if s and type(s.plan) ~= "function" then
 			nowT = "AutoIndex.lua is outdated (no plan). Update it on GitHub"
 		elseif s then
@@ -1246,6 +1246,9 @@ task.spawn(function()
 					end
 					logT = table.concat(l, "\n")
 				end
+			else
+				nowT = "Plan error: " .. tostring(plan)
+				if s.status then nowT = nowT .. "\n" .. tostring(s.status) end
 			end
 		end
 		pcall(function() planNow:SetText(nowT) end)
