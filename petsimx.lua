@@ -1557,6 +1557,14 @@ do
 		Decimals = 1,
 		Callback = function(Value) idxSet("DarkMatterPets", math.floor(Value)) end
 	})
+
+	ctl.dmFirst = IdxTargets:Toggle({
+		Name = "Dark Matter first (cheapest pets)",
+		Tooltip = "Dark Matter targets go before everything else, the easiest (cheapest) pets first. The machine cooks in the background while the other targets are farmed. Off = Dark Matter is ranked like any other target",
+		Flag = "IdxDarkMatterFirst",
+		Default = true,
+		Callback = function(Value) idxSet("DarkMatterFirst", Value) end
+	})
 end
 
 -- Delete (правая колонка)
@@ -1603,6 +1611,53 @@ IdxDelete:Toggle({
 	Default = true,
 	Callback = function(Value) idxSet("DeleteDarkMatter", Value) end
 })
+
+-- Dark Matter machine: какие петы сейчас в машине и сколько минут до каждого (обновляется раз в секунду)
+do
+	local IdxDM = IndexPage:Section({ Name = "Dark Matter machine", Side = 2, Icon = IDX_ICON })
+	local dmInfo = IdxDM:Paragraph({ Name = "Pets in the machine", Text = "Waiting for AutoIndex.lua..." })
+
+	task.spawn(function()
+		local genv = (getgenv and getgenv()) or _G
+		while true do
+			task.wait(1)
+			local s = genv.__IndexFarm2
+			local text
+			if not s then
+				text = "AutoIndex.lua not loaded. Check console (F9)"
+			elseif type(s.dmList) ~= "function" then
+				text = "AutoIndex.lua is outdated (no Dark Matter list). Update it on GitHub"
+			else
+				local ok, list = pcall(s.dmList)
+				if not ok or type(list) ~= "table" then
+					text = "Could not read the machine queue"
+				elseif #list == 0 then
+					text = "The machine is empty"
+				else
+					local ready = 0
+					for _, p in ipairs(list) do
+						if p.ready then ready += 1 end
+					end
+					local lines = { "In the machine: " .. #list .. (ready > 0 and (", ready: " .. ready) or "") }
+					for i, p in ipairs(list) do
+						if i > 20 then
+							lines[#lines + 1] = "... +" .. (#list - 20) .. " more"
+							break
+						end
+						local who = p.mine and "script" or "yours"
+						if p.ready then
+							lines[#lines + 1] = string.format("%d. %s - READY (%s)", i, p.name, who)
+						else
+							lines[#lines + 1] = string.format("%d. %s - %d min (%s) (%s)", i, p.name, math.ceil(p.left / 60), p.text, who)
+						end
+					end
+					text = table.concat(lines, "\n")
+				end
+			end
+			pcall(function() dmInfo:SetText(text) end)
+		end
+	end)
+end
 
 local RewardsSection = AutoPage:Section({ Name = "Rewards", Side = 1 })
 
