@@ -1,5 +1,6 @@
 -- PerHourCounter
 -- Под каждой валютой в PlayerGui.Main.Right показывает уменьшенную копию с доходом в час.
+-- Считается чистый доход: фарм минус траты. Если потратил больше, чем нафармил, будет минус.
 --
 -- Подсчёт идёт ВСЕГДА, с момента запуска скрипта. Переменная только показывает/прячет GUI:
 --   _G.StatsFarm = true   -> копии с доходом в час на экране
@@ -79,7 +80,7 @@ local player = Players.LocalPlayer
 right = player:WaitForChild("PlayerGui"):WaitForChild("Main"):WaitForChild("Right")
 if not alive then return end
 
-local MULT = { K = 1e3, M = 1e6, B = 1e9, T = 1e12, QA = 1e15, QI = 1e18, SX = 1e21, SP = 1e24 }
+local MULT = { K = 1e3, M = 1e6, B = 1e9, T = 1e12, QA = 1e15, QI = 1e18, SX = 1e21, SP = 1e24, OC = 1e27, NO = 1e30, DC = 1e33 }
 local SHORT = { "", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc" }
 
 local function parse(text)
@@ -95,7 +96,7 @@ local function parse(text)
 end
 
 local function short(n)
-	if n < 1000 then return tostring(math.floor(n + 0.5)) end
+	if n < 999.5 then return tostring(math.floor(n + 0.5)) end
 	local i = 1
 	while n >= 1000 and i < #SHORT do n /= 1000; i += 1 end
 	local s = n >= 100 and string.format("%.0f", n) or n >= 10 and string.format("%.1f", n) or string.format("%.2f", n)
@@ -107,16 +108,23 @@ end
 
 -- ================== ПОДСЧЁТ (работает всегда) ==================
 local function updateText(st)
+	if not st.start then return end -- значение ещё ни разу не прочиталось
 	local now = os.clock()
-	local sum, i = 0, 1
-	while i <= #st.events do
-		local e = st.events[i]
-		if now - e.t > WINDOW then table.remove(st.events, i) else sum += e.d; i += 1 end
+	local cutoff = now - WINDOW
+	-- samples[1] = значение, которое было в начале окна
+	while #st.samples >= 2 and st.samples[2].t <= cutoff do
+		table.remove(st.samples, 1)
 	end
 	if not st.cAmount then return end
 	local elapsed = math.min(WINDOW, now - st.start)
 	if elapsed < 5 then st.cAmount.Text = "..." return end
-	st.cAmount.Text = "+" .. short(sum / elapsed * 3600) .. SUFFIX
+
+	-- сколько есть сейчас минус сколько было в начале окна
+	local perHour = (st.last - st.samples[1].v) / elapsed * 3600
+	local abs = math.abs(perHour)
+	local sign = ""
+	if abs >= 0.5 then sign = perHour > 0 and "+" or "-" end
+	st.cAmount.Text = sign .. short(abs) .. SUFFIX
 end
 
 -- ================== GUI (зависит от переменной) ==================
@@ -185,19 +193,20 @@ local function setup(frame)
 	end
 
 	local st = {
-		frame = frame, last = readValue(), events = {}, start = os.clock(),
+		frame = frame, last = nil, samples = {}, start = nil,
 		conns = {}, cloneConns = {},
 	}
 	tracked[frame] = st
 
 	st.poll = function()
 		local v = readValue()
-		if not v then return end
-		if st.last and v > st.last then
-			table.insert(st.events, { t = os.clock(), d = v - st.last })
-		end
-		st.last = v -- траты (уменьшение) не считаем как минус фарма
+		if not v or v == st.last then return end
+		local now = os.clock()
+		st.start = st.start or now
+		st.last = v
+		table.insert(st.samples, { t = now, v = v })
 	end
+	st.poll() -- запоминаем стартовое значение
 
 	table.insert(st.conns, frame.AncestryChanged:Connect(function(_, parent)
 		if parent then return end
