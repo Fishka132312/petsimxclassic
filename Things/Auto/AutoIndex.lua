@@ -1,4 +1,4 @@
--- LocalScript: IndexFarm v2 (fix удаления)йцуй
+-- LocalScript: IndexFarm v2 (fix удаления)йй
 -- Индекс: обычный пет -> golden (Golden Machine) -> rainbow (Rainbow Machine)
 -- Пока открывает яйца, следит за инвентарём и крафтит сам.
 --
@@ -715,28 +715,54 @@ local function machineArea()
 	return pick
 end
 
--- область с Dark Matter машиной (мир Tech): DM.AREA -> любая доступная область мира/области с "tech" в названии (самая первая)
-function DM.area()
-	if DM.AREA and areaUsable(DM.AREA) then return DM.AREA end
-	local best
+-- области, где может стоять Dark Matter машина, от самой вероятной:
+--   1) области МИРА Tech (ищем по названию мира, а не области: иначе выбирается область-портал "Tech ..." в стартовом мире),
+--   2) область с "tech" в названии, 3) область с Golden/Rainbow машинами. Итого не больше 4
+local function dmAreaCandidates(filter, limit)
+	local list = {}
 	for an, a in pairs(Dir.Areas) do
-		local wn = tostring(a.world or "")
-		if not a.hidden and (wn:lower():find("tech", 1, true) or an:lower():find("tech", 1, true)) and areaUsable(an) then
+		if not a.hidden and filter(an, a) and areaUsable(an) then
 			local w = Dir.Worlds[a.world]
-			local s1, s2 = (w and w.worldOrder) or 0, a.mult or 0
-			if not best or s1 < best.s1 or (s1 == best.s1 and s2 < best.s2) then
-				best = { name = an, s1 = s1, s2 = s2 }
-			end
+			list[#list + 1] = { name = an, s1 = (w and w.worldOrder) or 0, s2 = a.mult or 0 }
 		end
 	end
-	if not best and not DM.areaWarned then
+	table.sort(list, function(x, y)
+		if x.s1 ~= y.s1 then return x.s1 < y.s1 end
+		if x.s2 ~= y.s2 then return x.s2 < y.s2 end
+		return x.name < y.name
+	end)
+	local out = {}
+	for i = 1, math.min(limit, #list) do out[i] = list[i].name end
+	return out
+end
+
+function DM.areaList()
+	local out, seen = {}, {}
+	local function add(an)
+		if an and not seen[an] then
+			seen[an] = true
+			out[#out + 1] = an
+		end
+	end
+	for _, an in ipairs(dmAreaCandidates(function(_, a) return tostring(a.world or ""):lower():find("tech", 1, true) ~= nil end, 2)) do add(an) end
+	for _, an in ipairs(dmAreaCandidates(function(an) return an:lower():find("tech", 1, true) ~= nil end, 1)) do add(an) end
+	add(machineArea())
+	if #out == 0 and not DM.areaWarned then
 		DM.areaWarned = true
 		local names = {}
 		for wn in pairs(Dir.Worlds) do names[#names + 1] = tostring(wn) end
 		table.sort(names)
 		warn("[IndexFarm] Dark Matter: область машины не найдена. Миры игры: " .. table.concat(names, ", ") .. ". Впиши нужную область в DM.AREA")
 	end
-	return best and best.name
+	return out
+end
+
+-- текущая область машины: DM.AREA (вручную) -> та, что перебирается сейчас -> где машина уже находилась -> самая вероятная
+function DM.area()
+	if DM.AREA and areaUsable(DM.AREA) then return DM.AREA end
+	if DM.forceArea then return DM.forceArea end
+	if DM.foundArea and areaUsable(DM.foundArea) then return DM.foundArea end
+	return DM.areaList()[1]
 end
 
 -- мы сейчас в том мире, где стоит машина? (kind = "darkmatter" -> мир Tech, иначе мир Golden/Rainbow машин)
@@ -756,6 +782,18 @@ local function findMachine(kind)
 	local cached = machineCache[kind]
 	if cached and cached.Parent and cached:IsDescendantOf(workspace) then return cached end
 	machineCache[kind] = nil
+
+	-- точный путь из игры (Dark Matter Machine Animation.lua): <карта мира>.Interactive["Dark Matter Machine"]
+	do
+		local okE, mapE = pcall(Library.WorldCmds.GetMap)
+		local inter = okE and typeof(mapE) == "Instance" and mapE:FindFirstChild("Interactive")
+		local exact = inter and inter:FindFirstChild(
+			(kind == "golden" and "Golden Machine") or (kind == "rainbow" and "Rainbow Machine") or "Dark Matter Machine")
+		if exact and (exact:IsA("Model") or exact:IsA("BasePart")) then
+			machineCache[kind] = exact
+			return exact
+		end
+	end
 
 	local words = (kind == "golden") and { "golden", "gold" }
 		or ((kind == "darkmatter") and { "dark matter", "darkmatter", "dark" } or { "rainbow" })
@@ -874,7 +912,57 @@ local function goToMachineRaw(kind)
 end
 
 local function goToMachine(kind)
-	local ok, err = goToMachineRaw(kind)
+	local ok, err
+	if kind == "darkmatter" and not (DM.AREA and areaUsable(DM.AREA)) then
+		if (machineFail[kind] or 0) > os.clock() then return false, "машина недоступна (повторю позже)" end
+		local errs, seen = {}, {}
+		local function try(an)
+			if seen[an] or not state.running then return false end
+			seen[an] = true
+			machineFail[kind] = nil
+			DM.forceArea = an
+			local okT, errT = goToMachineRaw(kind)
+			DM.forceArea = nil
+			if okT then
+				DM.foundArea = an
+				return true
+			end
+			errs[#errs + 1] = an .. ": " .. tostring(errT)
+			if DM.foundArea == an then DM.foundArea = nil end
+			return false
+		end
+		local found = DM.foundArea and try(DM.foundArea)
+		if not found then
+			for _, an in ipairs(DM.areaList()) do
+				if try(an) then found = true break end
+			end
+		end
+		-- не нашлось в вероятных областях: один раз за запуск обходим первую доступную область каждого мира
+		if not found and not DM.scanAllDone and state.running then
+			DM.scanAllDone = true
+			local byWorld = {}
+			for an, a in pairs(Dir.Areas) do
+				if not a.hidden and areaUsable(an) then
+					local cur = byWorld[a.world]
+					if not cur or (a.mult or 0) < cur.m then byWorld[a.world] = { n = an, m = a.mult or 0 } end
+				end
+			end
+			local triedWorld = {}
+			for an in pairs(seen) do
+				local a = Dir.Areas[an]
+				if a then triedWorld[a.world] = true end
+			end
+			for w, v in pairs(byWorld) do
+				if not triedWorld[w] and try(v.n) then found = true break end
+			end
+		end
+		if found then return true end
+		err = #errs > 0 and table.concat(errs, " | ") or "нет подходящих областей"
+		machineFail[kind] = os.clock() + MACHINE_FAIL_COOLDOWN
+		ok = false
+	else
+		ok, err = goToMachineRaw(kind)
+	end
 	if not ok then
 		state.machineErr = tostring(err)
 		if not tostring(err):find("повторю позже", 1, true) then
