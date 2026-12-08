@@ -57,6 +57,7 @@ local DM = {
 	PETS    = 0,     -- сколько rainbow петов класть в машину за раз (0 = максимум, который разрешает игра; GUI: ползунок)
 	AREA    = nil,   -- область с Dark Matter машиной; nil = авто (мир Tech). Если авто не нашло - впиши имя области, например "Tech Spawn"
 	DELETE  = true,  -- удалять Dark Matter петов, которых скрипт забрал из машины, как только они засчитаны в индекс (ТВОИ петы, лежавшие в машине до запуска, не удаляются никогда)
+	USE_OWN = false, -- false = для Dark Matter берём только петов, которых скрипт сам выбил/скрафтил в этот запуск (твои старые rainbow/golden/обычные не трогаем); true = можно брать и уже лежащих в инвентаре (GUI: Auto Index -> Targets)
 	FIRST   = true,  -- Dark Matter цели идут В ПЕРВУЮ ОЧЕРЕДЬ, самые лёгкие (дешёвые) первыми: машина варит в фоне, пока фармятся остальные цели (GUI: Auto Index -> Targets)
 	FAIL_COOLDOWN = 60, -- сек. не пытаться снова после неудачи
 	cache = {},
@@ -1090,6 +1091,7 @@ function X.sync()
 	DM.ENABLED          = bool(c.DarkMatter, DM.ENABLED)
 	DM.DELETE           = bool(c.DeleteDarkMatter, DM.DELETE)
 	DM.FIRST            = bool(c.DarkMatterFirst, DM.FIRST)
+	DM.USE_OWN          = bool(c.DarkMatterUseOwn, DM.USE_OWN)
 	v = num(c.DarkMatterPets, 1, 100);     if v then DM.PETS = math.floor(v) end
 
 	if c.OpenMode ~= nil then
@@ -1132,12 +1134,12 @@ local function craftable(petId)
 end
 
 -- самая большая группа одинаковых петов (одинаковые hc/shiny), которую можно положить в машину
-local function bestGroup(petId, kind)
+local function bestGroup(petId, kind, ownOnly)
 	local save = Library.Save.Get()
 	if not save then return {}, false end
 	local groups, best = {}, nil
 	for _, pet in ipairs(save.Pets) do
-		if tostring(pet.id) == petId and not used[pet.uid] and DM.kind(pet) == kind and (not HC or pet.hc) then
+		if tostring(pet.id) == petId and not used[pet.uid] and DM.kind(pet) == kind and (not HC or pet.hc) and (not ownOnly or farmed[pet.uid]) then
 			local k = (pet.hc and "hc" or "") .. "|" .. (pet.sh and "sh" or "")
 			local g = groups[k]
 			if not g then
@@ -1152,8 +1154,8 @@ local function bestGroup(petId, kind)
 	return {}, false
 end
 
-local function countOf(petId, kind)
-	local uids = bestGroup(petId, kind)
+local function countOf(petId, kind, ownOnly)
+	local uids = bestGroup(petId, kind, ownOnly)
 	return #uids
 end
 
@@ -1179,10 +1181,11 @@ local function needFor(petId, variant, direct)
 	local GP, RP = CRAFT.golden.n, CRAFT.rainbow.n
 	if variant == 4 then
 		-- Dark Matter: нужно DM.count() rainbow петов; каждый rainbow = RP golden, каждый golden = GP обычных
-		local rbNeed = math.max(0, DM.count(HC) - countOf(petId, "rainbow"))
-		local goldNeed4 = math.max(0, rbNeed * RP - countOf(petId, "golden"))
+		local own = not DM.USE_OWN
+		local rbNeed = math.max(0, DM.count(HC) - countOf(petId, "rainbow", own))
+		local goldNeed4 = math.max(0, rbNeed * RP - countOf(petId, "golden", own))
 		if direct then return goldNeed4 end
-		return math.max(0, goldNeed4 * GP - countOf(petId, "normal"))
+		return math.max(0, goldNeed4 * GP - countOf(petId, "normal", own))
 	end
 	if variant == 2 then
 		return math.max(0, GP - countOf(petId, "normal"))
@@ -1193,9 +1196,9 @@ local function needFor(petId, variant, direct)
 end
 
 -- один крафт. Возвращает "crafted" | "refused" | "wait" | "noremote" | "nomachine", craftInfo
-local function craft(petId, what)
+local function craft(petId, what, ownOnly)
 	local c = CRAFT[what]
-	local uids, hc = bestGroup(petId, c.input)
+	local uids, hc = bestGroup(petId, c.input, ownOnly)
 	if #uids < c.n then return "wait" end
 
 	local remote = state[c.remote]
@@ -1263,14 +1266,15 @@ local function tryCraft(t)
 		-- 3) хватает обычных на все недостающие golden -> крафтим их подряд
 		local s0 = DM.convert(t.petId)
 		if s0 ~= "wait" then return s0 end
-		local rbNeed = math.max(0, DM.count(HC) - countOf(t.petId, "rainbow"))
+		local own = not DM.USE_OWN
+		local rbNeed = math.max(0, DM.count(HC) - countOf(t.petId, "rainbow", own))
 		if rbNeed == 0 then return "wait" end
-		local goldNeed = math.max(0, rbNeed * RP - countOf(t.petId, "golden"))
+		local goldNeed = math.max(0, rbNeed * RP - countOf(t.petId, "golden", own))
 		if goldNeed == 0 then
-			return craft(t.petId, "rainbow")
+			return craft(t.petId, "rainbow", own)
 		end
-		if not t.direct and countOf(t.petId, "normal") >= goldNeed * GP then
-			return craft(t.petId, "golden")
+		if not t.direct and countOf(t.petId, "normal", own) >= goldNeed * GP then
+			return craft(t.petId, "golden", own)
 		end
 		return "wait"
 	end
@@ -1499,7 +1503,7 @@ end
 -- положить DM.count() rainbow петов в машину. "wait" = ещё не хватает петов | "queued" | "refused" | "nomachine"
 function DM.convert(petId)
 	if (DM.convertFailUntil or 0) > os.clock() then return "wait" end
-	local uids, hc = bestGroup(petId, "rainbow")
+	local uids, hc = bestGroup(petId, "rainbow", not DM.USE_OWN)
 	local n = DM.count(hc)
 	if #uids < n or DM.full() then return "wait" end
 
@@ -1834,11 +1838,11 @@ local function sendDelete(chunk)
 end
 
 local function flushDeletes(force)
-	if not DELETE_JUNK then return end
 	if not force and os.clock() - lastFlushAt < FLUSH_INTERVAL then return end
 	lastFlushAt = os.clock()
 	harvestCrafts()
 	DM.harvest()
+	if not DELETE_JUNK then return end
 	local save = Library.Save.Get()
 	if not (save and next(farmed)) then return end
 
