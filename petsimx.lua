@@ -4,7 +4,7 @@ local CheatName = "Evade"
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = false -- печатает в F9 что приходит из дропдауна da
+local DEBUG = false -- печатает в F9 что приходит из дропдауна sss
 
 local function dprint(...)
 	if DEBUG then print("[GUI]", ...) end
@@ -1152,6 +1152,17 @@ local AutoIndexToggle = IndexSection:Toggle({
 	end
 })
 
+-- Функции AutoIndex.lua обращаются к модулям игры, после этого поток может потерять доступ к GUI
+-- ("lacking capability Plugin"). Поэтому вызываем их в отдельном потоке и забираем только результат.
+local function isolated(fn)
+	local res
+	task.spawn(function()
+		res = table.pack(pcall(fn))
+	end)
+	while not res do task.wait() end
+	return table.unpack(res, 1, res.n)
+end
+
 -- Dark Matter machine (слева, сразу под кнопкой): какие петы сейчас в машине и сколько минут до каждого
 do
 local IdxDM = IndexPage:Section({ Name = "Dark Matter machine", Side = 1, Icon = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/index.png" })
@@ -1169,10 +1180,6 @@ task.spawn(function()
 		task.wait(1)
 		local okU, errU = pcall(function()
 		local s = genv.__IndexFarm2
-		-- диагностика: если запрос зависнет, на экране останется, на каком шаге
-		if dmInfo.Text == "-" then
-			dmInfo:SetText("step 1: loop works, calling dmList...")
-		end
 
 		-- список машины
 		local text
@@ -1181,7 +1188,7 @@ task.spawn(function()
 		elseif type(s.dmList) ~= "function" then
 			text = "AutoIndex.lua is outdated (no Dark Matter list). Update it on GitHub"
 		else
-			local ok, list = pcall(s.dmList)
+			local ok, list = isolated(s.dmList)
 			if not ok or type(list) ~= "table" then
 				text = "Could not read the machine queue: " .. tostring(list)
 			elseif #list == 0 then
@@ -1207,18 +1214,14 @@ task.spawn(function()
 				text = table.concat(lines, "\n")
 			end
 		end
-		local okSet, errSet = pcall(function() dmInfo:SetText(text) end)
-		if not okSet then warn("[AutoIndex GUI] SetText: " .. tostring(errSet)) end
-		if planNow.Text == "-" then
-			planNow:SetText("step 2: calling plan...")
-		end
+		pcall(function() dmInfo:SetText(text) end)
 
 		-- план
 		local nowT, nextT, logT = "-", "-", "-"
 		if s and type(s.plan) ~= "function" then
 			nowT = "AutoIndex.lua is outdated (no plan). Update it on GitHub"
 		elseif s then
-			local ok, plan = pcall(s.plan)
+			local ok, plan = isolated(s.plan)
 			if ok and type(plan) == "table" then
 				local cur = plan.current
 				if cur then
@@ -1297,7 +1300,7 @@ task.spawn(function()
 			lines[#lines + 1] = "Now: " .. tostring(s.status or "Idle")
 
 			if type(s.indexProgress) == "function" then
-				local ok, cur, total = pcall(s.indexProgress)
+				local ok, cur, total = isolated(s.indexProgress)
 				if ok and cur and total then
 					lines[#lines + 1] = "Index: " .. cur .. "/" .. total .. " pets"
 				end
@@ -1322,7 +1325,7 @@ task.spawn(function()
 				row("Coins", remoteLearned(s.coinRF) and remoteLearned(s.coinRE), "click any coin once")
 			end
 			if needs.darkmatter and type(s.dmInfo) == "function" then
-				local okD, info = pcall(s.dmInfo)
+				local okD, info = isolated(s.dmInfo)
 				if okD and info then lines[#lines + 1] = info end
 			end
 		end
