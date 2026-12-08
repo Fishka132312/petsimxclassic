@@ -1550,9 +1550,14 @@ end
 -- серверное время (как в игре: Get OSTime + прошедшее время клиента)
 function DM.now()
 	if not DM.t0 then
-		local ok, t = pcall(Library.Network.Invoke, "Get OSTime")
-		DM.t0 = (ok and tonumber(t)) or os.time()
-		DM.c0 = os.clock()
+		-- сразу берём локальное время, а серверное запрашиваем в фоне, чтобы GUI не зависал на запросе
+		DM.t0, DM.c0 = os.time(), os.clock()
+		task.spawn(function()
+			local ok, t = pcall(Library.Network.Invoke, "Get OSTime")
+			if ok and tonumber(t) then
+				DM.t0, DM.c0 = tonumber(t), os.clock()
+			end
+		end)
 	end
 	return DM.t0 + (os.clock() - DM.c0)
 end
