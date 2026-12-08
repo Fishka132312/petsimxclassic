@@ -1169,6 +1169,10 @@ task.spawn(function()
 		task.wait(1)
 		local okU, errU = pcall(function()
 		local s = genv.__IndexFarm2
+		-- диагностика: если запрос зависнет, на экране останется, на каком шаге
+		if dmInfo.Text == "-" then
+			dmInfo:SetText("step 1: loop works, calling dmList...")
+		end
 
 		-- список машины
 		local text
@@ -1203,7 +1207,11 @@ task.spawn(function()
 				text = table.concat(lines, "\n")
 			end
 		end
-		pcall(function() dmInfo:SetText(text) end)
+		local okSet, errSet = pcall(function() dmInfo:SetText(text) end)
+		if not okSet then warn("[AutoIndex GUI] SetText: " .. tostring(errSet)) end
+		if planNow.Text == "-" then
+			planNow:SetText("step 2: calling plan...")
+		end
 
 		-- план
 		local nowT, nextT, logT = "-", "-", "-"
