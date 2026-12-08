@@ -122,6 +122,21 @@ local X = {
 }
 _G.IndexCfg = _G.IndexCfg or {}
 
+-- вызов с таймаутом: если сервер не ответил, не висим вечно. Возвращает то же, что table.pack(pcall(...))
+function X.timed(sec, fn, ...)
+	local args, res = table.pack(...), nil
+	task.spawn(function()
+		res = table.pack(pcall(fn, table.unpack(args, 1, args.n)))
+	end)
+	local t0 = os.clock()
+	while not res and os.clock() - t0 < sec do task.wait(0.05) end
+	if not res then
+		warn("[IndexFarm] сервер не ответил за " .. sec .. " сек")
+		return table.pack(false, "timeout")
+	end
+	return res
+end
+
 -- выключаем старую копию, но сохраняем пойманные Remote
 local prev = env[KEY]
 local prevWasRunning = prev and prev.running
@@ -608,7 +623,8 @@ local function waitArrived(area, sec)
 end
 
 local function viaGame(area)
-	local ok, success, msg = pcall(TeleportFn, area)
+	local r = X.timed(40, TeleportFn, area)
+	local ok, success, msg = r[1], r[2], r[3]
 	if not ok then
 		Library.Variables.Teleporting = false -- функция игры упала и оставила флаг включённым
 		return false, tostring(success)
@@ -642,7 +658,8 @@ local function viaForce(area)
 	if not (a and Library.WorldCmds.HasAccess(a.world) and Library.WorldCmds.HasArea(area)) then
 		return false, "нет доступа к области"
 	end
-	local ok, res, msg = pcall(Library.Network.Invoke, "Force Teleport", area)
+	local r = X.timed(20, Library.Network.Invoke, "Force Teleport", area)
+	local ok, res, msg = r[1], r[2], r[3]
 	if not ok then return false, tostring(res) end
 	if res == false then return false, tostring(msg) end
 	return true
@@ -1087,8 +1104,41 @@ local CRAFT = {
 }
 
 -- какое яйцо лучше для одного и того же пета (score = ожидаемое число открытий, cost = цена яйца)
-function X.eggBetter(score, cost, curScore, curCost)
+-- порядковый номер яйца "по мирам": мир -> область -> цена
+function X.eggOrder(name)
+	if not X.eggOrd then
+		local list = {}
+		for n, e in pairs(Dir.Eggs) do
+			local a = e.area and Dir.Areas[e.area]
+			if a then
+				local w = Dir.Worlds[a.world]
+				list[#list + 1] = { n = n, w = (w and w.worldOrder) or 1e9, m = a.mult or 0,
+					g = (a.gate and a.gate.cost) or 0, a = tostring(e.area), c = eggCost(e) or 0 }
+			end
+		end
+		table.sort(list, function(x, y)
+			for _, k in ipairs({ "w", "m", "g", "a", "c", "n" }) do
+				if x[k] ~= y[k] then return x[k] < y[k] end
+			end
+			return false
+		end)
+		X.eggOrd = {}
+		for i, v in ipairs(list) do X.eggOrd[v.n] = i end
+	end
+	return X.eggOrd[name] or 100000
+end
+
+-- пет не нужен по фильтрам "не выбивать редкости" / "пропустить миры"
+function X.skipped(petId, area)
+	local pd = Dir.Pets[petId]
+	local a = area and Dir.Areas[area]
+	return (pd ~= nil and X.skipHatch ~= nil and X.skipHatch[pd.rarity] == true)
+		or (a ~= nil and X.skipWorlds ~= nil and X.skipWorlds[a.world] == true)
+end
+
+function X.eggBetter(score, cost, curScore, curCost, egg, curEgg)
 	local m = X.EggMode
+	if m == "order" then return X.eggOrder(egg) < X.eggOrder(curEgg) end
 	if m == "cheap" then
 		if cost ~= curCost then return cost < curCost end
 		return score < curScore
@@ -1104,7 +1154,8 @@ end
 function X.base(c)
 	if c.need == 0 then return -1e18 end
 	local p, b = X.Priority, nil
-	if p == "rare" then b = -(1 / c.chance) -- чем реже дроп, тем раньше
+	if p == "order" then b = X.eggOrder(c.egg) * 1e7 + math.min(c.score, 9e6)
+	elseif p == "rare" then b = -(1 / c.chance) -- чем реже дроп, тем раньше
 	elseif p == "cheap" then b = c.cost
 	elseif p == "random" then
 		c.rnd = c.rnd or (math.random() * 1000)
@@ -1133,6 +1184,10 @@ do
 			return a < b
 		end)
 		state.rarities = list
+		local worlds = {}
+		for wn in pairs(Dir.Worlds) do worlds[#worlds + 1] = wn end
+		table.sort(worlds, function(a, b) return (Dir.Worlds[a].worldOrder or 99) < (Dir.Worlds[b].worldOrder or 99) end)
+		state.worlds = worlds
 	end)
 	state.hasCfg = true -- GUI по этому флагу понимает, что AutoIndex.lua новой версии
 end
@@ -1174,10 +1229,18 @@ function X.sync()
 		end
 	end
 	fill(SKIP_RARITIES, c.SkipRarities)
+	local function set(src)
+		local t = {}
+		for _, k in ipairs(type(src) == "table" and src or {}) do t[k] = true end
+		return t
+	end
+	X.skipHatch, X.skipWorlds = set(c.HatchSkipRarities), set(c.SkipWorlds)
+	local st = tonumber(c.StuckTime)
+	if st then X.STUCK_TIME = math.max(90, math.min(600, st)) end
 	fill(KEEP_RARITIES, c.KeepRarities) -- редкости, которые не удаляем (пусто = удалять всех, кроме защищённых)
 
-	if c.Priority == "easy" or c.Priority == "rare" or c.Priority == "cheap" or c.Priority == "random" then X.Priority = c.Priority end
-	if c.EggMode == "chance" or c.EggMode == "cheap" or c.EggMode == "value" then X.EggMode = c.EggMode end
+	if c.Priority == "order" or c.Priority == "easy" or c.Priority == "rare" or c.Priority == "cheap" or c.Priority == "random" then X.Priority = c.Priority end
+	if c.EggMode == "order" or c.EggMode == "chance" or c.EggMode == "cheap" or c.EggMode == "value" then X.EggMode = c.EggMode end
 
 	local v
 	v = num(c.MinChance, 0, 100);          if v then MIN_CHANCE = v end
@@ -1362,7 +1425,7 @@ local function craft(petId, what, ownOnly)
 	craftLast = os.clock()
 
 	Library.Variables.UsingMachine = true
-	local res = table.pack(pcall(function() return remote:InvokeServer(chosen) end))
+	local res = X.timed(15, function() return remote:InvokeServer(chosen) end)
 	task.wait(0.5)
 	Library.Variables.UsingMachine = false
 
@@ -1618,10 +1681,10 @@ function DM.invoke(name, field, ...)
 	local args = table.pack(...)
 	local r = state[field]
 	if remoteOk(r) then
-		return table.pack(pcall(function() return r:InvokeServer(table.unpack(args, 1, args.n)) end))
+		return X.timed(15, function() return r:InvokeServer(table.unpack(args, 1, args.n)) end)
 	end
 	state[field] = nil
-	return table.pack(pcall(Library.Network.Invoke, name, table.unpack(args, 1, args.n)))
+	return X.timed(15, Library.Network.Invoke, name, table.unpack(args, 1, args.n))
 end
 
 -- положить DM.count() rainbow петов в машину. "wait" = ещё не хватает петов | "queued" | "refused" | "nomachine"
@@ -1992,9 +2055,9 @@ end
 local function sendDelete(chunk)
 	local res
 	if remoteOk(state.deleteRemote) then
-		res = table.pack(pcall(function() return state.deleteRemote:InvokeServer(chunk) end))
+		res = X.timed(15, function() return state.deleteRemote:InvokeServer(chunk) end)
 	else
-		res = table.pack(pcall(Library.Network.Invoke, "Delete Several Pets", chunk))
+		res = X.timed(15, Library.Network.Invoke, "Delete Several Pets", chunk)
 	end
 	local n = removedCount(chunk)
 	return n
@@ -2164,9 +2227,9 @@ local function buildCandidates(variant, wantBroke)
 							local cur = best[petId]
 							local pd = Dir.Pets[petId]
 							local rarityOk = X.allowed == nil or (pd ~= nil and X.allowed[pd.rarity] == true)
-							if rarityOk and (n == 0 or (priceOk and (afford or wantBroke))) and chance * 100 >= MIN_CHANCE and chance * 100 <= X.MaxChance
+							if rarityOk and not X.skipped(petId, egg.area) and (n == 0 or (priceOk and (afford or wantBroke))) and chance * 100 >= MIN_CHANCE and chance * 100 <= X.MaxChance
 								and score <= MAX_EXPECTED_OPENS
-								and (not cur or X.eggBetter(score, cost, cur.score, cur.cost)) then
+								and (not cur or X.eggBetter(score, cost, cur.score, cur.cost, eggName, cur.egg)) then
 								best[petId] = {
 									petId = petId, key = key, variant = variant,
 									name = Dir.Pets[petId] and Dir.Pets[petId].name or petId,
@@ -2218,7 +2281,7 @@ local function applyTravel(list)
 	end
 	for _, c in ipairs(list) do
 		local cost = 0
-		if c.need > 0 and c.egg ~= state.lastEgg then
+		if X.Priority ~= "order" and c.need > 0 and c.egg ~= state.lastEgg then
 			local world = Dir.Areas[c.area] and Dir.Areas[c.area].world
 			if state.lastArea and c.area == state.lastArea then
 				cost = 2
@@ -2312,18 +2375,19 @@ end))
 -- ждать окончания анимации открытия (только если WAIT_EGG_ANIMATION = true)
 local function waitEggAnim()
 	if not WAIT_EGG_ANIMATION then return end
-	while Library.Variables.OpeningEgg > 0 and state.running do task.wait(0.1) end
+	local t0 = os.clock()
+	while Library.Variables.OpeningEgg > 0 and state.running and os.clock() - t0 < 15 do task.wait(0.1) end
 end
 
 local function buy(eggName, mode)
 	local triple, octuple = (mode == 3), (mode == 8)
 	if state.eggRemote and remoteOk(state.eggRemote) then
-		return table.pack(pcall(function()
+		return X.timed(15, function()
 			return state.eggRemote[state.eggMethod](state.eggRemote, eggName, triple, octuple)
-		end))
+		end)
 	end
 	state.eggRemote = nil
-	return table.pack(pcall(Library.Network.Invoke, "Buy Egg", eggName, triple, octuple))
+	return X.timed(15, Library.Network.Invoke, "Buy Egg", eggName, triple, octuple)
 end
 
 local function hasPet(key)
@@ -2344,6 +2408,8 @@ local function farm(t)
 		flushDeletes(false)
 
 		if hasPet(t.key) then return "owned" end
+		-- фильтр поменяли на ходу: бросаем цель, которая теперь не нужна
+		if X.skipped(t.petId, t.area) then return "replan" end
 		-- Dark Matter доделалась: выходим в главный цикл, он сходит в Tech и заберёт петов
 		if DM.ENABLED and DM.due() then return "replan" end
 		if state.skipRequested then
@@ -3797,21 +3863,92 @@ end
 
 startIndexWatcher() -- один раз за запуск скрипта (раньше стартовал внутри main)
 
+-- ===== сторож: нет реального прогресса слишком долго -> перезапуск основного цикла =====
+X.STUCK_TIME = X.STUCK_TIME or 120 -- сек без открытий / изменения петов, индекса, валюты, очереди Dark Matter
+
+function X.progressSig()
+	local save = Library.Save.Get()
+	local t = state.curTarget
+	local okC, cur = pcall(getCurrency, t and t.currency)
+	local okQ, q = pcall(DM.queueCount)
+	local uids = 0
+	for _, pet in ipairs(save and save.Pets or {}) do
+		uids += string.byte(pet.uid, -1) or 1
+	end
+	return table.concat({ openCount, save and #save.Pets or 0, uids,
+		save and #save.Collection or 0, tostring(okC and cur), tostring(okQ and q) }, "|")
+end
+
+function X.restart(reason)
+	warn("[IndexFarm] перезапуск: " .. reason)
+	logEvent("Auto-restart: " .. reason)
+	if state.mainThread then pcall(task.cancel, state.mainThread) end
+	state.running, state.mainActive, state.promptActive = false, false, false
+	Library.Variables.UsingMachine = false
+	Library.Variables.Teleporting = false
+	table.clear(machineCache)
+	table.clear(machineFail)
+	DM.forceArea = nil
+	pcall(harvest) -- не теряем учёт выбитых петов
+end
+
+function X.watch()
+	local now = os.clock()
+	local status = tostring(state.status)
+	-- законное ожидание: таймер Dark Matter или твоё ручное действие
+	local waiting = state.promptActive or status:find("Waiting for Dark Matter", 1, true)
+		or status:find("retrying to collect", 1, true)
+	local ok, sig = pcall(X.progressSig)
+	if not state.running or waiting or (ok and sig ~= X.lastSig) then
+		X.lastSig, X.lastProgress = ok and sig or nil, now
+		return
+	end
+	if now - (X.lastProgress or now) < X.STUCK_TIME then return end
+	X.lastProgress = now
+
+	-- второй раз подряд завис на той же цели -> откладываем её
+	local key = state.curTarget and state.curTarget.key
+	if key and key == X.stuckKey then
+		coolDown(key)
+		X.stuckKey = nil
+	else
+		X.stuckKey = key
+	end
+	X.restart("нет прогресса " .. X.STUCK_TIME .. " сек (" .. status .. ")")
+end
+
 state.mainActive = false
 state.thread = task.spawn(function()
 	while state.active do
 		pcall(X.sync)
 		local on = _G.AutoIndexFarm and true or false
 
+		if on then
+			local okW, errW = pcall(X.watch)
+			if not okW then warn("[IndexFarm] сторож: " .. tostring(errW)) end
+		end
+
 		if on and not state.mainActive then
+			X.lastProgress = os.clock()
 			state.mainActive = true
 			resetRunState()
 			state.mainThread = task.spawn(function()
 				local ok, err = pcall(main)
 				if not ok then
+					warn("[IndexFarm] ошибка: " .. tostring(err))
+					logEvent("Error: " .. tostring(err))
 					setStatus("Error: " .. tostring(err))
 					state.running = false
-					_G.AutoIndexFarm = false
+					Library.Variables.UsingMachine = false
+					Library.Variables.Teleporting = false
+					-- до 5 перезапусков за 10 минут, потом выключаемся
+					if os.clock() - (X.errSince or -1e9) > 600 then X.errSince, X.errCount = os.clock(), 0 end
+					X.errCount += 1
+					if X.errCount > 5 then
+						_G.AutoIndexFarm = false
+					else
+						task.wait(3)
+					end
 				end
 				state.mainActive = false
 			end)
