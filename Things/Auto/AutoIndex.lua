@@ -808,7 +808,7 @@ local function listMachineNames()
 end
 
 -- телепорт к машине: kind = "golden" | "rainbow". Возвращает true | false, причина
-local function goToMachine(kind)
+local function goToMachineRaw(kind)
 	local mArea = (kind == "darkmatter") and DM.area() or machineArea()
 	if not mArea then return false, (kind == "darkmatter") and "не нашёл область мира Tech (впиши имя в DM.AREA)" or "не нашёл область с машинами" end
 	local mWorld = Dir.Areas[mArea].world
@@ -871,6 +871,17 @@ local function goToMachine(kind)
 	state.lastArea = mArea
 	state.lastWorld = mWorld
 	return true
+end
+
+local function goToMachine(kind)
+	local ok, err = goToMachineRaw(kind)
+	if not ok then
+		state.machineErr = tostring(err)
+		if not tostring(err):find("повторю позже", 1, true) then
+			warn("[IndexFarm] машина " .. tostring(kind) .. ": " .. tostring(err))
+		end
+	end
+	return ok, err
 end
 
 -- режим открытия
@@ -1473,6 +1484,7 @@ end
 -- сколько rainbow нужно держать для Dark Matter этого пета (0 = не нужно)
 function DM.wanted(id, owned)
 	if not DM.ENABLED then return 0 end
+	if DM.focusId ~= id then return 0 end -- копим запас только для пета, которого сейчас делаем (остальные не копим)
 	local k = id .. "-4"
 	if not collectableAll[k] or owned[k] then return 0 end
 	if DM.queuedIds()[id] then return 0 end
@@ -2170,8 +2182,8 @@ end
 
 -- возвращает "owned" | "failed" | "stopped" | "replan"
 local function farm(t)
-	local opens, fails, craftFails = 0, 0, 0
-	local limit = math.max(20, math.ceil((t.need * 1.5 + 7) / t.chance))
+	local opens, fails, craftFails, machineTries = 0, 0, 0, 0
+	local limit = math.max(20, math.ceil((t.need * (t.variant == 4 and 3 or 1.5) + 7) / t.chance))
 
 	while state.active and state.running do
 		if isMoving() then stop("you moved the character") return "stopped" end
@@ -2213,6 +2225,22 @@ local function farm(t)
 			while state.running and not remoteOk(state[info.remote]) and os.clock() - w0 < 180 do task.wait(0.5) end
 			clearPrompt("Craft remote learned, continuing...")
 			if not remoteOk(state[info.remote]) then stop(info.label .. " remote was not learned") return "stopped" end
+			continue
+		elseif status == "nomachine" then
+			-- до машины не дошли: цель не бросаем и к другим петам не прыгаем, ждём и пробуем ещё (3 раза)
+			machineTries += 1
+			local err = tostring(state.machineErr or "?")
+			setStatus(string.format("Machine unreachable (%d/3): %s", machineTries, err))
+			if machineTries >= 3 then
+				if t.variant == 4 and not info then
+					DM.ENABLED = false
+					pcall(X.refreshNeeds)
+					notify("Dark Matter machine unreachable: " .. err .. ". Dark Matter is off for this run", 15)
+				end
+				return "failed"
+			end
+			local w0 = os.clock()
+			while state.active and state.running and os.clock() - w0 < MACHINE_FAIL_COOLDOWN + 2 do task.wait(0.5) end
 			continue
 		end
 
@@ -3428,6 +3456,11 @@ local function main()
 					if c.key == state.pinned then found = c break end
 				end
 				if found then t = found else state.pinned = nil end
+			end
+			-- Dark Matter: берём ОДНОГО пета и ведём до конца (яйца -> golden -> rainbow -> машина), только потом следующего
+			if t.variant == 4 then
+				state.pinned = t.key
+				DM.focusId = t.petId
 			end
 
 			setStatus(string.format("Target: %s (%s) from %s | chance %s%%", t.name, VARIANT_EN[t.variant] or "?", t.egg, string.format("%.4g", t.chance * 100)))
