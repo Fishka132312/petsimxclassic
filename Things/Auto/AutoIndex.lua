@@ -157,6 +157,64 @@ local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local player = Players.LocalPlayer
 
+-- ===== Safe Teleport (тоггл в GUI пишет _G.SafeTeleport) =====
+-- Включён: все телепорты к яйцу / машине / монете идут на 15-20 студов ВНИЗ, под игроком ставится невидимая платформа.
+-- Выключен: телепорт как обычно. Всё лежит в таблице SAFE, чтобы не раздувать число локальных переменных файла.
+local SAFE = { part = nil, last = nil, DEPTH_MIN = 15, DEPTH_MAX = 20 }
+function SAFE.on() return _G.SafeTeleport == true end
+function SAFE.clear()
+	if SAFE.part then pcall(function() SAFE.part:Destroy() end) SAFE.part = nil end
+end
+-- расстояние с учётом режима: под картой сравниваем только по горизонтали
+function SAFE.delta(v)
+	if SAFE.on() then return v * Vector3.new(1, 0, 1) end
+	return v
+end
+-- cf = обычная (видимая) цель. Safe on -> уходим под неё + платформа, off -> обычный PivotTo
+function SAFE.pivot(char, cf)
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	SAFE.last = cf
+	if not (SAFE.on() and root) then
+		SAFE.clear()
+		char:PivotTo(cf)
+		return
+	end
+	local depth = SAFE.DEPTH_MIN + math.random() * (SAFE.DEPTH_MAX - SAFE.DEPTH_MIN)
+	local pos = cf.Position - Vector3.new(0, depth, 0)
+	if not (SAFE.part and SAFE.part.Parent) then
+		local part = Instance.new("Part")
+		part.Name = "SafeTeleportPlatform"
+		part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch = true, true, false, false
+		part.Transparency = 1
+		part.Size = Vector3.new(14, 1, 14)
+		part.Parent = workspace
+		SAFE.part = part
+	end
+	local feet = 3
+	pcall(function()
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if hum then feet = hum.HipHeight + root.Size.Y / 2 end
+	end)
+	SAFE.part.CFrame = CFrame.new(pos.X, pos.Y - feet - SAFE.part.Size.Y / 2, pos.Z) -- платформа ПЕРВОЙ, чтобы не упасть
+	char:PivotTo((CFrame.new(pos) * (cf - cf.Position)))
+end
+-- если тоггл выключили, пока стоим под картой - поднимаемся обратно
+_G.AutoIndexSafeGen = (_G.AutoIndexSafeGen or 0) + 1
+do
+	local gen = _G.AutoIndexSafeGen
+	task.spawn(function()
+		while _G.AutoIndexSafeGen == gen do
+			if SAFE.part and not SAFE.on() then
+				local char = player.Character
+				if char and SAFE.last then pcall(function() char:PivotTo(SAFE.last) end) end
+				SAFE.clear()
+			end
+			task.wait(0.5)
+		end
+		SAFE.clear()
+	end)
+end
+
 local Library = require(RS:WaitForChild("Framework"):WaitForChild("Library"))
 while not Library.Loaded do RunService.Heartbeat:Wait() end
 
@@ -675,6 +733,7 @@ local TELEPORT_STRATEGIES = {
 }
 
 local function safeTeleport(area)
+	SAFE.clear() -- игра сама перенесёт нас в область; старая платформа не нужна
 	local lastErr = "unknown"
 	for attempt = 1, TELEPORT_RETRIES do
 		if not state.running then return false, "остановлено" end
@@ -936,7 +995,7 @@ local function goToMachineRaw(kind)
 	local pos = machinePos(inst)
 	local away = (root.Position - pos) * Vector3.new(1, 0, 1)
 	away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
-	char:PivotTo(CFrame.new(pos + away * MACHINE_OFFSET + Vector3.new(0, 3, 0)))
+	SAFE.pivot(char, CFrame.new(pos + away * MACHINE_OFFSET + Vector3.new(0, 3, 0)))
 	task.wait(0.5)
 
 	state.atMachine = kind
@@ -2420,17 +2479,17 @@ local function goTo(t)
 	-- встаём в 4 студах от нужного яйца, со стороны точки телепорта (соседние яйца близко, поэтому без больших смещений)
 	local away = (root.Position - center.Position) * Vector3.new(1, 0, 1)
 	away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
-	char:PivotTo(CFrame.new(center.Position + away * 4 + Vector3.new(0, 3, 0)))
+	SAFE.pivot(char, CFrame.new(center.Position + away * 4 + Vector3.new(0, 3, 0)))
 	task.wait(0.5)
 
 	-- проверка: ближайшее яйцо должно быть нужным
 	local nearestId, nearestDist = nil, math.huge
 	for id, c in pairs(eggs) do
-		local dist = (c.Position - root.Position).Magnitude
+		local dist = SAFE.delta(c.Position - root.Position).Magnitude
 		if dist < nearestDist then nearestId, nearestDist = id, dist end
 	end
 	if nearestId ~= t.egg then
-		char:PivotTo(CFrame.new(center.Position + Vector3.new(0, 3, 0)))
+		SAFE.pivot(char, CFrame.new(center.Position + Vector3.new(0, 3, 0)))
 		task.wait(0.5)
 	end
 	return true
@@ -3382,10 +3441,10 @@ function CF.goNear(coin)
 	local part = coin:FindFirstChild("Coin")
 	local radius = (part and part:IsA("BasePart")) and math.max(part.Size.X, part.Size.Z) / 2 or 0
 	local off = math.clamp(radius + cfg.TP_OFFSET, cfg.TP_OFFSET, 60)
-	if (root.Position - pos).Magnitude <= off + cfg.TP_TOLERANCE then return true end
+	if SAFE.delta(root.Position - pos).Magnitude <= off + cfg.TP_TOLERANCE then return true end
 	local away = (root.Position - pos) * Vector3.new(1, 0, 1)
 	away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
-	char:PivotTo(CFrame.new(pos + away * off + Vector3.new(0, 4, 0)))
+	SAFE.pivot(char, CFrame.new(pos + away * off + Vector3.new(0, 4, 0)))
 	CF.lastTp = os.clock()
 	return true
 end
