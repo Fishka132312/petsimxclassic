@@ -1,11 +1,10 @@
 -- LocalScript: авто-крафт Golden Machine (5 одинаковых петов -> golden)
 -- 1) Remote теперь ищется автоматически (вручную крафтить не нужно). Если не нашёлся - сделай один крафт руками.
--- 2) Перед крафтом скрипт проверяет, что ты у машины: если нет - телепортирует в её мир/область и к ней.
---    Если ты уже рядом - просто крафтит.
+-- 2) Крафт идёт только пока ты рядом с машиной. К машине тебя телепортирует кнопка в GUI (state.goToMachine).
 -- 3) Включай/выключай крафт переменной:
 --      _G.AutoGoldenCraft = true   -- крафтит, пока есть подходящие петы
 --      _G.AutoGoldenCraft = false  -- не крафтит
--- Переменная выключена изначально. Повторный запуск скрипта отключает прошлую копию.aaa
+-- Переменная выключена изначально. Повторный запуск скрипта отключает прошлую копию.
 
 local env = (getgenv and getgenv()) or _G
 local KEY, HOOK_KEY = "__AutoGolden", "__AutoGoldenHook"
@@ -41,6 +40,7 @@ _G.AutoGoldenCraft = false
 
 local state = { active = true, running = false, remote = knownRemote, thread = nil, connections = {} }
 env[KEY] = state
+local function isBusy() return state.running or state.tping end
 
 local function inList(list, v)
 	for _, x in ipairs(list) do if x == v then return true end end
@@ -327,7 +327,7 @@ end
 
 local function waitCanAct(sec)
 	local t0 = os.clock()
-	while state.running and os.clock() - t0 < sec do
+	while isBusy() and os.clock() - t0 < sec do
 		local oe = Library.Variables.OpeningEgg
 		local ok, res = pcall(Library.WorldCmds.CanDoAction)
 		if not (oe and oe > 0) and not (ok and res == false) then return end
@@ -370,7 +370,7 @@ local function safeTeleport(area)
 	local lastErr = "unknown"
 	for attempt = 1, TELEPORT_RETRIES do
 		for _, st in ipairs(TELEPORT_STRATEGIES) do
-			if not state.running then return false, "остановлено" end
+			if not isBusy() then return false, "остановлено" end
 			waitCanAct(20)
 			local okS, errS = st[2](area)
 			if okS and waitArrived(area, 25) then task.wait(0.3); return true end
@@ -390,13 +390,38 @@ local function safeTeleport(area)
 	return false, lastErr
 end
 
+-- точка РЯДОМ с машиной (сбоку, на земле), а не внутри неё: берём габариты модели и пробуем 8 направлений
+local FAR_DISTANCE = 60   -- дальше этого от машины и крафт не проходит -> телепортируем обратно (один раз)
+local function standPoint(inst, fromPos)
+	local cf, size
+	if inst:IsA("Model") then cf, size = inst:GetBoundingBox() else cf, size = inst.CFrame, inst.Size end
+	local center = cf.Position
+	local radius = math.clamp(math.max(size.X, size.Z) / 2 + 7, 10, 25)
+	local baseY = center.Y - size.Y / 2
+	local dir0 = (fromPos - center) * Vector3.new(1, 0, 1)
+	dir0 = dir0.Magnitude > 0.1 and dir0.Unit or Vector3.new(0, 0, 1)
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = { player.Character, inst }
+	for i = 0, 7 do
+		local dir = CFrame.Angles(0, i * math.pi / 4, 0):VectorToWorldSpace(dir0)
+		local p = center + dir * radius
+		local hit = workspace:Raycast(Vector3.new(p.X, baseY + 30, p.Z), Vector3.new(0, -80, 0), rp)
+		if hit and math.abs(hit.Position.Y - baseY) < 15 then
+			return hit.Position + Vector3.new(0, 3.5, 0), center
+		end
+	end
+	local p = center + dir0 * radius
+	return Vector3.new(p.X, baseY + 4, p.Z), center
+end
+
 -- Главная функция: гарантирует, что мы стоим у машины. true = можно крафтить
-local function ensureAtMachine()
+local function ensureAtMachine(force)
 	local area = machineArea()
 	if not area then return false, "не нашёл область с машинами" end
 
 	-- уже рядом - ничего не делаем
-	if isNearMachine(area) then return true end
+	if not force and isNearMachine(area) then return true end
 
 	if machineFailUntil > os.clock() then return false, "машина недоступна (повторю позже)" end
 	local function fail(msg)
@@ -425,7 +450,7 @@ local function ensureAtMachine()
 		root = char:WaitForChild("HumanoidRootPart")
 	end
 	local t0, lastStream = os.clock(), 0
-	while not inst and os.clock() - t0 < 30 and state.running do
+	while not inst and os.clock() - t0 < 30 and isBusy() do
 		inst = findMachine(area)
 		if not inst then
 			if os.clock() - lastStream > 3 then
@@ -443,18 +468,48 @@ local function ensureAtMachine()
 	root = char:WaitForChild("HumanoidRootPart")
 	local pos = machinePos(inst)
 	pcall(function() player:RequestStreamAroundAsync(pos) end)
-	local away = (root.Position - pos) * Vector3.new(1, 0, 1)
-	away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
-	char:PivotTo(CFrame.new(pos + away * MACHINE_OFFSET + Vector3.new(0, 3, 0)))
-	print("[AutoGolden] телепортировался к машине")
+	local stand, look = standPoint(inst, root.Position)
+	char:PivotTo(CFrame.lookAt(stand, Vector3.new(look.X, stand.Y, look.Z)))
+	print("[AutoGolden] встал рядом с машиной")
 	task.wait(0.5)
 	return true
 end
 
 -- Один шаг крафта (вызывается циклом, пока переменная включена)
 local crafts, fails = 0, 0
+local noInstUntil, lastFarNote = 0, 0
+
+-- крафт идёт ТОЛЬКО когда мы рядом с машиной (в её мире и ближе FAR_DISTANCE)
+local function nearMachine()
+	local area = machineArea()
+	if not area or not inMachineWorld(area) then return false end
+	if os.clock() < noInstUntil then return false end
+	local inst = findMachine(area)
+	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	if not (inst and root) then noInstUntil = os.clock() + 3; return false end
+	return (root.Position - machinePos(inst)).Magnitude <= FAR_DISTANCE
+end
+
+-- телепорт к машине по кнопке из GUI (работает и при выключенном чекбоксе). Возвращает true | false, причина
+function state.goToMachine()
+	if state.tping then return false, "уже телепортирует" end
+	state.tping = true
+	machineFailUntil, noInstUntil = 0, 0
+	local ok, res, why = pcall(ensureAtMachine, true)
+	state.tping = false
+	if not ok then return false, tostring(res) end
+	return res and true or false, why
+end
 
 local function craftStep()
+	if not nearMachine() then
+		if os.clock() - lastFarNote > 30 then
+			lastFarNote = os.clock()
+			print("[AutoGolden] ты не у машины - крафт ждёт (нажми кнопку TP to ... Machine)")
+		end
+		task.wait(1)
+		return
+	end
 	local n = math.clamp(math.floor(tonumber(_G.AutoGoldenPets) or PETS_PER_CRAFT), 1, 6)
 	local key, group, chosen = findGroup(n)
 	if not key then
@@ -471,14 +526,6 @@ local function craftStep()
 	end
 	if blocked then
 		task.wait(0.1)
-		return
-	end
-
-	-- проверяем, что мы у машины; если нет - телепорт в её мир/область и подход к ней
-	local atMachine, whyNot = ensureAtMachine()
-	if not atMachine then
-		print("[AutoGolden] не у машины: " .. tostring(whyNot))
-		task.wait(2)
 		return
 	end
 
