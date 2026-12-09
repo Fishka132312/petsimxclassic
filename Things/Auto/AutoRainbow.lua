@@ -133,7 +133,7 @@ local MACHINE_AREA   = "Town"         -- область, где стоят ма�
 local NEAR_DISTANCE  = 40             -- ближе этого расстояния (студы) считаем, что мы рядом с машиной
 local MACHINE_OFFSET = 8              -- на каком расстоянии от машины встаём
 local TELEPORT_RETRIES = 5            -- кругов попыток телепорта (в каждом пробуются 3 способа)
-local MACHINE_FAIL_COOLDOWN = 20      -- сек до новой попытки после неудачи
+local MACHINE_FAIL_COOLDOWN = 8       -- сек до новой попытки после неудачи
 
 local Players = game:GetService("Players")
 local player = Players.LocalPlayer
@@ -408,26 +408,38 @@ local function ensureAtMachine()
 		if not inMachineWorld(area) then return fail("после телепорта мир не сменился") end
 	end
 
-	-- 2) ищем модель машины (в нужном мире, но не рядом - сначала телепорт в область)
+	-- 2) ищем модель машины (после смены мира карта подгружается не сразу - ждём до 30 сек)
+	local char = player.Character or player.CharacterAdded:Wait()
+	local root = char:WaitForChild("HumanoidRootPart")
 	local inst = findMachine(area)
 	if not inst and not teleported then
 		local ok, err = safeTeleport(area)
 		if not ok then return fail("телепорт в «" .. area .. "» не удался: " .. tostring(err)) end
+		char = player.Character or player.CharacterAdded:Wait()
+		root = char:WaitForChild("HumanoidRootPart")
 	end
-	local t0 = os.clock()
-	while not inst and os.clock() - t0 < 12 and state.running do
+	local t0, lastStream = os.clock(), 0
+	while not inst and os.clock() - t0 < 30 and state.running do
 		inst = findMachine(area)
-		if not inst then task.wait(0.5) end
+		if not inst then
+			if os.clock() - lastStream > 3 then
+				lastStream = os.clock()
+				pcall(function() player:RequestStreamAroundAsync(root.Position) end)
+			end
+			task.wait(0.5)
+		end
 	end
 	if not inst then return fail("модель «" .. MACHINE_NAME .. "» не найдена") end
 
-	-- 3) подходим к машине
-	local char = player.Character or player.CharacterAdded:Wait()
-	local root = char:WaitForChild("HumanoidRootPart")
+	-- 3) подходим к машине: прогружаем область вокруг неё и ставим персонажа рядом
+	char = player.Character or player.CharacterAdded:Wait()
+	root = char:WaitForChild("HumanoidRootPart")
 	local pos = machinePos(inst)
+	pcall(function() player:RequestStreamAroundAsync(pos) end)
 	local away = (root.Position - pos) * Vector3.new(1, 0, 1)
 	away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
 	char:PivotTo(CFrame.new(pos + away * MACHINE_OFFSET + Vector3.new(0, 3, 0)))
+	print("[AutoRainbow] телепортировался к машине")
 	task.wait(0.5)
 	return true
 end
@@ -455,8 +467,9 @@ local function craftStep()
 	end
 
 	-- проверяем, что мы у машины; если нет - телепорт в её мир/область и подход к ней
-	local atMachine = ensureAtMachine()
+	local atMachine, whyNot = ensureAtMachine()
 	if not atMachine then
+		print("[AutoRainbow] не у машины: " .. tostring(whyNot))
 		task.wait(2)
 		return
 	end
@@ -598,6 +611,8 @@ state.thread = task.spawn(function()
 		if on and not wasOn then
 			used, badGroups = {}, {}
 			crafts, fails = 0, 0
+			-- включили этот крафт -> второй (Golden) выключаем, чтобы не телепортировало туда-сюда
+			if _G.AutoGoldenCraft then _G.AutoGoldenCraft = false end
 		end
 		wasOn = on
 
