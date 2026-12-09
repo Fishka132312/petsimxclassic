@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали работать
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали работатьss
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -942,6 +942,18 @@ EggSection:Toggle({
 })
 
 EggSection:Toggle({
+	Name = "Safe Teleport",
+	Tooltip = "Safe teleport: when you teleport to an egg and back, you land 15-20 studs under it on an invisible platform, so you are not visible. Off = normal teleport",
+	Flag = "SafeTeleport",
+	Default = false,
+	Callback = function(Value)
+		_G.SafeTeleport = Value and true or false -- читает AutoIndex.lua
+		local tools = _G.EggTools
+		if tools and tools.SetSafeTeleport then tools.SetSafeTeleport(Value) end
+	end
+})
+
+EggSection:Toggle({
 	Name = "Wait animation",
 	Tooltip = "Waits for the opening animation before the next purchase",
 	Flag = "EggWaitAnim",
@@ -987,6 +999,7 @@ AutoEggToggle = EggSection:Toggle({
 			auto.Delay = Library.Flags["EggDelay"] or auto.Delay
 			auto.Teleport = Library.Flags["EggTeleport"] and true or false
 			auto.Afk = Library.Flags["EggAfkTp"] and true or false
+			auto.Safe = Library.Flags["SafeTeleport"] and true or false
 			auto.WaitAnimation = Library.Flags["EggWaitAnim"] and true or false
 			auto.Start(egg, selectedAmount)
 		else
