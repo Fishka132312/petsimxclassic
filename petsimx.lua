@@ -336,7 +336,7 @@ local LocationDropdown = AutoFarmSection:Dropdown({
 		dprint("выбрано:", table.concat(selectedLocations, ", "))
 
 		local tools = _G.PetTools
-		if tools and tools.AutoFarm.Enabled and #selectedLocations > 0 then
+		if tools and tools.AutoFarm.Enabled then -- пустой выбор тоже применяем, иначе фарм молча продолжал бы старые локации
 			tools.AutoFarm.Location = selectedLocations
 			applyFarm()
 		end
@@ -577,7 +577,7 @@ FarmSettings:Divider()
 local PetsPerCoinSlider, MaxPetsSlider
 PetsPerCoinSlider = FarmSettings:Slider({
 	Name = "Pets per coin",
-	Tooltip = "How many pets go to each coin at first (max = your equipped pets). 1 = every pet takes its own coin",
+	Tooltip = "How many pets go to each coin at first (max = your equipped pets). 1 = every pet takes its own coin. In Hop: 1 = N pets rotate over N coins",
 	Flag = "FarmPetsPerCoin",
 	Min = 1,
 	Max = PetCountAtStart,
@@ -768,7 +768,7 @@ local FARM_MODES = {
 
 FarmSettings:Dropdown({
 	Name = "Farm mode",
-	Tooltip = "Nearest = closest coins. Biggest/Smallest first = by coin health. Hop = each pet hits a coin briefly, then jumps to the next one",
+	Tooltip = "Nearest = closest coins. Biggest/Smallest first = by coin health. Hop = ALL pets jump together to the next coin every Hop time (pool = equipped pets / Pets per coin coins)",
 	Flag = "FarmMode",
 	Items = { "Nearest", "Biggest first", "Smallest first", "Hop (test)" },
 	Default = "Nearest",
@@ -781,7 +781,7 @@ FarmSettings:Dropdown({
 
 FarmSettings:Slider({
 	Name = "Hop time",
-	Tooltip = "Hop mode: seconds a pet hits one coin before jumping to the next. For fast hopping also lower Assign interval",
+	Tooltip = "Hop mode: seconds between jumps. Every pet moves to the next coin at the same moment (Assign interval is not used in Hop)",
 	Flag = "FarmHopTime",
 	Min = 0.05,
 	Max = 2,
