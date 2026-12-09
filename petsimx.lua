@@ -1,6 +1,17 @@
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))()
 local CheatName = "Evade"
 
+-- ===== ТОКЕН ЗАПУСКА =====
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали работать
+-- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
+-- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
+local genv0 = (getgenv and getgenv()) or _G
+genv0.__PetsGuiGen = (genv0.__PetsGuiGen or 0) + 1
+local GUI_GEN = genv0.__PetsGuiGen
+local function alive()
+	return genv0.__PetsGuiGen == GUI_GEN and not Library.Unloaded
+end
+
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
@@ -243,6 +254,63 @@ local function normalize(Value)
 	return {}
 end
 
+local function sameList(a, b)
+	if #a ~= #b then return false end
+	for i = 1, #a do
+		if a[i] ~= b[i] then return false end
+	end
+	return true
+end
+
+-- "Растущий" список: имена только добавляются, никогда не пропадают.
+-- Локации берутся из живых монет на карте, поэтому список мигал (локация без монет исчезала),
+-- и каждое мигание вызывало Refresh, а Refresh в библиотеке СТИРАЕТ выбор и флаг.
+local function newStableList(fetch)
+	local known, list = {}, {}
+	local self = {}
+	function self.add(names)
+		local changed = false
+		for _, n in ipairs(names or {}) do
+			if type(n) == "string" and n ~= "" and not known[n] then
+				known[n] = true
+				list[#list + 1] = n
+				changed = true
+			end
+		end
+		return changed
+	end
+	function self.items()
+		local out, seen = {}, {}
+		for _, n in ipairs(fetch()) do
+			if known[n] and not seen[n] then seen[n] = true; out[#out + 1] = n end
+		end
+		for _, n in ipairs(list) do
+			if not seen[n] then seen[n] = true; out[#out + 1] = n end
+		end
+		return out
+	end
+	return self
+end
+
+-- Обновляет список дропдауна ТОЛЬКО когда в нём появились новые имена, и возвращает выбор обратно.
+-- Выбранные (в том числе из сохранённого пресета) имена всегда входят в список.
+local function startListSync(dropdown, stable, getSelected, fetch)
+	local dirty = false
+	task.spawn(function()
+		while alive() do
+			task.wait(3)
+			pcall(function()
+				if stable.add(fetch()) then dirty = true end
+				if stable.add(getSelected()) then dirty = true end
+				if dirty and not dropdown.IsOpen then
+					dirty = false
+					dropdown:Refresh(stable.items(), table.clone(getSelected()))
+				end
+			end)
+		end
+	end)
+end
+
 -- Обновление списка в дропдауне (подбираем метод, который есть у библиотеки)
 local function pushItems(dropdown, items)
 	for _, method in ipairs({ "Refresh", "SetItems", "SetOptions", "SetValues" }) do
@@ -332,7 +400,9 @@ local LocationDropdown = AutoFarmSection:Dropdown({
 			end
 		end
 
-		selectedLocations = normalize(Value)
+		local list = normalize(Value)
+		if sameList(list, selectedLocations) then return end -- тот же выбор (например, возврат после обновления списка)
+		selectedLocations = list
 		dprint("выбрано:", table.concat(selectedLocations, ", "))
 
 		local tools = _G.PetTools
@@ -342,6 +412,9 @@ local LocationDropdown = AutoFarmSection:Dropdown({
 		end
 	end
 })
+
+local locStable = newStableList(getLocationItems)
+locStable.add(getLocationItems())
 
 if DEBUG then
 	for k, v in pairs(LocationDropdown) do dprint("dropdown:", k, typeof(v)) end
@@ -373,6 +446,7 @@ local CoinTypeDropdown = AutoFarmSection:Dropdown({
 	Multi = true,
 	Callback = function(Value)
 		local list = normalize(Value)
+		if sameList(list, selectedTypes) then return end
 		selectedTypes = list
 		dprint("типы монет:", table.concat(list, ", "))
 		local tools = _G.PetTools
@@ -384,25 +458,10 @@ local CoinTypeDropdown = AutoFarmSection:Dropdown({
 })
 
 dprint("Coin Types items:", table.concat(getTypeItems(), ", "))
+local typeStable = newStableList(getTypeItems)
+typeStable.add(getTypeItems())
 
--- Автообновление списка групп (например, когда на карте появились Presents).
--- Выбор запоминаем и возвращаем обратно после обновления списка.
-task.spawn(function()
-	local last = table.concat(getTypeItems(), "|")
-	while true do
-		task.wait(5)
-		local items = getTypeItems()
-		local sig = table.concat(items, "|")
-		if sig ~= last and #items > 0 then
-			last = sig
-			local keep = table.clone(selectedTypes)
-			pushItems(CoinTypeDropdown, items)
-			if #keep > 0 then
-				pcall(function() CoinTypeDropdown:Set(keep) end)
-			end
-		end
-	end
-end)
+startListSync(CoinTypeDropdown, typeStable, function() return selectedTypes end, getTypeItems)
 
 local farmGuiReady = false -- true после загрузки GUI и конфига (до этого без уведомлений)
 local PetsFarmToggle = AutoFarmSection:Toggle({
@@ -453,7 +512,7 @@ local PetsFarmToggle = AutoFarmSection:Toggle({
 -- (конфиг применился поздно, локации пришли поздно, Restart/Start упал с ошибкой) - он его запускает.
 -- Выключается фарм ТОЛЬКО самим чекбоксом (флаг = false).
 task.spawn(function()
-	while true do
+	while alive() do
 		task.wait(1)
 		pcall(function()
 			if not Library.Flags["PetsAutoFarm"] then return end
@@ -473,19 +532,7 @@ task.spawn(function()
 	end
 end)
 
--- Автообновление списка локаций
-task.spawn(function()
-	local last = table.concat(getLocationItems(), "|")
-	while true do
-		task.wait(5)
-		local items = getLocationItems()
-		local sig = table.concat(items, "|")
-		if sig ~= last and #items > 0 then
-			last = sig
-			pushItems(LocationDropdown, items)
-		end
-	end
-end)
+startListSync(LocationDropdown, locStable, function() return selectedLocations end, getLocationItems)
 
 local CollectSection = EventPage:Section({ Name = "Collect & Stats", Side = 2, Icon = "https://files.catbox.moe/qtltd4.png" })
 
@@ -564,7 +611,7 @@ local PetsInfo = FarmSettings:Paragraph({
 
 task.spawn(function()
 	local last = ""
-	while true do
+	while alive() do
 		task.wait(1)
 		local n = getPetCount()
 		local cfg = farmCfg()
@@ -644,7 +691,7 @@ end
 local appliedPetMax = PetCountAtStart
 local sliderMaxWarned = false
 task.spawn(function()
-	while true do
+	while alive() do
 		task.wait(1)
 		local n = math.max(getPetCount(), 2)
 		if n ~= appliedPetMax then
@@ -995,7 +1042,7 @@ EggSection:Button({
 task.spawn(function()
 	local last = table.concat(getEggItems(), "|")
 	local ticks = 0
-	while true do
+	while alive() do
 		task.wait(1)
 		ticks += 1
 		local tools = _G.EggTools
@@ -1079,7 +1126,7 @@ task.spawn(function()
 	local lastFlag, lastAnimFlag = false, false
 	local lastG = _G.AutoOpenLastEgg and true or false
 
-	while true do
+	while alive() do
 		task.wait(0.5)
 
 		local f = Library.Flags["AutoOpenLastEgg"] and true or false
@@ -1179,7 +1226,7 @@ task.spawn(function()
 	local lastG = _G.AutoGoldenCraft and true or false
 	local lastR = _G.AutoRainbowCraft and true or false
 
-	while true do
+	while alive() do
 		task.wait(1)
 
 		local g = _G.AutoGoldenCraft and true or false
@@ -1246,7 +1293,7 @@ local planLog = IdxPlan:Paragraph({ Name = "Recent actions", Text = "-" })
 
 task.spawn(function()
 	local genv = (getgenv and getgenv()) or _G
-	while true do
+	while alive() do
 		task.wait(1)
 		local okU, errU = pcall(function()
 		local s = genv.__IndexFarm2
@@ -1357,7 +1404,7 @@ task.spawn(function()
 	local genv = (getgenv and getgenv()) or _G
 	local lastOn = _G.AutoIndexFarm and true or false
 
-	while true do
+	while alive() do
 		task.wait(1)
 
 		local lines = {}
@@ -1920,7 +1967,7 @@ task.spawn(function()
 	local lastRank = _G.AutoRankReward and true or false
 	local lastVip = _G.AutoVipReward and true or false
 
-	while true do
+	while alive() do
 		task.wait(1)
 
 		local rk = _G.AutoRankReward and true or false
@@ -1966,7 +2013,7 @@ local AutoEnchantToggle = EnchantSection:Button({
 task.spawn(function()
 	local last = _G.AutoEnchantGui and true or false
 
-	while true do
+	while alive() do
 		task.wait(0.5)
 
 		local on = _G.AutoEnchantGui and true or false
@@ -2136,7 +2183,7 @@ local TeamsToggle = CustomSection:Toggle({
 task.spawn(function()
 	local genv = (getgenv and getgenv()) or _G
 	local last = genv.TeamsEnabled == true
-	while true do
+	while alive() do
 		task.wait(1)
 		local t = genv.TeamsEnabled == true
 		if t ~= last then
