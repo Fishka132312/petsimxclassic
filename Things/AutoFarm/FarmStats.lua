@@ -1,6 +1,7 @@
--- PerHourCounterыы
--- Под каждой валютой в PlayerGui.Main.Right показывает уменьшенную копию с изменением за последние 5 минут.
--- Показывает реальную разницу (получено минус потрачено), без пересчёта на час.
+-- PerHourCounter
+-- Под каждой валютой в PlayerGui.Main.Right показывает уменьшенную копию со скоростью фарма в час (/h).
+-- Скорость считается по последним 5 минутам и пересчитывается на час (получено минус потрачено).
+-- Первые MIN_ELAPSED секунд после запуска показывается "...", пока не наберётся достаточно данных.
 --
 -- Подсчёт идёт ВСЕГДА, с момента запуска скрипта. Переменная только показывает/прячет GUI:
 --   _G.StatsFarm = true   -> копии с изменением за последние 5 минут на экране
@@ -32,7 +33,8 @@ local Players = game:GetService("Players")
 local WINDOW      = 300      -- за сколько последних секунд показывать изменение (5 мин)
 local SCALE_W     = 0.8      -- ширина копии относительно оригинала
 local SCALE_H     = 0.75     -- высота копии относительно оригинала
-local SUFFIX      = ""       -- приписка после числа, например " /5m"
+local SUFFIX      = "/h"     -- приписка после числа
+local MIN_ELAPSED = 10       -- сколько секунд копить данные, прежде чем показывать скорость
 local IGNORE      = { Rank = true } -- какие фреймы пропускать
 -------------------------------------------
 
@@ -116,8 +118,14 @@ local function updateText(st)
 		table.remove(st.samples, 1)
 	end
 	if not st.cAmount then return end
-	-- реальное изменение за окно, без пересчёта на час
-	local diff = st.last - st.samples[1].v
+	-- сколько секунд реально набрано (максимум WINDOW)
+	local elapsed = math.min(WINDOW, now - st.start)
+	if elapsed < MIN_ELAPSED then
+		st.cAmount.Text = "..."
+		return
+	end
+	-- изменение за окно, пересчитанное на час
+	local diff = (st.last - st.samples[1].v) / elapsed * 3600
 	local abs = math.abs(diff)
 	local sign = ""
 	if abs >= 0.5 then sign = diff > 0 and "+" or "-" end
