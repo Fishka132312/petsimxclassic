@@ -1,4 +1,4 @@
--- LocalScript: IndexFarm v2 (fix удаления)йй
+-- LocalScript: IndexFarm v2 (fix удаления)ййццццц
 -- Индекс: обычный пет -> golden (Golden Machine) -> rainbow (Rainbow Machine)
 -- Пока открывает яйца, следит за инвентарём и крафтит сам.
 --
@@ -119,6 +119,9 @@ local X = {
 	MaxPricePct = 100,    -- не покупать яйца дороже N % от твоей валюты этого мира (100 = любые, на которые хватает)
 	allowed   = nil,      -- nil = любые редкости; иначе { [редкость] = true } - только эти петы становятся целями
 	lastV     = nil,
+	RELAX     = true,    -- если целей нет, пробуем цели ТЯЖЕЛЕЕ лимита Max eggs per pet (вместо ожидания Dark Matter)
+	RELAX_OPENS = 1000000, -- потолок для такого запасного режима (среднее число яиц на пета)
+	relax     = false,
 }
 _G.IndexCfg = _G.IndexCfg or {}
 
@@ -2295,7 +2298,7 @@ local function buildCandidates(variant, wantBroke)
 							local pd = Dir.Pets[petId]
 							local rarityOk = X.allowed == nil or (pd ~= nil and X.allowed[pd.rarity] == true)
 							if rarityOk and not X.skipped(petId, egg.area) and (n == 0 or (priceOk and (afford or wantBroke))) and chance * 100 >= MIN_CHANCE and chance * 100 <= X.MaxChance
-								and score <= MAX_EXPECTED_OPENS
+								and score <= (X.relax and math.max(MAX_EXPECTED_OPENS, X.RELAX_OPENS) or MAX_EXPECTED_OPENS)
 								and (not cur or X.eggBetter(score, cost, cur.score, cur.cost, eggName, cur.egg)) then
 								best[petId] = {
 									petId = petId, key = key, variant = variant,
@@ -2555,6 +2558,10 @@ local function farm(t)
 			return CURRENCY_FARM.ENABLED and "broke" or "failed"
 		end
 
+		-- мало места: сначала уменьшаем пачку (8 -> 3 -> 1), останавливаемся только если не влезает даже одно яйцо
+		while mode > 1 and not X.hasRoom(mode) do
+			mode = (mode == 8) and 3 or 1
+		end
 		if not X.hasRoom(mode) then
 			local msg = "inventory is full (" .. tostring(state.invText) .. "), free some slots"
 			logEvent("Stopped: " .. msg)
@@ -3721,6 +3728,13 @@ local function main()
 				if DM.collect() then harvest() flushDeletes(true) end
 			end
 			local list = (variant == 0) and buildAllCandidates() or buildCandidates(variant)
+			-- обычных целей нет: не ждём Dark Matter, а берём самых лёгких из тех, что отсеял лимит Max eggs per pet
+			if #list == 0 and X.RELAX then
+				X.relax = true
+				local okR, resR = pcall(function() return (variant == 0) and buildAllCandidates() or buildCandidates(variant) end)
+				X.relax = false
+				if okR and type(resR) == "table" then list = resR end
+			end
 			applyTravel(list)
 			do
 				local q = {}
@@ -3731,7 +3745,13 @@ local function main()
 				state.planQueue = q
 			end
 			if #list == 0 then
-				local bt = CURRENCY_FARM.ENABLED and CF.pickBroke(variant)
+				local bt = nil
+				if CURRENCY_FARM.ENABLED then
+					X.relax = X.RELAX
+					local okB, resB = pcall(CF.pickBroke, variant)
+					X.relax = false
+					if okB then bt = resB end
+				end
 				if bt then
 					local r = CF.runFor(bt)
 					if r == "stopped" then
