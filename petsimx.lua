@@ -4,7 +4,7 @@ local CheatName = "Evade"
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = false -- печатает в F9 что приходит из дропдауна ц
+local DEBUG = false -- печатает в F9 что приходит из дропдауна www
 
 local function dprint(...)
 	if DEBUG then print("[GUI]", ...) end
@@ -1363,9 +1363,9 @@ task.spawn(function()
 			lines[#lines + 1] = "Now: " .. tostring(s.status or "Idle")
 
 			if type(s.indexProgress) == "function" then
-				local ok, cur, total, farmable = isolated(s.indexProgress)
+				local ok, cur, total = isolated(s.indexProgress)
 				if ok and cur and total then
-					lines[#lines + 1] = "Index: " .. cur .. " pets (как в игре) | фарм-цели: " .. tostring(farmable or "?") .. "/" .. total
+					lines[#lines + 1] = "Index: " .. cur .. "/" .. total .. " pets"
 				end
 			end
 
