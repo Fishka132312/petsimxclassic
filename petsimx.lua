@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали работатьqq
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали работатьqqda
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -342,28 +342,6 @@ local function applyFarm()
 		end
 	end)
 end
-
--------------------------Main-----------------------
-
-local MainCat = Window:Category("Main")
-local MainPage = Window:Page({
-	Name = "Main",
-	Icon = "https://files.catbox.moe/ibf7ki.png",
-	Category = MainCat
-})
-
-local TeleportSection = MainPage:Section({ Name = "Teleport", Side = 2, Icon = "https://files.catbox.moe/ibf7ki.png" })
-
--- Safe Teleport: пока заглушка, логики нет
-local SafeTeleportToggle = TeleportSection:Toggle({
-	Name = "Safe Teleport",
-	Tooltip = "Safe teleport (not implemented yet)",
-	Flag = "SafeTeleport",
-	Default = false,
-	Callback = function(Value)
-		_G.SafeTeleport = Value and true or false
-	end
-})
 
 -------------------------Event-----------------------
 
@@ -867,6 +845,28 @@ FarmSettings:Slider({
 	Suffix = " s",
 	Callback = function(Value)
 		setCfg("HopTime", Value)
+	end
+})
+
+-------------------------Main-----------------------
+
+local MainCat = Window:Category("Main")
+local MainPage = Window:Page({
+	Name = "Main",
+	Icon = "https://files.catbox.moe/ibf7ki.png",
+	Category = MainCat
+})
+
+local TeleportSection = MainPage:Section({ Name = "Teleport", Side = 2, Icon = "https://files.catbox.moe/ibf7ki.png" })
+
+-- Safe Teleport: сама логика (невидимая коробка + ноуклип) лежит в Eggs/EggsOpen.lua и Auto/AutoIndex.lua, тут только флаг
+local SafeTeleportToggle = TeleportSection:Toggle({
+	Name = "Safe Teleport",
+	Tooltip = "Teleports of the scripts (eggs, machines) put you inside an invisible closed box with noclip: you do not touch the game parts and cannot fall out of the box",
+	Flag = "SafeTeleport",
+	Default = false,
+	Callback = function(Value)
+		_G.SafeTeleport = Value and true or false
 	end
 })
 
