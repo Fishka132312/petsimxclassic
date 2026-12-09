@@ -29,6 +29,7 @@ local scripts = {
   'Eggs/JustAutoOpen.lua',
   'Auto/AutoGolden.lua',
   'Auto/AutoRainbow.lua',
+  'Auto/AutoFuse.lua',
   'Auto/AutoIndex.lua',
   'Auto/AutoEnchant.lua',
   'Auto/AutoRankRewards.lua',
@@ -1173,9 +1174,27 @@ local CraftSection = MachinesPage:Section({ Name = "Crafting", Side = 1, Icon = 
 -- Golden и Rainbow не должны работать одновременно (телепортировало бы туда-сюда): включаешь один - второй выключается
 local AutoGoldenToggle, AutoRainbowToggle
 
+-- Телепорт к машине по кнопке (крафт идёт только пока ты рядом с машиной)
+local function tpToMachine(stateKey, title)
+	local genv = (getgenv and getgenv()) or _G
+	local st = genv[stateKey]
+	if not (st and st.goToMachine) then
+		Library:Notification({ Title = title, Description = "Script is not loaded yet", Duration = 3 })
+		return
+	end
+	task.spawn(function()
+		local ok, why = st.goToMachine()
+		Library:Notification({
+			Title = title,
+			Description = ok and "Teleported next to the machine" or ("Failed: " .. tostring(why)),
+			Duration = 4
+		})
+	end)
+end
+
 AutoGoldenToggle = CraftSection:Toggle({
 	Name = "Auto Golden",
-	Tooltip = "Crafts golden pets in the Golden Machine (5-6 same pets)",
+	Tooltip = "Crafts golden pets while you stand near the Golden Machine (5-6 same pets). Use the TP button to get there",
 	Flag = "AutoGoldenCraft",
 	Default = false,
 	Callback = function(Value)
@@ -1189,7 +1208,7 @@ AutoGoldenToggle = CraftSection:Toggle({
 
 AutoRainbowToggle = CraftSection:Toggle({
 	Name = "Auto Rainbow",
-	Tooltip = "Crafts rainbow pets in the Rainbow Machine (6 same golden pets)",
+	Tooltip = "Crafts rainbow pets while you stand near the Rainbow Machine (6 same golden pets). Use the TP button to get there",
 	Flag = "AutoRainbowCraft",
 	Default = false,
 	Callback = function(Value)
@@ -1199,6 +1218,18 @@ AutoRainbowToggle = CraftSection:Toggle({
 			if AutoGoldenToggle then pcall(function() AutoGoldenToggle:Set(false) end) end
 		end
 	end
+})
+
+CraftSection:Button({
+	Name = "TP to Golden Machine",
+	Tooltip = "Teleports you next to the Golden Machine (to its world first if needed). Crafting works only while you are near it",
+	Callback = function() tpToMachine("__AutoGolden", "Golden Machine") end
+})
+
+CraftSection:Button({
+	Name = "TP to Rainbow Machine",
+	Tooltip = "Teleports you next to the Rainbow Machine (to its world first if needed). Crafting works only while you are near it",
+	Callback = function() tpToMachine("__AutoRainbow", "Rainbow Machine") end
 })
 
 _G.AutoGoldenPets = _G.AutoGoldenPets or 6
@@ -2018,6 +2049,37 @@ local AutoEnchantToggle = EnchantSection:Button({
 		end
 		_G.AutoEnchantGui = true
 	end
+})
+
+-- Телепорт к Enchant / Fuse машине (делает Auto/MachineTP.lua: сам ищет нужный мир и встаёт рядом с машиной)
+local function tpMachine(kind, title)
+	local genv = (getgenv and getgenv()) or _G
+	local tp = genv.__MachineTP
+	if not tp then
+		Library:Notification({ Title = title, Description = "MachineTP script is not loaded", Duration = 3 })
+		return
+	end
+	Library:Notification({ Title = title, Description = "Teleporting...", Duration = 2 })
+	task.spawn(function()
+		local ok, why = tp.go(kind)
+		Library:Notification({
+			Title = title,
+			Description = ok and "Teleported next to the machine" or ("Failed: " .. tostring(why)),
+			Duration = 5
+		})
+	end)
+end
+
+EnchantSection:Button({
+	Name = "TP to Enchant Machine",
+	Tooltip = "Teleports you next to the Enchant Machine (finds its world automatically)",
+	Callback = function() tpMachine("enchant", "Enchant Machine") end
+})
+
+EnchantSection:Button({
+	Name = "TP to Fuse Machine",
+	Tooltip = "Teleports you next to the Fuse Pets machine (finds its world automatically)",
+	Callback = function() tpMachine("fuse", "Fuse Machine") end
 })
 
 -- Синхронизация: окно закрывается крестиком или переменной - тоггл тоже выключается
