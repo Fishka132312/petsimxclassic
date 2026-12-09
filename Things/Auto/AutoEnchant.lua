@@ -19,6 +19,8 @@
 -- Remote ("Enchant Pets") ищется сам: у Network.Invoke берётся помощник _remoteFunction(name), который отдаёт
 -- настоящий ремоут по имени и не проходит античит-проверку. Запасной поиск - по строкам в GC.
 -- Повторный запуск скрипта заменяет прошлую копию (выбор петов и энчантов сохраняется).
+-- Start Enchant сначала проверяет, что ты рядом с Enchant машиной; если нет - MachineTP.lua телепортирует в её мир и к ней,
+-- и только потом начинается энчант. Нужен загруженный Auto/MachineTP.lua.
 
 local env = (getgenv and getgenv()) or _G
 local KEY, DATA_KEY = "__AutoEnchant", "__AutoEnchantData"
@@ -61,6 +63,7 @@ local S = {
 	alive = true,
 	open = false,
 	enchanting = false,
+	travelling = false,  -- идёт телепорт к Enchant машине перед стартом
 	active = {},        -- uid, которые энчантятся прямо сейчас
 	done = {},          -- uid, получившие нужный энчант за этот запуск
 	finished = 0,
@@ -636,6 +639,15 @@ local function stopEnchant(msg, color)
 	refreshInfo()
 end
 
+-- проверка/телепорт к Enchant машине (делает MachineTP.lua). true = можно энчантить
+local function ensureAtEnchant()
+	local tp = env.__MachineTP
+	if not tp then return false, "MachineTP.lua is not loaded" end
+	if tp.near("enchant") then return true end
+	setStatus("Going to the Enchant Machine...", THEME.White)
+	return tp.go("enchant")
+end
+
 local function enchantLoop()
 	S.enchanting = true
 	S.active, S.done, S.finished = {}, {}, 0
@@ -643,7 +655,7 @@ local function enchantLoop()
 	updateStartButton()
 	refreshInfo()
 
-	local fails, rolls = 0, 0
+	local fails, rolls, farTries = 0, 0, 0
 	while S.alive and S.enchanting do
 		-- 1) кто из текущих уже получил нужный энчант - выходит из работы
 		local keep = {}
@@ -702,10 +714,17 @@ local function enchantLoop()
 
 		if ok and res then
 			rolls += 1
-			fails = 0
+			fails, farTries = 0, 0
 			setStatus(string.format("Enchanting... rolls: %d", rolls), THEME.White)
 			task.wait(ROLL_DELAY)
+		elseif (env.__MachineTP and not env.__MachineTP.near("enchant")) and farTries < 3 then
+			-- отошли от машины / сменился мир: возвращаемся к ней и пробуем снова (сбои не считаем)
+			farTries += 1
+			setStatus("Returning to the Enchant Machine...", THEME.White)
+			env.__MachineTP.go("enchant")
+			task.wait(1)
 		else
+			farTries = 0
 			fails += 1
 			if not remote then
 				stopEnchant("Enchant remote not found", THEME.Red)
@@ -723,6 +742,7 @@ local function enchantLoop()
 end
 
 local function onStart()
+	if S.travelling then setStatus("Teleporting to the Enchant Machine...", THEME.White) return end
 	if S.enchanting then
 		stopEnchant("Stopped", THEME.White)
 		return
@@ -747,7 +767,17 @@ local function onStart()
 		return
 	end
 	confirmUntil = 0
-	task.spawn(enchantLoop)
+	S.travelling = true
+	task.spawn(function()
+		local ok, why = ensureAtEnchant()
+		S.travelling = false
+		if not S.alive then return end
+		if not ok then
+			setStatus("Can't reach the Enchant Machine: " .. tostring(why), THEME.Red)
+			return
+		end
+		enchantLoop()
+	end)
 end
 
 -- панель справа от инвентаря в стиле окна Enchant Pets. Нарисована в пикселях окна инвентаря 574x287 (REF_H = 287)
