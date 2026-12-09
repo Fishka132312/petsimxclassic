@@ -3,7 +3,7 @@
 --------------------------------------------------------------------------------
 local CONFIG = {
 	TeleportDistance = 10, -- if teleport is on and you are farther than this from the egg, teleport to it
-	MaxFailures      = 5,  -- every N failures in a row -> a notification is shown (auto-open NEVER stops by itself)qq
+	MaxFailures      = 5,  -- every N failures in a row -> a notification is shown (auto-open NEVER stops by itself)
 	FailDelay        = 1,  -- pause after a failed purchase
 	RescanInterval   = 15, -- how often to rescan eggs on the map
 	AfkAttempts      = 8,    -- AFK+TP: how many purchase attempts at the egg before giving up and going back
@@ -64,14 +64,25 @@ function SafeTP.on()
 	return _G.SafeTeleport == true
 end
 
--- высота центра HumanoidRootPart над поверхностью, на которой стоит персонаж
+-- расстояние от центра HumanoidRootPart до самой нижней точки персонажа (ступни).
+-- Берём реальные границы модели, а не только HipHeight: у разных ригов они отличаются, и из-за этого платформа
+-- оказывалась выше ног -> персонаж стоял "внутри" парта и его трясло.
 local function safeFootOffset()
 	local lp = game:GetService("Players").LocalPlayer
 	local char = lp and lp.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local root = char and char:FindFirstChild("HumanoidRootPart")
-	if hum and root then return hum.HipHeight + root.Size.Y / 2 end
-	return 3
+	local off = 3
+	if hum and root then
+		off = hum.HipHeight + root.Size.Y / 2
+		local ok, bbCF, bbSize = pcall(function() return char:GetBoundingBox() end)
+		if ok and bbCF and bbSize then
+			local bottom = bbCF.Position.Y - bbSize.Y / 2
+			local viaBox = root.Position.Y - bottom
+			if viaBox > off and viaBox < 12 then off = viaBox end
+		end
+	end
+	return off
 end
 
 -- платформа под точкой pos (pos = где будет стоять центр HumanoidRootPart)
@@ -84,11 +95,12 @@ function SafeTP.platform(pos)
 	p.Anchored = true
 	p.CanCollide = true
 	p.CanTouch = false
-	p.Size = Vector3.new(14, 1, 14)
+	p.Size = Vector3.new(14, 3, 14)
 	p.Transparency = 0.6
 	p.Material = Enum.Material.SmoothPlastic
 	p.Color = Color3.fromRGB(150, 90, 255)
-	p.CFrame = CFrame.new(pos - Vector3.new(0, safeFootOffset() + 0.5, 0))
+	-- верх платформы чуть ниже ступней (зазор 0.3), толщина 3 - персонаж никогда не оказывается внутри парта
+	p.CFrame = CFrame.new(pos - Vector3.new(0, safeFootOffset() + 0.3 + 1.5, 0))
 	p.Parent = workspace
 	SafeTP.PARTS[key] = p
 	table.insert(SafeTP.ORDER, key)
@@ -115,7 +127,7 @@ function SafeTP.standing(pos)
 	for _, p in pairs(SafeTP.PARTS) do
 		if p.Parent then
 			local d = pos - p.Position
-			if math.abs(d.X) <= 8 and math.abs(d.Z) <= 8 and d.Y > 0 and d.Y < 8 then return true end
+			if math.abs(d.X) <= 8 and math.abs(d.Z) <= 8 and d.Y > 0 and d.Y < 10 then return true end
 		end
 	end
 	return false
