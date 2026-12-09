@@ -17,6 +17,9 @@ local CONFIG = {
 	AfkCdMargin      = 0.1,  -- AFK+TP: safety margin added to the learned cooldown
 	AfkCdPrecision   = 0.15, -- AFK+TP: stop refining the cooldown when it is known this precisely
 	AfkSpamMax       = 15,   -- AFK+TP: if the server says "too fast", keep spamming at the egg for at most this many seconds (then go Home)
+	StealthDepthMin  = 15,   -- Hidden TP: minimum depth under the target (studs)
+	StealthDepthMax  = 20,   -- Hidden TP: maximum depth under the target (studs)
+	StealthPlatform  = Vector3.new(14, 1, 14), -- Hidden TP: size of the invisible platform under the player
 	MoneyPoll        = 0.5,  -- how often (sec) to check the balance while waiting for money
 	MoneyMargin      = 1.01, -- wait until balance >= price * amount * this (the price on the egg is rounded)
 	MoneyWords       = { "enough", "afford", "insufficient", "not enough", "need more", "too poor" }, -- parts of the server's "no money" message (lowercase)
@@ -349,9 +352,80 @@ local AutoOpen = {
 	WaitAnimation = false,
 	Afk = false,      -- AFK+TP: stand at Home, hop to the egg only for the purchase
 	Home = nil,       -- CFrame of the spot to return to
+	Stealth = false,  -- Hidden TP: every teleport lands 15-20 studs UNDER the target, on an invisible platform
+	LastReal = nil,   -- last real (visible) teleport target, used to come back up when stopping
 	Opened = 0,
 	Token = nil,
 }
+
+--------------------------------------------------------------------------------
+-- HIDDEN TP: teleport 15-20 studs under the target and put an invisible platform
+-- under the player so he does not fall. Nobody sees him (he is under the map).
+--------------------------------------------------------------------------------
+local stealthPart
+
+local function removePlatform()
+	if stealthPart then
+		pcall(function() stealthPart:Destroy() end)
+		stealthPart = nil
+	end
+end
+
+local function placePlatform(pos)
+	local r = getRoot()
+	if not r then return end
+	if not (stealthPart and stealthPart.Parent) then
+		local part = Instance.new("Part")
+		part.Name = "EggStealthPlatform"
+		part.Anchored = true
+		part.CanCollide = true
+		part.CanQuery = false
+		part.CanTouch = false
+		part.Transparency = 1
+		part.Size = CONFIG.StealthPlatform
+		part.Parent = Workspace
+		stealthPart = part
+	end
+	-- distance from the root center to the soles of the feet
+	local feet = 3
+	pcall(function()
+		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if hum then feet = hum.HipHeight + r.Size.Y / 2 end
+	end)
+	stealthPart.CFrame = CFrame.new(pos.X, pos.Y - feet - stealthPart.Size.Y / 2, pos.Z)
+end
+
+-- Teleport to cf. hidden = true -> 15-20 studs lower + platform; false -> normal teleport, platform removed
+local function tpTo(cf, hidden)
+	local r = getRoot()
+	if not r then return false end
+	AutoOpen.LastReal = cf -- the real (visible) target, to come back up when stopping
+	if hidden then
+		local depth = CONFIG.StealthDepthMin + math.random() * (CONFIG.StealthDepthMax - CONFIG.StealthDepthMin)
+		local pos = cf.Position - Vector3.new(0, depth, 0)
+		placePlatform(pos)              -- platform FIRST, so there is no fall
+		r.CFrame = CFrame.new(pos) * (cf - cf.Position)
+	else
+		removePlatform()
+		r.CFrame = cf
+	end
+	pcall(function()
+		r.AssemblyLinearVelocity = Vector3.zero
+		r.AssemblyAngularVelocity = Vector3.zero
+	end)
+	return true
+end
+
+-- come back up to the real map (used when stopping / turning Hidden TP off)
+local function leaveStealth()
+	if not stealthPart then return end
+	local target = (AutoOpen.Afk and AutoOpen.Home) or AutoOpen.LastReal
+	if target then
+		tpTo(target, false)
+	else
+		removePlatform()
+	end
+end
 
 --------------------------------------------------------------------------------
 -- AUTO-LEARN: get the real remote straight from the game's Network module
@@ -448,6 +522,16 @@ function EggTools.SetAfk(value)
 	AutoOpen.Afk = value
 	if value then
 		if not EggTools.SetHome() then AutoOpen.Home = nil end
+	end
+	return value
+end
+
+-- Hidden TP on/off (teleports 15-20 studs under the target + invisible platform)
+function EggTools.SetStealth(value)
+	value = value and true or false
+	AutoOpen.Stealth = value
+	if not value and not AutoOpen.Enabled then
+		leaveStealth()
 	end
 	return value
 end
@@ -659,22 +743,14 @@ local function goHome()
 	local home = AutoOpen.Home
 	local r = getRoot()
 	if r and home then
-		r.CFrame = home
-		pcall(function()
-			r.AssemblyLinearVelocity = Vector3.zero
-			r.AssemblyAngularVelocity = Vector3.zero
-		end)
+		tpTo(home, AutoOpen.Stealth)
 	end
 end
 
 local function toEgg(center)
 	local r = getRoot()
 	if not r then return false end
-	r.CFrame = CFrame.new(center.Position + CONFIG.AfkEggOffset)
-	pcall(function()
-		r.AssemblyLinearVelocity = Vector3.zero
-		r.AssemblyAngularVelocity = Vector3.zero
-	end)
+	tpTo(CFrame.new(center.Position + CONFIG.AfkEggOffset), AutoOpen.Stealth)
 	return true
 end
 
@@ -741,7 +817,9 @@ local function afkOpenOnce(eggId, amount, token)
 		lastIsCd = cdOnRefuse(cd, callTime)
 		if os.clock() >= deadline then break end
 		local r = getRoot()
-		if r and (r.Position - center.Position).Magnitude > 12 then
+		local away = r and (r.Position - center.Position)
+		if away and AutoOpen.Stealth then away = Vector3.new(away.X, 0, away.Z) end
+		if away and away.Magnitude > 12 then
 			toEgg(center) -- got pushed away / rubber-banded
 		end
 		task.wait(CONFIG.AfkRetryWait)
@@ -821,10 +899,15 @@ function AutoOpen.Start(eggId, amount)
 
 			if AutoOpen.Teleport and not AutoOpen.Afk then
 				local egg, center, dist = nearestEgg(id)
+				local rootPart = getRoot()
+				if AutoOpen.Stealth and rootPart and center then
+					-- we stand under the map: compare only the horizontal distance
+					local d = rootPart.Position - center.Position
+					dist = Vector3.new(d.X, 0, d.Z).Magnitude
+				end
 				if egg and center and dist and dist > CONFIG.TeleportDistance then
-					local rootPart = getRoot()
 					if rootPart then
-						rootPart.CFrame = CFrame.new(center.Position + Vector3.new(0, 3, 6))
+						tpTo(CFrame.new(center.Position + Vector3.new(0, 3, 6)), AutoOpen.Stealth)
 						task.wait(0.3)
 					end
 				end
@@ -875,11 +958,14 @@ function AutoOpen.Start(eggId, amount)
 				task.wait(CONFIG.FailDelay)
 			end
 		end
+		-- stopped: come back up from under the map (unless a new run has already started)
+		if not AutoOpen.Enabled then pcall(leaveStealth) end
 	end)
 end
 
 function AutoOpen.Stop()
 	AutoOpen.Enabled = false
+	pcall(leaveStealth)
 end
 
 EggTools.AutoOpen = AutoOpen
