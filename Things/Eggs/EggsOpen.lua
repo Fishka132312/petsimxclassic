@@ -3,7 +3,7 @@
 --------------------------------------------------------------------------------
 local CONFIG = {
 	TeleportDistance = 10, -- if teleport is on and you are farther than this from the egg, teleport to it
-	MaxFailures      = 5,  -- every N failures in a row -> a notification is shown (auto-open NEVER stops by itself)
+	MaxFailures      = 5,  -- every N failures in a row -> a notification is shown (auto-open NEVER stops by itself)qq
 	FailDelay        = 1,  -- pause after a failed purchase
 	RescanInterval   = 15, -- how often to rescan eggs on the map
 	AfkAttempts      = 8,    -- AFK+TP: how many purchase attempts at the egg before giving up and going back
@@ -17,9 +17,6 @@ local CONFIG = {
 	AfkCdMargin      = 0.1,  -- AFK+TP: safety margin added to the learned cooldown
 	AfkCdPrecision   = 0.15, -- AFK+TP: stop refining the cooldown when it is known this precisely
 	AfkSpamMax       = 15,   -- AFK+TP: if the server says "too fast", keep spamming at the egg for at most this many seconds (then go Home)
-	SafeDepthMin  = 15,   -- Safe Teleport: minimum depth under the target (studs)
-	SafeDepthMax  = 20,   -- Safe Teleport: maximum depth under the target (studs)
-	SafePlatform  = Vector3.new(14, 1, 14), -- Safe Teleport: size of the invisible platform under the player
 	MoneyPoll        = 0.5,  -- how often (sec) to check the balance while waiting for money
 	MoneyMargin      = 1.01, -- wait until balance >= price * amount * this (the price on the egg is rounded)
 	MoneyWords       = { "enough", "afford", "insufficient", "not enough", "need more", "too poor" }, -- parts of the server's "no money" message (lowercase)
@@ -52,6 +49,78 @@ local function getRoot()
 	local char = LocalPlayer.Character
 	return char and char:FindFirstChild("HumanoidRootPart")
 end
+
+-- ===== SAFE TELEPORT =====
+-- Включается тоглом Safe Teleport в GUI (_G.SafeTeleport). Когда включён, каждый телепорт скрипта
+-- опускает игрока на SAFE_DEPTH студов ниже цели и ставит под ним платформу, чтобы он не упал.
+local SafeTP = { DEPTH = 15, ORDER = {}, PARTS = {}, NAME = "SafeTPPlatform_Eggs" }
+do
+	for _, o in ipairs(workspace:GetChildren()) do
+		if o.Name == SafeTP.NAME then pcall(function() o:Destroy() end) end
+	end
+end
+
+function SafeTP.on()
+	return _G.SafeTeleport == true
+end
+
+-- высота центра HumanoidRootPart над поверхностью, на которой стоит персонаж
+local function safeFootOffset()
+	local lp = game:GetService("Players").LocalPlayer
+	local char = lp and lp.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if hum and root then return hum.HipHeight + root.Size.Y / 2 end
+	return 3
+end
+
+-- платформа под точкой pos (pos = где будет стоять центр HumanoidRootPart)
+function SafeTP.platform(pos)
+	local key = math.floor(pos.X + 0.5) .. "," .. math.floor(pos.Y + 0.5) .. "," .. math.floor(pos.Z + 0.5)
+	local p = SafeTP.PARTS[key]
+	if p and p.Parent then return p end
+	p = Instance.new("Part")
+	p.Name = SafeTP.NAME
+	p.Anchored = true
+	p.CanCollide = true
+	p.CanTouch = false
+	p.Size = Vector3.new(14, 1, 14)
+	p.Transparency = 0.6
+	p.Material = Enum.Material.SmoothPlastic
+	p.Color = Color3.fromRGB(150, 90, 255)
+	p.CFrame = CFrame.new(pos - Vector3.new(0, safeFootOffset() + 0.5, 0))
+	p.Parent = workspace
+	SafeTP.PARTS[key] = p
+	table.insert(SafeTP.ORDER, key)
+	-- не копим платформы бесконечно
+	while #SafeTP.ORDER > 25 do
+		local old = table.remove(SafeTP.ORDER, 1)
+		local op = SafeTP.PARTS[old]
+		SafeTP.PARTS[old] = nil
+		if op then pcall(function() op:Destroy() end) end
+	end
+	return p
+end
+
+-- cf -> cf на DEPTH студов ниже + платформа (если Safe Teleport выключен, возвращает cf как есть)
+function SafeTP.dest(cf)
+	if not SafeTP.on() then return cf end
+	local lowered = cf - Vector3.new(0, SafeTP.DEPTH, 0)
+	SafeTP.platform(lowered.Position)
+	return lowered
+end
+
+-- стоит ли игрок сейчас на нашей платформе (чтобы не опускаться ещё на 15 студов при запоминании точки)
+function SafeTP.standing(pos)
+	for _, p in pairs(SafeTP.PARTS) do
+		if p.Parent then
+			local d = pos - p.Position
+			if math.abs(d.X) <= 8 and math.abs(d.Z) <= 8 and d.Y > 0 and d.Y < 8 then return true end
+		end
+	end
+	return false
+end
+
 
 --------------------------------------------------------------------------------
 -- 0. CAPTURING THE REAL PURCHASE CALL
@@ -352,80 +421,9 @@ local AutoOpen = {
 	WaitAnimation = false,
 	Afk = false,      -- AFK+TP: stand at Home, hop to the egg only for the purchase
 	Home = nil,       -- CFrame of the spot to return to
-	Safe = false,  -- Safe Teleport: every teleport lands 15-20 studs UNDER the target, on an invisible platform
-	LastReal = nil,   -- last real (visible) teleport target, used to come back up when stopping
 	Opened = 0,
 	Token = nil,
 }
-
---------------------------------------------------------------------------------
--- HIDDEN TP: teleport 15-20 studs under the target and put an invisible platform
--- under the player so he does not fall. Nobody sees him (he is under the map).
---------------------------------------------------------------------------------
-local safePart
-
-local function removePlatform()
-	if safePart then
-		pcall(function() safePart:Destroy() end)
-		safePart = nil
-	end
-end
-
-local function placePlatform(pos)
-	local r = getRoot()
-	if not r then return end
-	if not (safePart and safePart.Parent) then
-		local part = Instance.new("Part")
-		part.Name = "SafeTeleportPlatform"
-		part.Anchored = true
-		part.CanCollide = true
-		part.CanQuery = false
-		part.CanTouch = false
-		part.Transparency = 1
-		part.Size = CONFIG.SafePlatform
-		part.Parent = Workspace
-		safePart = part
-	end
-	-- distance from the root center to the soles of the feet
-	local feet = 3
-	pcall(function()
-		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-		if hum then feet = hum.HipHeight + r.Size.Y / 2 end
-	end)
-	safePart.CFrame = CFrame.new(pos.X, pos.Y - feet - safePart.Size.Y / 2, pos.Z)
-end
-
--- Teleport to cf. hidden = true -> 15-20 studs lower + platform; false -> normal teleport, platform removed
-local function tpTo(cf, hidden)
-	local r = getRoot()
-	if not r then return false end
-	AutoOpen.LastReal = cf -- the real (visible) target, to come back up when stopping
-	if hidden then
-		local depth = CONFIG.SafeDepthMin + math.random() * (CONFIG.SafeDepthMax - CONFIG.SafeDepthMin)
-		local pos = cf.Position - Vector3.new(0, depth, 0)
-		placePlatform(pos)              -- platform FIRST, so there is no fall
-		r.CFrame = CFrame.new(pos) * (cf - cf.Position)
-	else
-		removePlatform()
-		r.CFrame = cf
-	end
-	pcall(function()
-		r.AssemblyLinearVelocity = Vector3.zero
-		r.AssemblyAngularVelocity = Vector3.zero
-	end)
-	return true
-end
-
--- come back up to the real map (used when stopping / turning Safe Teleport off)
-local function leaveSafe()
-	if not safePart then return end
-	local target = (AutoOpen.Afk and AutoOpen.Home) or AutoOpen.LastReal
-	if target then
-		tpTo(target, false)
-	else
-		removePlatform()
-	end
-end
 
 --------------------------------------------------------------------------------
 -- AUTO-LEARN: get the real remote straight from the game's Network module
@@ -510,7 +508,11 @@ end)
 function EggTools.SetHome()
 	local r = getRoot()
 	if r then
-		AutoOpen.Home = r.CFrame
+		local cf = r.CFrame
+		if SafeTP.on() and SafeTP.standing(r.Position) then
+			cf = cf + Vector3.new(0, SafeTP.DEPTH, 0) -- мы уже внизу: Home = точка над платформой
+		end
+		AutoOpen.Home = cf
 		return true
 	end
 	return false
@@ -522,16 +524,6 @@ function EggTools.SetAfk(value)
 	AutoOpen.Afk = value
 	if value then
 		if not EggTools.SetHome() then AutoOpen.Home = nil end
-	end
-	return value
-end
-
--- Safe Teleport on/off (teleports 15-20 studs under the target + invisible platform)
-function EggTools.SetSafeTeleport(value)
-	value = value and true or false
-	AutoOpen.Safe = value
-	if not value and not AutoOpen.Enabled then
-		leaveSafe()
 	end
 	return value
 end
@@ -743,14 +735,22 @@ local function goHome()
 	local home = AutoOpen.Home
 	local r = getRoot()
 	if r and home then
-		tpTo(home, AutoOpen.Safe)
+		r.CFrame = SafeTP.dest(home)
+		pcall(function()
+			r.AssemblyLinearVelocity = Vector3.zero
+			r.AssemblyAngularVelocity = Vector3.zero
+		end)
 	end
 end
 
 local function toEgg(center)
 	local r = getRoot()
 	if not r then return false end
-	tpTo(CFrame.new(center.Position + CONFIG.AfkEggOffset), AutoOpen.Safe)
+	r.CFrame = SafeTP.dest(CFrame.new(center.Position + CONFIG.AfkEggOffset))
+	pcall(function()
+		r.AssemblyLinearVelocity = Vector3.zero
+		r.AssemblyAngularVelocity = Vector3.zero
+	end)
 	return true
 end
 
@@ -817,9 +817,7 @@ local function afkOpenOnce(eggId, amount, token)
 		lastIsCd = cdOnRefuse(cd, callTime)
 		if os.clock() >= deadline then break end
 		local r = getRoot()
-		local away = r and (r.Position - center.Position)
-		if away and AutoOpen.Safe then away = Vector3.new(away.X, 0, away.Z) end
-		if away and away.Magnitude > 12 then
+		if r and (r.Position - center.Position).Magnitude > 12 then
 			toEgg(center) -- got pushed away / rubber-banded
 		end
 		task.wait(CONFIG.AfkRetryWait)
@@ -899,15 +897,11 @@ function AutoOpen.Start(eggId, amount)
 
 			if AutoOpen.Teleport and not AutoOpen.Afk then
 				local egg, center, dist = nearestEgg(id)
-				local rootPart = getRoot()
-				if AutoOpen.Safe and rootPart and center then
-					-- we stand under the map: compare only the horizontal distance
-					local d = rootPart.Position - center.Position
-					dist = Vector3.new(d.X, 0, d.Z).Magnitude
-				end
-				if egg and center and dist and dist > CONFIG.TeleportDistance then
+				local tpDist = CONFIG.TeleportDistance + (SafeTP.on() and SafeTP.DEPTH or 0)
+				if egg and center and dist and dist > tpDist then
+					local rootPart = getRoot()
 					if rootPart then
-						tpTo(CFrame.new(center.Position + Vector3.new(0, 3, 6)), AutoOpen.Safe)
+						rootPart.CFrame = SafeTP.dest(CFrame.new(center.Position + Vector3.new(0, 3, 6)))
 						task.wait(0.3)
 					end
 				end
@@ -958,14 +952,11 @@ function AutoOpen.Start(eggId, amount)
 				task.wait(CONFIG.FailDelay)
 			end
 		end
-		-- stopped: come back up from under the map (unless a new run has already started)
-		if not AutoOpen.Enabled then pcall(leaveSafe) end
 	end)
 end
 
 function AutoOpen.Stop()
 	AutoOpen.Enabled = false
-	pcall(leaveSafe)
 end
 
 EggTools.AutoOpen = AutoOpen
