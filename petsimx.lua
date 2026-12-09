@@ -404,6 +404,7 @@ task.spawn(function()
 	end
 end)
 
+local farmGuiReady = false -- true после загрузки GUI и конфига (до этого без уведомлений)
 local PetsFarmToggle = AutoFarmSection:Toggle({
 	Name = "Pets Auto Farm",
 	Tooltip = "Sends pets to coins in selected locations",
@@ -427,11 +428,14 @@ local PetsFarmToggle = AutoFarmSection:Toggle({
 				selectedLocations = normalize(Library.Flags["FarmLocations"])
 			end
 			if #selectedLocations == 0 then
-				Library:Notification({
-					Title = "Pets Farm",
-					Description = "Select at least one location",
-					Duration = 3
-				})
+				-- при загрузке конфига локации могут прийти позже: тогда фарм запустит страж ниже
+				if farmGuiReady then
+					Library:Notification({
+						Title = "Pets Farm",
+						Description = "Select at least one location",
+						Duration = 3
+					})
+				end
 				return
 			end
 			tools.AutoFarm.Stop()
@@ -442,27 +446,30 @@ local PetsFarmToggle = AutoFarmSection:Toggle({
 	end
 })
 
--- Автозапуск фарма, если тоггл был включён сохранённым конфигом при запуске GUI
+-- Постоянный "страж" автофарма.
+-- Раньше автозапуск делал ~20 проверок за 10 сек и выходил, если флаг ещё false: конфиг применяется
+-- в самом конце загрузки GUI (CreateSettingsPage), то есть позже, и фарм так и не стартовал.
+-- Теперь страж работает всё время: пока чекбокс "Pets Auto Farm" включён, а фарм почему-то не идёт
+-- (конфиг применился поздно, локации пришли поздно, Restart/Start упал с ошибкой) - он его запускает.
+-- Выключается фарм ТОЛЬКО самим чекбоксом (флаг = false).
 task.spawn(function()
-	for _ = 1, 20 do
-		task.wait(0.5)
-		if not Library.Flags["PetsAutoFarm"] then return end
-		local tools = _G.PetTools
-		if tools and tools.AutoFarm then
-			if tools.AutoFarm.Enabled then return end
-			if #selectedLocations == 0 then
-				selectedLocations = normalize(Library.Flags["FarmLocations"])
-			end
-			if #selectedTypes == 0 then
-				selectedTypes = normalize(Library.Flags["FarmCoinTypes"])
-			end
-			if #selectedLocations > 0 then
-				tools.AutoFarm.Stop()
-				if tools.AutoFarm.SetCoinTypes then tools.AutoFarm.SetCoinTypes(selectedTypes) end
-				tools.AutoFarm.Start(selectedLocations)
-				return
-			end
-		end
+	while true do
+		task.wait(1)
+		pcall(function()
+			if not Library.Flags["PetsAutoFarm"] then return end
+			local tools = _G.PetTools
+			if not (tools and tools.AutoFarm) or tools.AutoFarm.Enabled then return end
+			local locs = normalize(Library.Flags["FarmLocations"])
+			if #locs == 0 then locs = selectedLocations end
+			if #locs == 0 then return end -- локации ещё не подгрузились - попробуем на следующем тике
+			selectedLocations = locs
+			local types = normalize(Library.Flags["FarmCoinTypes"])
+			if #types == 0 then types = selectedTypes end
+			selectedTypes = types
+			tools.AutoFarm.Stop()
+			if tools.AutoFarm.SetCoinTypes then tools.AutoFarm.SetCoinTypes(types) end
+			tools.AutoFarm.Start(locs)
+		end)
 	end
 end)
 
@@ -2208,6 +2215,8 @@ Window:Init()
 task.defer(function()
 	task.wait(0.3)
 	revealGui()
+	task.wait(2)
+	farmGuiReady = true
 end)
 
 task.defer(function()
