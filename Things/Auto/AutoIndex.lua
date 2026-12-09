@@ -1,4 +1,4 @@
--- LocalScript: IndexFarm v2 (fix удаления)
+-- LocalScript: IndexFarm v2 (fix удаления)eeeeeeeee
 -- Индекс: обычный пет -> golden (Golden Machine) -> rainbow (Rainbow Machine)
 -- Пока открывает яйца, следит за инвентарём и крафтит сам.
 --
@@ -165,9 +165,10 @@ local player = Players.LocalPlayer
 --   * вокруг точки строится невидимая закрытая коробка, а позиция каждый кадр зажимается внутри неё
 --     (персонаж не проваливается дальше и не вылетает наружу).
 -- Если игрока унесло чужим телепортом (респавн, смена мира) далеко от коробки - ноуклип снимается сам.
--- Не открываются яйца / сервер не принимает действия на глубине -> уменьши DEPTH (например 8).
+-- Не открываются яйца / сервер не принимает действия на глубине -> уменьши DEPTH (например 15)
+-- или задай _G.SafeTeleportDepth = 15 перед запуском скрипта.
 local SafeTP = {
-	DEPTH = 15, SIZE = 16, HEIGHT = 12, THICK = 4, MAXBOXES = 8,
+	DEPTH = tonumber(_G.SafeTeleportDepth) or 30, SIZE = 16, HEIGHT = 12, THICK = 4, MAXBOXES = 8,
 	ORDER = {}, PARTS = {}, INFO = setmetatable({}, { __mode = "k" }), N = 0,
 	NAME = "SafeTPBox_Index", CURRENT = nil,
 	SAVED = setmetatable({}, { __mode = "k" }),
@@ -330,6 +331,20 @@ function SafeTP.sinkHere()
 	end)
 end
 
+-- после телепорта средствами игры: прячем и ещё sec секунд следим - если игра (или подгрузка мира)
+-- выкинула персонажа обратно на поверхность, прячем снова
+function SafeTP.ensureSunk(sec)
+	if not SafeTP.on() then return end
+	local LP = game:GetService("Players").LocalPlayer
+	local t0 = os.clock()
+	repeat
+		local ch = LP.Character
+		local root = ch and ch:FindFirstChild("HumanoidRootPart")
+		if root and not SafeTP.standing(root.Position) then pcall(SafeTP.sinkHere) end
+		task.wait(0.15)
+	until os.clock() - t0 >= (sec or 2)
+end
+
 -- циклы ноуклипа и удержания в коробке. При повторном запуске скрипта старые соединения отключаются.
 do
 	local gk = "__SafeTPConns_" .. SafeTP.NAME
@@ -437,6 +452,8 @@ local state = {
 	deleteDirectFailed = false,
 	deleteHintAt = 0,
 	skipRequested = false,
+	skippedKeys = {}, -- цели, скипнутые кнопкой / клавишей: не берутся до перезапуска Auto Index
+	tpBusy = false,
 	pinned = nil,
 	lastEgg = nil,
 }
@@ -748,6 +765,18 @@ local cooldown = {}
 local function isCooling(k) return (cooldown[k] or 0) > os.clock() end
 local function coolDown(k, sec) cooldown[k] = os.clock() + (sec or COOLDOWN) end
 
+-- скип цели: больше не берём её, пока Auto Index не выключат и не включат заново
+function X.skipTarget(t)
+	if not (t and t.key) then return end
+	if not state.skippedKeys[t.key] then
+		state.skippedKeys[t.key] = true
+		logEvent(string.format("Skipped: %s (%s), won't come back until Auto Index is restarted",
+			tostring(t.name), VARIANT_EN[t.variant] or "?"))
+	end
+	if state.pinned == t.key then state.pinned = nil end
+	if DM and DM.focusId == t.petId and t.variant == 4 then DM.focusId = nil end
+end
+
 -- анти-АФК
 do
 	local ok, VU = pcall(function() return game:GetService("VirtualUser") end)
@@ -918,17 +947,72 @@ local TELEPORT_STRATEGIES = {
 	{ "Force Teleport", viaForce },
 }
 
+local function rootPos()
+	local ch = player.Character
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	return root and root.Position or nil
+end
+
+-- позиция площадки телепорта области на текущей карте (куда игра ставит персонажа)
+local function areaPadPos(area)
+	local ok, map = pcall(Library.WorldCmds.GetMap)
+	if not (ok and typeof(map) == "Instance") then return nil end
+	local tps = map:FindFirstChild("Teleports")
+	local tp = tps and tps:FindFirstChild(area)
+	if not tp then return nil end
+	if tp:IsA("BasePart") then return tp.Position end
+	if tp:IsA("Model") then return tp:GetPivot().Position end
+	return nil
+end
+
+-- Ждём, пока игра РЕАЛЬНО перенесёт персонажа в новую область и он перестанет двигаться.
+-- Раньше прятались сразу после arrived(), а внутри одного мира arrived() верен ещё ДО переноса:
+-- персонажа опускали на старом месте, а потом игра ставила его на поверхность новой области.
+local function waitLanded(area, startPos, sec)
+	local t0 = os.clock()
+	local lastP, stableSince = nil, nil
+	while os.clock() - t0 < sec do
+		local p = rootPos()
+		if p and not Library.Variables.Teleporting then
+			local pad = areaPadPos(area)
+			local moved = startPos == nil or (p - startPos).Magnitude > 20
+			local near = pad ~= nil and Vector2.new(p.X - pad.X, p.Z - pad.Z).Magnitude < 80
+			if moved or near then
+				if lastP and (p - lastP).Magnitude < 0.5 then
+					stableSince = stableSince or os.clock()
+					if os.clock() - stableSince >= 0.3 then return true end
+				else
+					stableSince = nil
+				end
+			end
+			lastP = p
+		end
+		task.wait(0.1)
+	end
+	return false
+end
+
 local function safeTeleport(area)
+	state.tpBusy = true
+	local ok, err = X.safeTeleportInner(area)
+	state.tpBusy = false
+	return ok, err
+end
+
+function X.safeTeleportInner(area)
 	local lastErr = "unknown"
 	for attempt = 1, TELEPORT_RETRIES do
 		if not state.running then return false, "остановлено" end
 		for i, st in ipairs(TELEPORT_STRATEGIES) do
 			if not state.running then return false, "остановлено" end
 			waitCanAct(20) -- анимация яйца / запрет действий: ждём только пока это реально мешает
+			-- отпускаем из старой коробки, чтобы удержание не тянуло персонажа назад во время телепорта игры
+			pcall(SafeTP.release)
+			local startPos = rootPos()
 			local okS, errS = st[2](area)
 			if okS and waitArrived(area, 25) then
-				task.wait(0.3)
-				pcall(SafeTP.sinkHere)
+				waitLanded(area, startPos, 6)
+				SafeTP.ensureSunk(2)
 				return true
 			end
 			errS = tostring(errS or "телепорт не начался / мир не загрузился")
@@ -2567,6 +2651,7 @@ local function buildCandidates(variant, wantBroke)
 						local key = petId .. "-" .. variant
 						if weight > 0 and not (d[3] and not HC)
 							and collectable[petId] and not owned[key] and not isCooling(key) and not dmQ[petId]
+							and not state.skippedKeys[key]
 							and (variant ~= 4 or X.dmAllowed(petId))
 							and (variant == 1 or (variant == 2 and direct) or craftable(petId)) then
 
@@ -3948,7 +4033,7 @@ function CF.runFor(t)
 	if r == "failed" then
 		coolDown(t.key, CURRENCY_FARM.AREA_BAD_COOLDOWN) -- недостижимую цель не крутим по кругу
 	elseif r == "skip" then
-		coolDown(t.key, 600)
+		X.skipTarget(t)
 	end
 	return r
 end
@@ -4099,9 +4184,10 @@ local function main()
 					if state.pinned == t.key then state.pinned = nil end
 					coolDown(t.key)
 				elseif result == "skipped" then
+					X.skipTarget(t)
 					local others = {}
 					for _, c in ipairs(list) do
-						if c.key ~= t.key then others[#others + 1] = c end
+						if c.key ~= t.key and not state.skippedKeys[c.key] then others[#others + 1] = c end
 					end
 					if #others ~= 0 then
 						local pick = others[math.random(#others)]
@@ -4294,11 +4380,39 @@ function X.watch()
 	X.restart("нет прогресса " .. X.STUCK_TIME .. " сек (" .. status .. ")")
 end
 
+-- страховка: пока фарм идёт, персонаж не должен стоять на поверхности дольше ~1.5 сек
+-- (игра иногда ставит его наверх сама: респавн, догрузка мира, свой телепорт)
+function X.keepSunk()
+	if not SafeTP.on() or state.tpBusy or Library.Variables.Teleporting then
+		X.surfaceSince = nil
+		return
+	end
+	local ch = player.Character
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if not (root and hum and hum.Health > 0) or SafeTP.standing(root.Position) then
+		X.surfaceSince = nil
+		return
+	end
+	local now = os.clock()
+	if not X.surfaceSince then
+		X.surfaceSince = now
+	elseif now - X.surfaceSince >= 1.5 then
+		X.surfaceSince = nil
+		pcall(SafeTP.sinkHere)
+	end
+end
+
 state.mainActive = false
 state.thread = task.spawn(function()
 	while state.active do
 		pcall(X.sync)
 		local on = _G.AutoIndexFarm and true or false
+		-- Auto Index включили заново (было выключено) -> скипнутые цели снова доступны
+		-- (авто-перезапуск сторожем сюда не попадает: переменная при нём не выключается)
+		if on and not state.wasOn then table.clear(state.skippedKeys) end
+		state.wasOn = on
+		if on and state.running then pcall(X.keepSunk) end
 
 		if on then
 			local okW, errW = pcall(X.watch)
