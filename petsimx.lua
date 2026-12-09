@@ -1861,7 +1861,7 @@ ctl.rainbow = IdxTargets:Toggle({
 do
 	ctl.dm = IdxTargets:Toggle({
 		Name = "Craft Dark Matter pets",
-		Tooltip = "Collects the Dark Matter pets for the index: hatches, crafts Golden -> Rainbow, puts the Rainbow pets into the Dark Matter machine in the Tech world, keeps farming while they cook, then returns and collects them",
+		Tooltip = "Collects the Dark Matter pets for the index: hatches, crafts Golden -> Rainbow, puts the Rainbow pets into the Dark Matter machine in the Tech world, keeps farming while they cook and collects the ready ones the next time it comes to put new pets in (no extra trips to Tech)",
 		Flag = "IdxDarkMatter",
 		Default = false,
 		Callback = function(Value) idxSet("DarkMatter", Value) end
