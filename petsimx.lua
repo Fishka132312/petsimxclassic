@@ -15,7 +15,7 @@ end
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = false -- печатает в F9 что приходит из дропдауна aaa
+local DEBUG = false -- печатает в F9 что приходит из дропдауна lol
 
 local function dprint(...)
 	if DEBUG then print("[GUI]", ...) end
@@ -1171,7 +1171,7 @@ local MachinesPage = Window:Page({
 
 local CraftSection = MachinesPage:Section({ Name = "Crafting", Side = 1, Icon = "https://files.catbox.moe/slyp4u.png" })
 
--- Golden и Rainbow не должны работать одновременно (телепортировало бы туда-сюда): включаешь один - второй выключается
+-- Golden и Rainbow можно включить вместе: каждый крафтит, только пока ты рядом со своей машиной (к ней ведут кнопки TP)
 local AutoGoldenToggle, AutoRainbowToggle
 
 -- Телепорт к машине по кнопке (крафт идёт только пока ты рядом с машиной)
@@ -1199,10 +1199,6 @@ AutoGoldenToggle = CraftSection:Toggle({
 	Default = false,
 	Callback = function(Value)
 		_G.AutoGoldenCraft = Value
-		if Value and _G.AutoRainbowCraft then
-			_G.AutoRainbowCraft = false
-			if AutoRainbowToggle then pcall(function() AutoRainbowToggle:Set(false) end) end
-		end
 	end
 })
 
@@ -1213,10 +1209,6 @@ AutoRainbowToggle = CraftSection:Toggle({
 	Default = false,
 	Callback = function(Value)
 		_G.AutoRainbowCraft = Value
-		if Value and _G.AutoGoldenCraft then
-			_G.AutoGoldenCraft = false
-			if AutoGoldenToggle then pcall(function() AutoGoldenToggle:Set(false) end) end
-		end
 	end
 })
 
@@ -2076,7 +2068,10 @@ EnchantSection:Button({
 	Callback = function() tpMachine("enchant", "Enchant Machine") end
 })
 
-EnchantSection:Button({
+-- Fuse: отдельная секция (как Crafting и Enchant)
+local FuseSection = MachinesPage:Section({ Name = "Fuse", Side = 2, Icon = "https://files.catbox.moe/7s7rnw.png" })
+
+FuseSection:Button({
 	Name = "TP to Fuse Machine",
 	Tooltip = "Teleports you next to the Fuse Pets machine (finds its world automatically)",
 	Callback = function() tpMachine("fuse", "Fuse Machine") end
