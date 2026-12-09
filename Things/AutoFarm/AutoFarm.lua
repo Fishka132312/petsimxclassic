@@ -1415,7 +1415,14 @@ function AutoFarm.Restart()
 	local loc = AutoFarm.Location
 	AutoFarm.Stop()
 	table.clear(CoinManager.Rejected)
-	AutoFarm.Start(loc)
+	-- если Start упал с ошибкой, пробуем ещё раз: фарм не должен остаться выключенным из-за одной ошибки
+	local ok, err = pcall(AutoFarm.Start, loc)
+	if not ok then
+		warn("[Pets] ошибка при перезапуске (пробую ещё раз): " .. tostring(err))
+		AutoFarm.Enabled = false
+		task.wait(0.5)
+		pcall(AutoFarm.Start, loc)
+	end
 end
 
 -- types: nil / {} = ломать все группы
