@@ -1,7 +1,9 @@
 -- LocalScript: авто-крафт Rainbow Machine (6 одинаковых golden петов -> rainbow)
 -- 1) Remote ищется автоматически (вручную крафтить не нужно). Если не нашёлся - сделай один крафт руками.
 -- 2) Крафт идёт только пока ты рядом с машиной. К машине тебя телепортирует кнопка в GUI (state.goToMachine).
--- 3) Включай/выключай крафт переменной:
+-- 3) Golden и Rainbow можно включить одновременно: каждый крафтит, только пока ты рядом со СВОЕЙ машиной
+--    (к какой машине идти, решаешь кнопками TP в GUI). Обращения к машинам идут по очереди.
+-- 4) Включай/выключай крафт переменной:
 --      _G.AutoRainbowCraft = true   -- крафтит, пока есть подходящие golden петы
 --      _G.AutoRainbowCraft = false  -- не крафтит
 -- Переменная выключена изначально. Повторный запуск скрипта отключает прошлую копию.
@@ -550,11 +552,15 @@ local function craftStep()
 	end
 	for _, uid in ipairs(chosen) do used[uid] = true end
 
+	-- общий замок: Golden и Rainbow можно включить вместе, но к машине они обращаются по очереди
+	while (env.__MachineCraftUntil or 0) > os.clock() do task.wait(0.05) end
+	env.__MachineCraftUntil = os.clock() + 20   -- страховка: замок сам снимется, даже если скрипт оборвали посреди крафта
 	Library.Variables.UsingMachine = true
 	local res = table.pack(pcall(function()
 		return state.remote:InvokeServer(chosen)
 	end))
 	Library.Variables.UsingMachine = false
+	env.__MachineCraftUntil = 0
 
 	if res[1] and res[2] then
 		crafts += 1
@@ -680,8 +686,6 @@ state.thread = task.spawn(function()
 		if on and not wasOn then
 			used, badGroups = {}, {}
 			crafts, fails = 0, 0
-			-- включили этот крафт -> второй (Golden) выключаем, чтобы не телепортировало туда-сюда
-			if _G.AutoGoldenCraft then _G.AutoGoldenCraft = false end
 		end
 		wasOn = on
 
@@ -696,6 +700,7 @@ state.thread = task.spawn(function()
 			local ok = pcall(craftStep)
 			if not ok then
 				Library.Variables.UsingMachine = false
+				env.__MachineCraftUntil = 0
 				task.wait(1)
 			end
 		end
