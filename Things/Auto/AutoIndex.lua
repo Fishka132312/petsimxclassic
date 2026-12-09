@@ -3012,9 +3012,12 @@ local function indexKeyName(key)
 end
 
 local function indexCount(save)
-	local n = 0
+	local seen, n = {}, 0
 	for _, k in ipairs(save.Collection) do
-		if collectableAll[k] then n += 1 end
+		if collectableAll[k] and not seen[k] then
+			seen[k] = true
+			n += 1
+		end
 	end
 	return n
 end
@@ -3022,7 +3025,10 @@ end
 -- сколько петов уже в индексе (для GUI)
 state.indexProgress = function()
 	local save = Library.Save.Get()
-	if save and save.Collection then return indexCount(save), indexTotal end
+	if save and save.Collection then
+		-- #Collection = ровно то, что показывает нижняя панель игры; indexCount = сколько из этого реально фармится скриптом
+		return #save.Collection, indexTotal, indexCount(save)
+	end
 end
 
 -- раз в секунду сравниваем коллекцию: новые записи = пет засчитан в индекс (выбит, скрафчен, получен вручную - неважно)
