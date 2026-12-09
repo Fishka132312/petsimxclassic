@@ -1,6 +1,8 @@
 -- LocalScript: авто-крафт Rainbow Machine (6 одинаковых golden петов -> rainbow)
 -- 1) Remote ищется автоматически (вручную крафтить не нужно). Если не нашёлся - сделай один крафт руками.
--- 2) Включай/выключай крафт переменной:
+-- 2) Перед крафтом скрипт проверяет, что ты у машины: если нет - телепортирует в её мир/область и к ней.
+--    Если ты уже рядом - просто крафтит.
+-- 3) Включай/выключай крафт переменной:
 --      _G.AutoRainbowCraft = true   -- крафтит, пока есть подходящие golden петы
 --      _G.AutoRainbowCraft = false  -- не крафтит
 -- Переменная выключена изначально. Повторный запуск скрипта отключает прошлую копию.
@@ -120,6 +122,316 @@ local function findGroup(n)
 	return nil
 end
 
+--------------------------------------------------------------------------------
+-- ТЕЛЕПОРТ К МАШИНЕ (перед крафтом)
+-- Если ты уже рядом с машиной - просто крафтим. Если нет - телепортируемся в область машин
+-- (при необходимости со сменой мира), находим модель машины, подходим к ней и крафтим.
+-- Логика взята из AutoIndex (3 способа телепорта + проверка, что мир реально сменился).
+--------------------------------------------------------------------------------
+local MACHINE_NAME   = "Rainbow Machine"  -- имя модели машины в карте мира
+local MACHINE_AREA   = "Town"         -- область, где стоят машины (если нет такой - авто: первая область первого мира)
+local NEAR_DISTANCE  = 40             -- ближе этого расстояния (студы) считаем, что мы рядом с машиной
+local MACHINE_OFFSET = 8              -- на каком расстоянии от машины встаём
+local TELEPORT_RETRIES = 5            -- кругов попыток телепорта (в каждом пробуются 3 способа)
+local MACHINE_FAIL_COOLDOWN = 20      -- сек до новой попытки после неудачи
+
+local Players = game:GetService("Players")
+local player = Players.LocalPlayer
+local Dir = Library.Directory
+local machineCache, machineFailUntil = nil, 0
+
+local function curWorld()
+	local ok, w = pcall(Library.WorldCmds.Get)
+	return ok and w or nil
+end
+
+local function areaUsable(an)
+	local a = an and Dir.Areas[an]
+	if not a then return false end
+	local ok, res = pcall(function()
+		local WC = Library.WorldCmds
+		return WC.HasAccess(a.world) and WC.HasArea(an) and WC.HasTeleport(an)
+	end)
+	return ok and res and true or false
+end
+
+-- область машин: MACHINE_AREA -> "Town" -> самая первая область первого мира
+local function machineArea()
+	if areaUsable(MACHINE_AREA) then return MACHINE_AREA end
+	if areaUsable("Town") then return "Town" end
+	local firstWorld, order
+	for wn, w in pairs(Dir.Worlds) do
+		local o = w.worldOrder or math.huge
+		if not order or o < order then firstWorld, order = wn, o end
+	end
+	local pick, bestMult
+	for an, a in pairs(Dir.Areas) do
+		if a.world == firstWorld and not a.hidden then
+			local m = a.mult or math.huge
+			if not bestMult or m < bestMult then pick, bestMult = an, m end
+		end
+	end
+	return pick
+end
+
+local function inMachineWorld(area)
+	local a = area and Dir.Areas[area]
+	return a ~= nil and curWorld() == a.world
+end
+
+local function machinePos(inst)
+	if inst:IsA("Model") then return inst:GetPivot().Position end
+	return inst.Position
+end
+
+-- модель машины ищем только в текущем мире
+local function findMachine(area)
+	if not inMachineWorld(area) then machineCache = nil; return nil end
+	if machineCache and machineCache.Parent and machineCache:IsDescendantOf(workspace) then return machineCache end
+	machineCache = nil
+
+	local okMap, map = pcall(Library.WorldCmds.GetMap)
+	if okMap and typeof(map) == "Instance" then
+		local inter = map:FindFirstChild("Interactive")
+		local exact = inter and inter:FindFirstChild(MACHINE_NAME)
+		if exact and (exact:IsA("Model") or exact:IsA("BasePart")) then
+			machineCache = exact
+			return exact
+		end
+	end
+
+	local word = MACHINE_NAME:lower()
+	local camera = workspace.CurrentCamera
+	local roots = {}
+	if okMap and typeof(map) == "Instance" then roots[#roots + 1] = map end
+	roots[#roots + 1] = workspace
+	for _, root in ipairs(roots) do
+		local part
+		for _, d in ipairs(root:GetDescendants()) do
+			if (d:IsA("Model") or d:IsA("BasePart")) and d.Name:lower() == word
+				and not (camera and d:IsDescendantOf(camera))
+				and not (player.Character and d:IsDescendantOf(player.Character)) then
+				if d:IsA("Model") then machineCache = d; return d end
+				part = part or d
+			end
+		end
+		if part then machineCache = part; return part end
+	end
+	return nil
+end
+
+-- мы рядом с машиной? (в нужном мире и ближе NEAR_DISTANCE)
+local function isNearMachine(area)
+	if not inMachineWorld(area) then return false end
+	local inst = findMachine(area)
+	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	if not (inst and root) then return false end
+	return (root.Position - machinePos(inst)).Magnitude <= NEAR_DISTANCE
+end
+
+-- ----- телепорт -----
+local isExec = isexecutorclosure or checkclosure or function() return false end
+local GC
+local function findFn(name, marker)
+	if not (getgc and islclosure) then return nil end
+	GC = GC or getgc()
+	for _, f in ipairs(GC) do
+		if type(f) == "function" and islclosure(f) and not isExec(f) and debug.info(f, "n") == name then
+			local ok, consts = pcall(debug.getconstants, f)
+			if not ok or type(consts) ~= "table" or table.find(consts, marker) then return f end
+		end
+	end
+end
+
+local function manualTeleport(area)
+	local WC = Library.WorldCmds
+	if Library.Variables.Teleporting then return false, "You are already teleporting!" end
+	if not WC.CanDoAction() then return false, "Cannot perform actions right now" end
+	local a = Dir.Areas[area]
+	if not a then return false, "Unknown area!" end
+	if not (WC.HasAccess(a.world) and WC.HasArea(area) and WC.HasTeleport(area)) then
+		return false, "нет доступа к миру/области"
+	end
+	if WC.Get() ~= a.world and not WC.Load(a.world) then return false, "World failed to load!" end
+	local map = WC.GetMap()
+	local tp = map and map.Teleports and map.Teleports:FindFirstChild(area)
+	if not tp then return false, "No such teleport for area!" end
+	local char = player.Character or player.CharacterAdded:Wait()
+	local hum = char:WaitForChild("Humanoid")
+	local root = char:WaitForChild("HumanoidRootPart")
+	Library.Variables.Teleporting = true
+	Library.Signal.Fire("Teleporting")
+	task.wait(0.25)
+	local cf = tp.CFrame
+	char:PivotTo(cf + cf.UpVector * (hum.HipHeight + root.Size.Y / 2))
+	pcall(Library.Network.Fire, "Performed Teleport", area)
+	task.wait(0.25)
+	Library.Variables.Teleporting = false
+	return true
+end
+
+local TeleportFn
+do
+	local okF, f = pcall(function()
+		if getsenv then
+			for _, d in ipairs(player.PlayerScripts:GetDescendants()) do
+				if d.Name == "Teleport" and (d:IsA("LocalScript") or d:IsA("ModuleScript")) then
+					local ok, senv = pcall(getsenv, d)
+					if ok and type(senv) == "table" and type(senv.Teleport) == "function" then return senv.Teleport end
+				end
+			end
+		end
+		return findFn("Teleport", "You are already teleporting!")
+	end)
+	TeleportFn = (okF and f) or manualTeleport
+end
+
+local function timed(sec, fn, ...)
+	local args, res = table.pack(...), nil
+	task.spawn(function() res = table.pack(pcall(fn, table.unpack(args, 1, args.n))) end)
+	local t0 = os.clock()
+	while not res and os.clock() - t0 < sec do task.wait(0.05) end
+	return res or table.pack(false, "timeout")
+end
+
+local function arrived(area)
+	local a = Dir.Areas[area]
+	if not a or curWorld() ~= a.world then return false end
+	local ok, map = pcall(Library.WorldCmds.GetMap)
+	return ok and typeof(map) == "Instance" and map.Parent ~= nil and map:FindFirstChild("Teleports") ~= nil
+end
+
+local function waitArrived(area, sec)
+	local t0, started = os.clock(), false
+	task.wait(0.3)
+	while os.clock() - t0 < sec and state.active do
+		if Library.Variables.Teleporting then started = true end
+		if not Library.Variables.Teleporting and arrived(area) then
+			local c0 = os.clock()
+			while not (player.Character and player.Character:FindFirstChild("HumanoidRootPart")) and os.clock() - c0 < 10 do
+				task.wait(0.2)
+			end
+			return true
+		end
+		if not started and os.clock() - t0 > 4 then return false end
+		task.wait(0.2)
+	end
+	return false
+end
+
+local function waitCanAct(sec)
+	local t0 = os.clock()
+	while state.running and os.clock() - t0 < sec do
+		local oe = Library.Variables.OpeningEgg
+		local ok, res = pcall(Library.WorldCmds.CanDoAction)
+		if not (oe and oe > 0) and not (ok and res == false) then return end
+		task.wait(0.1)
+	end
+end
+
+local TELEPORT_STRATEGIES = {
+	{ "функция игры", function(area)
+		local r = timed(40, TeleportFn, area)
+		if not r[1] then Library.Variables.Teleporting = false; return false, tostring(r[2]) end
+		if not r[2] then return false, tostring(r[3]) end
+		return true
+	end },
+	{ "кнопка в окне Teleport", function(area)
+		local gui = Library.GUI and Library.GUI.Teleport
+		local btn = gui and gui.Holder and gui.Holder:FindFirstChild(area)
+		if not btn then return false, "кнопка области не найдена" end
+		local fired = false
+		if firesignal then fired = pcall(firesignal, btn.Activated) end
+		if not fired and getconnections then
+			local okC, conns = pcall(getconnections, btn.Activated)
+			if okC and type(conns) == "table" then
+				for _, c in ipairs(conns) do if pcall(function() c:Fire() end) then fired = true end end
+			end
+		end
+		if not fired then return false, "firesignal/getconnections недоступны" end
+		task.wait(0.6)
+		return true
+	end },
+	{ "Force Teleport", function(area)
+		local r = timed(20, Library.Network.Invoke, "Force Teleport", area)
+		if not r[1] then return false, tostring(r[2]) end
+		if r[2] == false then return false, tostring(r[3]) end
+		return true
+	end },
+}
+
+local function safeTeleport(area)
+	local lastErr = "unknown"
+	for attempt = 1, TELEPORT_RETRIES do
+		for _, st in ipairs(TELEPORT_STRATEGIES) do
+			if not state.running then return false, "остановлено" end
+			waitCanAct(20)
+			local okS, errS = st[2](area)
+			if okS and waitArrived(area, 25) then task.wait(0.3); return true end
+			errS = tostring(errS or "телепорт не начался / мир не загрузился")
+			lastErr = st[1] .. ": " .. errS
+			if errS:find("do not have access", 1, true) or errS:find("Unknown area", 1, true) or errS:find("нет доступа", 1, true) then
+				return false, lastErr
+			end
+			if errS:find("already teleporting", 1, true) then
+				if attempt >= 3 then Library.Variables.Teleporting = false end
+				break
+			end
+			if errS:find("Cannot perform actions", 1, true) or errS:find("right now", 1, true) then break end
+		end
+		if attempt < TELEPORT_RETRIES then task.wait(0.5) end
+	end
+	return false, lastErr
+end
+
+-- Главная функция: гарантирует, что мы стоим у машины. true = можно крафтить
+local function ensureAtMachine()
+	local area = machineArea()
+	if not area then return false, "не нашёл область с машинами" end
+
+	-- уже рядом - ничего не делаем
+	if isNearMachine(area) then return true end
+
+	if machineFailUntil > os.clock() then return false, "машина недоступна (повторю позже)" end
+	local function fail(msg)
+		machineFailUntil = os.clock() + MACHINE_FAIL_COOLDOWN
+		warn("[" .. MACHINE_NAME .. "] " .. tostring(msg))
+		return false, msg
+	end
+
+	-- 1) не в том мире -> телепорт в область машин
+	local teleported = false
+	if not inMachineWorld(area) then
+		local ok, err = safeTeleport(area)
+		if not ok then return fail("телепорт в «" .. area .. "» не удался: " .. tostring(err)) end
+		teleported = true
+		if not inMachineWorld(area) then return fail("после телепорта мир не сменился") end
+	end
+
+	-- 2) ищем модель машины (в нужном мире, но не рядом - сначала телепорт в область)
+	local inst = findMachine(area)
+	if not inst and not teleported then
+		local ok, err = safeTeleport(area)
+		if not ok then return fail("телепорт в «" .. area .. "» не удался: " .. tostring(err)) end
+	end
+	local t0 = os.clock()
+	while not inst and os.clock() - t0 < 12 and state.running do
+		inst = findMachine(area)
+		if not inst then task.wait(0.5) end
+	end
+	if not inst then return fail("модель «" .. MACHINE_NAME .. "» не найдена") end
+
+	-- 3) подходим к машине
+	local char = player.Character or player.CharacterAdded:Wait()
+	local root = char:WaitForChild("HumanoidRootPart")
+	local pos = machinePos(inst)
+	local away = (root.Position - pos) * Vector3.new(1, 0, 1)
+	away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
+	char:PivotTo(CFrame.new(pos + away * MACHINE_OFFSET + Vector3.new(0, 3, 0)))
+	task.wait(0.5)
+	return true
+end
+
 -- Один шаг крафта (вызывается циклом, пока переменная включена)
 local crafts, fails = 0, 0
 
@@ -139,6 +451,13 @@ local function craftStep()
 	end
 	if blocked then
 		task.wait(0.05)
+		return
+	end
+
+	-- проверяем, что мы у машины; если нет - телепорт в её мир/область и подход к ней
+	local atMachine = ensureAtMachine()
+	if not atMachine then
+		task.wait(2)
 		return
 	end
 
