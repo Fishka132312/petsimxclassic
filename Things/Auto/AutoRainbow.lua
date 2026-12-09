@@ -2,7 +2,7 @@
 -- 1) Remote ищется автоматически (вручную крафтить не нужно). Если не нашёлся - сделай один крафт руками.
 -- 2) Перед крафтом скрипт проверяет, что ты у машины: если нет - телепортирует в её мир/область и к ней.
 --    Если ты уже рядом - просто крафтит.
--- 3) Включай/выключай крафт переменной:
+-- 3) Включай/выключай крафт переменной:aaa
 --      _G.AutoRainbowCraft = true   -- крафтит, пока есть подходящие golden петы
 --      _G.AutoRainbowCraft = false  -- не крафтит
 -- Переменная выключена изначально. Повторный запуск скрипта отключает прошлую копию.
@@ -184,7 +184,29 @@ local function machinePos(inst)
 	return inst.Position
 end
 
--- модель машины ищем только в текущем мире
+-- ищем модель машины. Имя в игре может отличаться (Golden Machine / GoldenMachine / Gold Machine ...),
+-- поэтому после точного пути берём ЛЮБУЮ модель, в имени которой есть "machine" и слово-метка (как в AutoIndex)
+local MACHINE_WORDS = { "rainbow" }
+local function nameMatches(n)
+	n = n:lower()
+	if not n:find("machine", 1, true) then return false end
+	for _, w in ipairs(MACHINE_WORDS) do
+		if n:find(w, 1, true) then return true end
+	end
+	return false
+end
+
+local function listMachineNames()
+	local names, seen = {}, {}
+	for _, d in ipairs(workspace:GetDescendants()) do
+		if (d:IsA("Model") or d:IsA("BasePart")) and d.Name:lower():find("machine", 1, true) then
+			local full = d:GetFullName()
+			if not seen[full] and #names < 12 then seen[full] = true; names[#names + 1] = full end
+		end
+	end
+	return names
+end
+
 local function findMachine(area)
 	if not inMachineWorld(area) then machineCache = nil; return nil end
 	if machineCache and machineCache.Parent and machineCache:IsDescendantOf(workspace) then return machineCache end
@@ -200,7 +222,6 @@ local function findMachine(area)
 		end
 	end
 
-	local word = MACHINE_NAME:lower()
 	local camera = workspace.CurrentCamera
 	local roots = {}
 	if okMap and typeof(map) == "Instance" then roots[#roots + 1] = map end
@@ -208,7 +229,7 @@ local function findMachine(area)
 	for _, root in ipairs(roots) do
 		local part
 		for _, d in ipairs(root:GetDescendants()) do
-			if (d:IsA("Model") or d:IsA("BasePart")) and d.Name:lower() == word
+			if (d:IsA("Model") or d:IsA("BasePart")) and nameMatches(d.Name)
 				and not (camera and d:IsDescendantOf(camera))
 				and not (player.Character and d:IsDescendantOf(player.Character)) then
 				if d:IsA("Model") then machineCache = d; return d end
@@ -429,7 +450,8 @@ local function ensureAtMachine()
 			task.wait(0.5)
 		end
 	end
-	if not inst then return fail("модель «" .. MACHINE_NAME .. "» не найдена") end
+	if not inst then local nm = listMachineNames()
+	if not inst then return fail("модель «" .. MACHINE_NAME .. "» не найдена. Похожие объекты: " .. (#nm > 0 and table.concat(nm, "; ") or "нет")) end end
 
 	-- 3) подходим к машине: прогружаем область вокруг неё и ставим персонажа рядом
 	char = player.Character or player.CharacterAdded:Wait()
