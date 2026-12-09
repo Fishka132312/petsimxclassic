@@ -1,4 +1,4 @@
--- LocalScript: IndexFarm v2 (fix удаления)ййццццц
+-- LocalScript: IndexFarm v2 (fix удаления)
 -- Индекс: обычный пет -> golden (Golden Machine) -> rainbow (Rainbow Machine)
 -- Пока открывает яйца, следит за инвентарём и крафтит сам.
 --
@@ -157,19 +157,22 @@ local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local player = Players.LocalPlayer
 
--- ===== SAFE TELEPORT =====
--- Включается тоглом Safe Teleport в GUI (_G.SafeTeleport). Когда включён, каждый телепорт скрипта
--- создаёт вокруг точки приземления НЕВИДИМУЮ ЗАКРЫТУЮ коробку (пол, потолок, 4 стены) и включает ноуклип:
---   * игрок не касается партов самой игры (CanCollide персонажа выключен);
---   * из коробки он не может ни выпасть, ни выйти: каждый кадр позиция зажимается внутри коробки.
--- Если игрока унесло чужим телепортом (не через SafeTP.dest) далеко от коробки - ноуклип снимается сам.
--- DEPTH оставлен равным 0 для совместимости: игрока больше не опускают под карту, он стоит на месте цели.
+-- ===== SAFE TELEPORT: ПРЯТКА ПОД КАРТОЙ + НОУКЛИП =====
+-- Включено по умолчанию (_G.SafeTeleport; тогл Safe Teleport в GUI его переключает).
+-- Каждый телепорт скрипта (через SafeTP.dest) опускает игрока на SafeTP.DEPTH студов НИЖЕ цели,
+-- чтобы другие игроки на сервере его не видели. Под землёй:
+--   * включается ноуклип (CanCollide всех частей персонажа = false, каждый кадр, в Stepped + Heartbeat);
+--   * вокруг точки строится невидимая закрытая коробка, а позиция каждый кадр зажимается внутри неё
+--     (персонаж не проваливается дальше и не вылетает наружу).
+-- Если игрока унесло чужим телепортом (респавн, смена мира) далеко от коробки - ноуклип снимается сам.
+-- Не открываются яйца / сервер не принимает действия на глубине -> уменьши DEPTH (например 8).
 local SafeTP = {
-	DEPTH = 0, SIZE = 16, HEIGHT = 12, THICK = 4, MAXBOXES = 8,
+	DEPTH = 15, SIZE = 16, HEIGHT = 12, THICK = 4, MAXBOXES = 8,
 	ORDER = {}, PARTS = {}, INFO = setmetatable({}, { __mode = "k" }), N = 0,
 	NAME = "SafeTPBox_Index", CURRENT = nil,
 	SAVED = setmetatable({}, { __mode = "k" }),
 }
+if _G.SafeTeleport == nil then _G.SafeTeleport = true end
 do
 	for _, o in ipairs(workspace:GetChildren()) do
 		if o.Name == SafeTP.NAME or o.Name == "SafeTPPlatform_Index" then pcall(function() o:Destroy() end) end
@@ -180,9 +183,7 @@ function SafeTP.on()
 	return _G.SafeTeleport == true
 end
 
--- расстояние от центра HumanoidRootPart до самой нижней точки персонажа (ступни).
--- Берём реальные границы модели, а не только HipHeight: у разных ригов они отличаются, и из-за этого платформа
--- оказывалась выше ног -> персонаж стоял "внутри" парта и его трясло.
+-- расстояние от центра HumanoidRootPart до самой нижней точки персонажа (ступни)
 local function safeFootOffset()
 	local lp = game:GetService("Players").LocalPlayer
 	local char = lp and lp.Character
@@ -224,9 +225,8 @@ end
 function SafeTP.box(pos)
 	local foot = safeFootOffset()
 	local S, H, T = SafeTP.SIZE, SafeTP.HEIGHT, SafeTP.THICK
-	local floorTop = pos.Y - foot - 0.2 -- верх пола чуть ниже ступней (зазор 0.2)
+	local floorTop = pos.Y - foot - 0.2
 
-	-- если эта точка уже внутри какой-то нашей коробки - просто используем её
 	for _, f in pairs(SafeTP.PARTS) do
 		local i = SafeTP.INFO[f]
 		if f.Parent and i
@@ -244,6 +244,7 @@ function SafeTP.box(pos)
 		p.Anchored = true
 		p.CanCollide = true
 		p.CanTouch = false
+		p.CanQuery = false
 		p.CastShadow = false
 		p.Transparency = 1
 		p.Size = size
@@ -266,7 +267,6 @@ function SafeTP.box(pos)
 	table.insert(SafeTP.ORDER, SafeTP.N)
 	SafeTP.CURRENT = floor
 
-	-- не копим коробки бесконечно (текущую не трогаем)
 	local i = 1
 	while #SafeTP.ORDER > SafeTP.MAXBOXES and i <= #SafeTP.ORDER do
 		local k = SafeTP.ORDER[i]
@@ -282,15 +282,16 @@ function SafeTP.box(pos)
 	return floor
 end
 
--- cf -> тот же cf, но вокруг точки создаётся коробка и включается ноуклип
--- (если Safe Teleport выключен, возвращает cf как есть и убирает коробки)
+-- cf (настоящая цель) -> cf на DEPTH студов ниже; вокруг него строится коробка и включается ноуклип.
+-- Если Safe Teleport выключен, возвращает cf как есть и убирает коробки.
 function SafeTP.dest(cf)
 	if not SafeTP.on() then
 		if next(SafeTP.PARTS) then SafeTP.clear() end
 		return cf
 	end
-	SafeTP.box(cf.Position)
-	return cf
+	local low = cf + Vector3.new(0, -SafeTP.DEPTH, 0)
+	SafeTP.box(low.Position)
+	return low
 end
 
 -- находится ли точка внутри какой-либо нашей коробки
@@ -308,6 +309,27 @@ function SafeTP.standing(pos)
 	return false
 end
 
+-- "настоящая" позиция над землёй (для расстояний до яиц, монет и т.п.): если мы спрятаны - поднимаем на DEPTH
+function SafeTP.real(pos)
+	if SafeTP.on() and SafeTP.standing(pos) then
+		return pos + Vector3.new(0, SafeTP.DEPTH, 0)
+	end
+	return pos
+end
+
+-- спрятать игрока прямо там, где он сейчас стоит (после телепорта средствами самой игры)
+function SafeTP.sinkHere()
+	if not SafeTP.on() then return end
+	local ch = game:GetService("Players").LocalPlayer.Character
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	if not root or SafeTP.standing(root.Position) then return end
+	root.CFrame = SafeTP.dest(root.CFrame)
+	pcall(function()
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end)
+end
+
 -- циклы ноуклипа и удержания в коробке. При повторном запуске скрипта старые соединения отключаются.
 do
 	local gk = "__SafeTPConns_" .. SafeTP.NAME
@@ -317,8 +339,8 @@ do
 	local RunService = game:GetService("RunService")
 	local LP = game:GetService("Players").LocalPlayer
 
-	-- ноуклип: персонаж ни с чем не сталкивается (в т.ч. с самой коробкой - её роль играет зажим ниже)
-	local c1 = RunService.Stepped:Connect(function()
+	-- ноуклип: вызывается и до физики (Stepped), и после неё (Heartbeat) - игра/Humanoid не успевают вернуть коллизию
+	local function noclip()
 		local f = SafeTP.CURRENT
 		if not f then return end
 		if not f.Parent or not SafeTP.on() then
@@ -330,13 +352,15 @@ do
 		for _, d in ipairs(ch:GetDescendants()) do
 			if d:IsA("BasePart") then
 				if SafeTP.SAVED[d] == nil then SafeTP.SAVED[d] = d.CanCollide end
-				d.CanCollide = false
+				if d.CanCollide then d.CanCollide = false end
 			end
 		end
-	end)
+	end
+	local c1 = RunService.Stepped:Connect(noclip)
 
 	-- удержание: игрок всегда внутри коробки и никогда не проваливается ниже пола
 	local c2 = RunService.Heartbeat:Connect(function()
+		noclip()
 		local f = SafeTP.CURRENT
 		if not f then return end
 		local i = SafeTP.INFO[f]
@@ -362,7 +386,7 @@ do
 		if nx ~= dx then vx = 0; changed = true end
 		if nz ~= dz then vz = 0; changed = true end
 		if p.Y < i.floorTop + i.foot - 0.4 then
-			ny = i.floorTop + i.foot + 0.1 -- провалился ниже пола: ставим обратно на пол
+			ny = i.floorTop + i.foot + 0.1
 			vy = math.max(vy, 0); changed = true
 		elseif p.Y > ceilY - 3 then
 			ny = ceilY - 3
@@ -904,6 +928,7 @@ local function safeTeleport(area)
 			local okS, errS = st[2](area)
 			if okS and waitArrived(area, 25) then
 				task.wait(0.3)
+				pcall(SafeTP.sinkHere)
 				return true
 			end
 			errS = tostring(errS or "телепорт не начался / мир не загрузился")
@@ -2646,7 +2671,7 @@ local function goTo(t)
 	-- проверка: ближайшее яйцо должно быть нужным
 	local nearestId, nearestDist = nil, math.huge
 	for id, c in pairs(eggs) do
-		local dist = (c.Position - root.Position).Magnitude
+		local dist = (c.Position - SafeTP.real(root.Position)).Magnitude
 		if dist < nearestDist then nearestId, nearestDist = id, dist end
 	end
 	if nearestId ~= t.egg then
@@ -3394,7 +3419,7 @@ end
 function CF.rootPos()
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
-	return root and root.Position
+	return root and SafeTP.real(root.Position)
 end
 
 function CF.coinId(coin)
@@ -3602,7 +3627,7 @@ function CF.goNear(coin)
 	local part = coin:FindFirstChild("Coin")
 	local radius = (part and part:IsA("BasePart")) and math.max(part.Size.X, part.Size.Z) / 2 or 0
 	local off = math.clamp(radius + cfg.TP_OFFSET, cfg.TP_OFFSET, 60)
-	local curPos = root.Position + (SafeTP.on() and Vector3.new(0, SafeTP.DEPTH, 0) or Vector3.zero)
+	local curPos = SafeTP.real(root.Position)
 	if (curPos - pos).Magnitude <= off + cfg.TP_TOLERANCE then return true end
 	local away = (root.Position - pos) * Vector3.new(1, 0, 1)
 	away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
