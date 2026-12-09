@@ -793,7 +793,9 @@ local Learn = { stalls = 0, needRepeat = true } -- true = бить постоя�
 local Radius = { current = nil, lastProbe = 0 }
 local manualPets = {}                          -- [petId] = { coin, untilT }: петы, которых отправил вручную игрок
 local maxHp   = setmetatable({}, { __mode = "k" }) -- [coin] = макс. увиденное здоровье (для режимов Biggest/Smallest)
-local lastHop = setmetatable({}, { __mode = "k" }) -- [coin] = когда пет последний раз прыгнул с неё (режим Hop)
+local lastHop = setmetatable({}, { __mode = "k" }) -- (устарело, оставлено для SetMode)
+-- HOP: настоящая ротация. Пул монет с постоянными слотами; каждые HopTime сек ВСЕ петы одновременно сдвигаются на следующий слот.
+local Hop = { shift = 0, lastRotate = 0, lastForce = 0, petCoin = {}, slots = {}, origin = nil }
 
 local function baseRadius()
 	if CONFIG.SearchRadius ~= "auto" then return CONFIG.SearchRadius end
@@ -848,6 +850,15 @@ local function sendPets(coin, a, pets, isExtra)
 			end
 		end
 
+		if CONFIG.Mode == "Hop" and #acc > 0 then -- Hop: ответ мог прийти, когда пет уже ушёл дальше
+			local fresh = {}
+			for _, id in ipairs(acc) do
+				if Hop.petCoin[id] == coin then fresh[#fresh + 1] = id end
+			end
+			if #fresh == 0 then return end
+			acc = fresh
+		end
+
 		if #acc > 0 then
 			local now = os.clock()
 			for _, id in ipairs(acc) do a.pets[#a.pets + 1] = id end
@@ -857,7 +868,7 @@ local function sendPets(coin, a, pets, isExtra)
 				a.lastProgress = now
 				a.lastHealth = coin:GetAttribute("Health")
 			end
-			if CONFIG.InstantHit then -- сразу бьём, не ждём следующего тика hitAll
+			if CONFIG.InstantHit and assignments[coin] == a then -- сразу бьём, не ждём следующего тика hitAll
 				for _, id in ipairs(acc) do netHit(a.id, id) end
 			end
 			local pos, origin = getPos(coin), getRootPos()
@@ -944,6 +955,7 @@ local PetController = {}
 function PetController.Reset()
 	assignments = {}
 	table.clear(manualPets)
+	Hop.shift, Hop.lastRotate, Hop.lastForce, Hop.petCoin, Hop.slots, Hop.origin = 0, 0, 0, {}, {}, nil
 end
 
 local function trackProgress(coin, a, now)
@@ -958,6 +970,7 @@ local function trackProgress(coin, a, now)
 end
 
 function PetController.Distribute(locations)
+	if CONFIG.Mode == "Hop" then return end -- Hop живёт в PetController.HopStep
 	local pets = GetEquippedPets()
 	if #pets == 0 then return end
 
@@ -977,10 +990,6 @@ function PetController.Distribute(locations)
 			release = true
 		elseif not a.accepted and not typeAllowed(coin) then -- FIX: размер сундука по HP мог "прыгнуть" посреди добивания
 			release = true
-		elseif CONFIG.Mode == "Hop" and a.accepted
-			and now - (a.acceptedAt or now) >= (tonumber(CONFIG.HopTime) or 0.3) then
-			release = true -- без штрафа: просто прыгаем на следующую монету
-			lastHop[coin] = now
 		else
 			local hp = trackProgress(coin, a, now)
 			if hp ~= nil and hp <= 0 then
@@ -1067,12 +1076,6 @@ function PetController.Distribute(locations)
 			end
 			return x.dist < y.dist
 		end)
-	elseif mode == "Hop" then -- сначала те, с которых прыгали давнее всего
-		table.sort(targets, function(x, y)
-			local lx, ly = lastHop[x.coin] or 0, lastHop[y.coin] or 0
-			if lx ~= ly then return lx < ly end
-			return x.dist < y.dist
-		end)
 	end
 
 	-- 3) pet <-> coin: for each coin (nearest first) take the closest free pet
@@ -1151,12 +1154,150 @@ function PetController.Distribute(locations)
 	end
 end
 
+-- HOP-ротация. Пример: 12 монет, 12 петов, PetsPerCoin = 1 -> каждые HopTime сек КАЖДЫЙ пет перелетает на следующую монету
+-- (пет i -> монета (i + shift) mod N), все 12 Join Coin уходят одновременно. Никаких "по очереди".
+-- Пул = ближайшие floor(петов / PetsPerCoin) монет. Слоты пула постоянные: умершая монета заменяется ближайшей новой
+-- в том же слоте, остальные петы не дёргаются. После телепорта пул собирается заново.
+-- force = true: переразместить сразу (монета умерла / появилась), не двигая сдвиг.
+function PetController.HopStep(locations, force)
+	local now = os.clock()
+	if force then
+		if now - Hop.lastForce < 0.05 then return end
+		Hop.lastForce = now
+	elseif now - Hop.lastRotate < math.max(0.05, tonumber(CONFIG.HopTime) or 0.3) then
+		return
+	end
+
+	local origin = getRootPos()
+	if not origin then return end
+	local pets = GetEquippedPets()
+	if #pets == 0 then return end
+	if not remotesReady() then return end
+
+	-- петы, отправленные игроком вручную, не трогаем
+	for petId, m in pairs(manualPets) do
+		local c = m.coin
+		local hp = c.Parent and c:GetAttribute("Health")
+		if now > m.untilT or not c.Parent or (hp ~= nil and hp <= 0) then manualPets[petId] = nil end
+	end
+	local skip
+	if next(manualPets) then
+		skip = {}
+		local rest = {}
+		for _, m in pairs(manualPets) do skip[m.coin] = true end
+		for _, p in ipairs(pets) do
+			if not manualPets[p.id] then rest[#rest + 1] = p end
+		end
+		pets = rest
+		if #pets == 0 then return end
+	end
+
+	local perCoin = math.max(1, math.floor(tonumber(CONFIG.PetsPerCoin) or 1))
+	local want = math.max(1, math.floor(#pets / perCoin))
+
+	local list = CoinManager.GetCoins(locations, origin, baseRadius(), skip)
+	local okCoin = {}
+	for _, item in ipairs(list) do okCoin[item.coin] = true end
+
+	if not Hop.origin or (origin - Hop.origin).Magnitude > CONFIG.RejectMoveDist then
+		Hop.slots, Hop.origin = {}, origin -- телепорт / первый запуск: пул заново
+	end
+
+	-- живые монеты остаются в своих слотах, пустые слоты добиваем ближайшими
+	local slots, used = {}, {}
+	for i = 1, want do
+		local c = Hop.slots[i]
+		if c and okCoin[c] then slots[i] = c; used[c] = true end
+	end
+	local ni = 1
+	for i = 1, want do
+		if not slots[i] then
+			while list[ni] and used[list[ni].coin] do ni += 1 end
+			local item = list[ni]
+			if not item then break end
+			slots[i] = item.coin
+			used[item.coin] = true
+			ni += 1
+		end
+	end
+	local pool = {}
+	for i = 1, want do
+		if slots[i] then pool[#pool + 1] = slots[i] end
+	end
+	if #pool == 0 then return end
+	Hop.slots = pool
+
+	if not force then
+		Hop.lastRotate = now
+		Hop.shift += 1
+	end
+	local C = #pool
+	table.sort(pets, function(x, y) return x.id < y.id end) -- стабильный порядок петов
+
+	local old = assignments
+	local plan, send = {}, {} -- plan[petId] = монета; send[coin] = { петы, которых надо отправить }
+	for i, p in ipairs(pets) do
+		local g = math.floor((i - 1) / perCoin)
+		local coin = pool[(g + Hop.shift) % C + 1]
+		plan[p.id] = coin
+		local o = old[coin]
+		local there = o and Hop.petCoin[p.id] == coin and (o.pending[p.id] or table.find(o.pets, p.id))
+		if not there then -- уже на этой монете (или Join в пути) - не дёргаем
+			local t = send[coin]
+			if not t then t = {}; send[coin] = t end
+			t[#t + 1] = p.id
+		end
+	end
+	for id, coin in pairs(plan) do Hop.petCoin[id] = coin end
+
+	local new = {}
+	for _, coin in ipairs(pool) do
+		local a = old[coin]
+		if a then -- та же монета: оставляем объект (ответы Join Coin в пути попадут в него), убираем ушедших петов
+			local keep = {}
+			for _, id in ipairs(a.pets) do
+				if plan[id] == coin then keep[#keep + 1] = id end
+			end
+			a.pets = keep
+			for id in pairs(a.pending) do
+				if plan[id] ~= coin then a.pending[id] = nil end
+			end
+		else
+			a = {
+				id = coinId(coin),
+				pets = {}, pending = {},
+				accepted = false,
+				acceptedAt = now, assignedAt = now,
+				lastHealth = coin:GetAttribute("Health"),
+				lastProgress = now, started = false, quiet = false,
+			}
+		end
+		new[coin] = a
+	end
+	assignments = new
+
+	for coin, ids in pairs(send) do -- все Join Coin сразу, без SendDelay
+		local a = new[coin]
+		for _, id in ipairs(ids) do a.pending[id] = true end
+		sendPets(coin, a, ids, false)
+	end
+end
+
 --------------------------------------------------------------------------------
 -- 4. AUTOFARM
 --------------------------------------------------------------------------------
 local AutoFarm = { Enabled = false, Location = nil }
 local farmConnections = {}
 local runId = 0
+
+-- общий вход "раздай петов заново": в Hop - форс-ротация без сдвига, в остальных режимах - обычная раздача
+local function redistribute(loc)
+	if CONFIG.Mode == "Hop" then
+		PetController.HopStep(loc, true)
+	else
+		PetController.Distribute(loc)
+	end
+end
 
 -- key = имя поля в CONFIG: интервал читается каждый цикл, поэтому слайдеры в GUI работают на лету
 local function loop(id, key, fn)
@@ -1195,10 +1336,20 @@ function AutoFarm.Start(locations)
 		task.defer(function()
 			pending = false
 			if AutoFarm.Enabled and runId == id then
-				pcall(PetController.Distribute, AutoFarm.Location)
+				pcall(redistribute, AutoFarm.Location)
 			end
 		end)
 	end
+	-- Hop: ротация по таймеру HopTime (каждый кадр проверяем, не пора ли)
+	local lastHopErr
+	table.insert(farmConnections, RunService.Heartbeat:Connect(function()
+		if CONFIG.Mode ~= "Hop" then return end
+		local ok, err = pcall(PetController.HopStep, AutoFarm.Location)
+		if not ok and err ~= lastHopErr then
+			lastHopErr = err
+			warn("[Pets] ошибка Hop: " .. tostring(err))
+		end
+	end))
 	table.insert(farmConnections, CoinsFolder.ChildRemoved:Connect(function(c)
 		if assignments[c] then assignments[c] = nil end
 		quick()
@@ -1332,7 +1483,7 @@ function AutoFarm.OnManualJoin(cid, pets)
 		for id in pairs(petSet) do manualPets[id] = { coin = target, untilT = holdUntil } end
 	end
 	task.defer(function()
-		if AutoFarm.Enabled then pcall(PetController.Distribute, AutoFarm.Location) end
+		if AutoFarm.Enabled then pcall(redistribute, AutoFarm.Location) end
 	end)
 end
 
