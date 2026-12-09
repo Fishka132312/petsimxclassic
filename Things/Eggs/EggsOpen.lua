@@ -3,7 +3,7 @@
 --------------------------------------------------------------------------------
 local CONFIG = {
 	TeleportDistance = 10, -- if teleport is on and you are farther than this from the egg, teleport to it
-	MaxFailures      = 5,  -- this many failures in a row -> auto-open stops
+	MaxFailures      = 5,  -- every N failures in a row -> a notification is shown (auto-open NEVER stops by itself)
 	FailDelay        = 1,  -- pause after a failed purchase
 	RescanInterval   = 15, -- how often to rescan eggs on the map
 	AfkAttempts      = 8,    -- AFK+TP: how many purchase attempts at the egg before giving up and going back
@@ -810,10 +810,13 @@ function AutoOpen.Start(eggId, amount)
 
 	task.spawn(function()
 		if not EggTools.IsLearned() then
-			EggTools.AutoLearn(AutoOpen.Egg)
+			pcall(EggTools.AutoLearn, AutoOpen.Egg)
 		end
 		local fails = 0
-		while AutoOpen.Enabled and AutoOpen.Token == token do
+
+		-- One iteration of the loop. It is run under pcall below, so ANY error
+		-- inside it can't kill the auto-open thread.
+		local function step()
 			local id = AutoOpen.Egg
 
 			if AutoOpen.Teleport and not AutoOpen.Afk then
@@ -855,12 +858,20 @@ function AutoOpen.Start(eggId, amount)
 				-- the next cycle waits there with the corrected cooldown.
 				task.wait(0.05)
 			else
+				-- Failure: NEVER stop auto-open. Just count it, warn once in a while and retry.
 				fails = fails + 1
-				if fails >= CONFIG.MaxFailures then
-					AutoOpen.Enabled = false
-					notify("Stopped: " .. tostring(msg))
-					break
+				if fails % CONFIG.MaxFailures == 0 then
+					notify("Error (still retrying): " .. tostring(msg))
 				end
+				task.wait(CONFIG.FailDelay)
+			end
+		end
+
+		while AutoOpen.Enabled and AutoOpen.Token == token do
+			local okStep, err = pcall(step)
+			if not okStep then
+				-- unexpected script error: log it, wait and keep going
+				warn("[Eggs] error in auto-open loop (continuing): " .. tostring(err))
 				task.wait(CONFIG.FailDelay)
 			end
 		end
