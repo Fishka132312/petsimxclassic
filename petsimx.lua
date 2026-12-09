@@ -15,7 +15,7 @@ end
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = false -- печатает в F9 что приходит из дропдауна www
+local DEBUG = false -- печатает в F9 что приходит из дропдауна aaa
 
 local function dprint(...)
 	if DEBUG then print("[GUI]", ...) end
@@ -1170,23 +1170,34 @@ local MachinesPage = Window:Page({
 
 local CraftSection = MachinesPage:Section({ Name = "Crafting", Side = 1, Icon = "https://files.catbox.moe/slyp4u.png" })
 
-local AutoGoldenToggle = CraftSection:Toggle({
+-- Golden и Rainbow не должны работать одновременно (телепортировало бы туда-сюда): включаешь один - второй выключается
+local AutoGoldenToggle, AutoRainbowToggle
+
+AutoGoldenToggle = CraftSection:Toggle({
 	Name = "Auto Golden",
 	Tooltip = "Crafts golden pets in the Golden Machine (5-6 same pets)",
 	Flag = "AutoGoldenCraft",
 	Default = false,
 	Callback = function(Value)
 		_G.AutoGoldenCraft = Value
+		if Value and _G.AutoRainbowCraft then
+			_G.AutoRainbowCraft = false
+			if AutoRainbowToggle then pcall(function() AutoRainbowToggle:Set(false) end) end
+		end
 	end
 })
 
-local AutoRainbowToggle = CraftSection:Toggle({
+AutoRainbowToggle = CraftSection:Toggle({
 	Name = "Auto Rainbow",
 	Tooltip = "Crafts rainbow pets in the Rainbow Machine (6 same golden pets)",
 	Flag = "AutoRainbowCraft",
 	Default = false,
 	Callback = function(Value)
 		_G.AutoRainbowCraft = Value
+		if Value and _G.AutoGoldenCraft then
+			_G.AutoGoldenCraft = false
+			if AutoGoldenToggle then pcall(function() AutoGoldenToggle:Set(false) end) end
+		end
 	end
 })
 
