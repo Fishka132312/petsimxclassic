@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали работатьss
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали работатьqq
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -342,6 +342,28 @@ local function applyFarm()
 		end
 	end)
 end
+
+-------------------------Main-----------------------
+
+local MainCat = Window:Category("Main")
+local MainPage = Window:Page({
+	Name = "Main",
+	Icon = "https://files.catbox.moe/ibf7ki.png",
+	Category = MainCat
+})
+
+local TeleportSection = MainPage:Section({ Name = "Teleport", Side = 2, Icon = "https://files.catbox.moe/ibf7ki.png" })
+
+-- Safe Teleport: пока заглушка, логики нет
+local SafeTeleportToggle = TeleportSection:Toggle({
+	Name = "Safe Teleport",
+	Tooltip = "Safe teleport (not implemented yet)",
+	Flag = "SafeTeleport",
+	Default = false,
+	Callback = function(Value)
+		_G.SafeTeleport = Value and true or false
+	end
+})
 
 -------------------------Event-----------------------
 
@@ -942,18 +964,6 @@ EggSection:Toggle({
 })
 
 EggSection:Toggle({
-	Name = "Safe Teleport",
-	Tooltip = "Safe teleport: when you teleport to an egg and back, you land 15-20 studs under it on an invisible platform, so you are not visible. Off = normal teleport",
-	Flag = "SafeTeleport",
-	Default = false,
-	Callback = function(Value)
-		_G.SafeTeleport = Value and true or false -- читает AutoIndex.lua
-		local tools = _G.EggTools
-		if tools and tools.SetSafeTeleport then tools.SetSafeTeleport(Value) end
-	end
-})
-
-EggSection:Toggle({
 	Name = "Wait animation",
 	Tooltip = "Waits for the opening animation before the next purchase",
 	Flag = "EggWaitAnim",
@@ -999,7 +1009,6 @@ AutoEggToggle = EggSection:Toggle({
 			auto.Delay = Library.Flags["EggDelay"] or auto.Delay
 			auto.Teleport = Library.Flags["EggTeleport"] and true or false
 			auto.Afk = Library.Flags["EggAfkTp"] and true or false
-			auto.Safe = Library.Flags["SafeTeleport"] and true or false
 			auto.WaitAnimation = Library.Flags["EggWaitAnim"] and true or false
 			auto.Start(egg, selectedAmount)
 		else
@@ -1169,12 +1178,6 @@ end)
 -------------------------Home Things-----------------------
 
 local AutoCat = Window:Category("Auto")
-local AutoPage = Window:Page({
-	Name = "Auto",
-	Icon = "https://files.catbox.moe/ibf7ki.png",
-	Category = AutoCat
-})
-
 -- Auto Machines: отдельная вкладка (Crafting + Enchant)
 local MachinesPage = Window:Page({
 	Name = "Auto Machines",
@@ -1980,7 +1983,7 @@ IdxDelete:Slider({
 	Callback = function(Value) idxSet("MinPetsLeft", Value) end
 })
 
-local RewardsSection = AutoPage:Section({ Name = "Rewards", Side = 1, Icon = "https://files.catbox.moe/omancx.png" })
+local RewardsSection = MainPage:Section({ Name = "Rewards", Side = 1, Icon = "https://files.catbox.moe/omancx.png" })
 
 RewardsSection:Paragraph({
 	Name = "Rewards",
