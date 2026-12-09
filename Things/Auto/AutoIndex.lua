@@ -2,7 +2,7 @@
 -- Индекс: обычный пет -> golden (Golden Machine) -> rainbow (Rainbow Machine)
 -- Пока открывает яйца, следит за инвентарём и крафтит сам.
 --
--- Remote-ы игры меняются при каждом входе, поэтому они ловятся хуком, а не хардкодятся:
+-- Remote-ы игры меняются при каждом входе, поэтому они ловятся хуком, а не хардкодятся:ц
 --   * яйца: откроешь одно яйцо руками (нужно только если прямой вызов не сработал)
 --   * Golden Machine: сделай ОДИН крафт вручную (ОК + подтверждение)
 --   * Rainbow Machine: сделай ОДИН крафт вручную
@@ -60,6 +60,7 @@ local DM = {
 	USE_OWN = true,  -- true = для всех крафтов (Golden, Rainbow, Dark Matter) берём и петов из инвентаря; false = только выбитых/скрафченных в этот запуск
 	FIRST   = true,  -- Dark Matter цели идут В ПЕРВУЮ ОЧЕРЕДЬ, самые лёгкие (дешёвые) первыми: машина варит в фоне, пока фармятся остальные цели (GUI: Auto Index -> Targets)
 	FAIL_COOLDOWN = 60, -- сек. не пытаться снова после неудачи
+	focus = {}, -- FIX: все Dark Matter цели, которые уже начаты (их запас golden/rainbow не удаляем, пока пет не в машине/индексе)
 	cache = {},
 	claims = {}, -- ожидающие записи: какие новые Dark Matter петы после Redeem считать "нашими" (см. DM.collect / DM.harvest)
 }
@@ -1708,15 +1709,34 @@ local function craft(petId, what, ownOnly)
 	end
 	craftLast = os.clock()
 
+	-- FIX: сколько петов-результата (golden/rainbow этого вида) было до крафта; после крафта ждём, пока сейв это покажет
+	local outKind = (what == "golden") and "golden" or "rainbow"
+	local function outTotal()
+		local sv, n = Library.Save.Get(), 0
+		if sv then
+			for _, p in ipairs(sv.Pets) do
+				if tostring(p.id) == petId and DM.kind(p) == outKind then n += 1 end
+			end
+		end
+		return n
+	end
+	local outBefore = outTotal()
+
 	Library.Variables.UsingMachine = true
 	local res = X.timed(15, function() return remote:InvokeServer(chosen) end)
 	task.wait(0.5)
 	Library.Variables.UsingMachine = false
 
 	if res[1] and res[2] then
+		-- FIX: не возвращаемся к циклу, пока инвентарь не обновился (иначе скрипт видит "сданных" петов уже убранными,
+		-- а новый golden/rainbow ещё не видит -> думает, что не хватает -> летит на яйцо, а потом обратно)
+		local t0 = os.clock()
+		while os.clock() - t0 < 5 and outTotal() <= outBefore do task.wait(0.15) end
 		logEvent(string.format("Crafted %s: %s x%d", c.label, dirPet and dirPet.name or petId, #chosen))
 		return "crafted"
 	end
+	-- FIX: крафт не прошёл - петов в машину не клали, значит снова доступны (раньше они навсегда выпадали из подсчёта)
+	for _, uid in ipairs(chosen) do used[uid] = nil end
 	return "refused"
 end
 
@@ -1942,8 +1962,8 @@ end
 
 -- сколько rainbow нужно держать для Dark Matter этого пета (0 = не нужно)
 function DM.wanted(id, owned)
-	if not DM.ENABLED then return 0 end
-	if DM.focusId ~= id then return 0 end -- копим запас только для пета, которого сейчас делаем (остальные не копим)
+	if not (DM.ENABLED or DM.stockHold) then return 0 end
+	if not (DM.focus[id] or DM.focusId == id) then return 0 end -- FIX: раньше защищался только ТЕКУЩИЙ пет, при смене цели запас удалялся
 	local k = id .. "-4"
 	if not collectableAll[k] or owned[k] then return 0 end
 	if DM.queuedIds()[id] then return 0 end
@@ -2766,6 +2786,7 @@ local function farm(t)
 			logEvent(string.format("Machine unreachable (%d/3)", machineTries))
 			if machineTries >= 3 then
 				if t.variant == 4 and not info then
+					DM.stockHold = true -- FIX: Dark Matter выключилась из-за недоступной машины - запас НЕ удаляем
 					DM.ENABLED = false
 					pcall(X.refreshNeeds)
 					notify("Dark Matter machine unreachable: " .. err .. ". Dark Matter is off for this run", 15)
@@ -4034,6 +4055,7 @@ local function main()
 			if t.variant == 4 then
 				state.pinned = t.key
 				DM.focusId = t.petId
+				DM.focus[t.petId] = true
 			end
 
 			state.curTarget = t
