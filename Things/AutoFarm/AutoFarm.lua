@@ -54,7 +54,7 @@ local CONFIG = {
 	StallResume    = 2.5,    -- sec without Health dropping -> start sending hits again
 	SendDelay      = 0.01,   -- delay between assignments
 	TravelGrace    = 10,     -- sec for travel: the coin is not dropped while Health hasn't changed
-	StuckTimeout   = 3,      -- sec without Health change after combat started -> release the coin
+	StuckTimeout   = 5,      -- sec without Health change after combat started -> release the coin
 	MaxAssignTime  = 15,     -- sec per coin without a Health attribute
 	RejectCooldown = 5,      -- sec a rejected coin is skipped
 	RejectMsgCooldown = 20,  -- same, if the server returned a text reason
@@ -808,8 +808,20 @@ end
 local function sendPets(coin, a, pets, isExtra)
 	if #pets == 0 then return end
 	if not remotesReady() then
+		for _, id in ipairs(pets) do a.pending[id] = nil end -- FIX: пет мог быть помечен занятым заранее
 		if not isExtra and assignments[coin] == a then assignments[coin] = nil end
 		return
+	end
+	if CONFIG.Debug then -- детектор: пет уже числится на другой монете
+		for _, a2 in pairs(assignments) do
+			if a2 ~= a then
+				for _, id in ipairs(pets) do
+					if table.find(a2.pets, id) or a2.pending[id] then
+						print("[Pets] ДУБЛЬ: пет " .. id .. " уже на другой монете")
+					end
+				end
+			end
+		end
 	end
 	for _, id in ipairs(pets) do a.pending[id] = true end
 
@@ -963,7 +975,7 @@ function PetController.Distribute(locations)
 			release = true
 		elseif filter and not filter[coinLocation(coin)] then
 			release = true
-		elseif not typeAllowed(coin) then
+		elseif not a.accepted and not typeAllowed(coin) then -- FIX: размер сундука по HP мог "прыгнуть" посреди добивания
 			release = true
 		elseif CONFIG.Mode == "Hop" and a.accepted
 			and now - (a.acceptedAt or now) >= (tonumber(CONFIG.HopTime) or 0.3) then
@@ -989,7 +1001,7 @@ function PetController.Distribute(locations)
 
 		if release then
 			assignments[coin] = nil
-			if penalize then CoinManager.Reject(coin) end
+			if penalize then CoinManager.Reject(coin, a.started and 1.5 or nil) end -- FIX: недобитую монету банить недолго
 		else
 			for _, id in ipairs(a.pets) do busy[id] = true end
 			for id in pairs(a.pending) do busy[id] = true end
@@ -1091,6 +1103,7 @@ function PetController.Distribute(locations)
 			started = false,
 			quiet = false,
 		}
+		for _, pid in ipairs(group) do a.pending[pid] = true end -- FIX: занят с момента планирования, а не после SendDelay
 		assignments[coin] = a
 		idx += 1
 		task.delay((idx - 1) * CONFIG.SendDelay, function()
@@ -1128,6 +1141,7 @@ function PetController.Distribute(locations)
 				table.insert(batches[best], p.id)
 			end
 			for c, ids in pairs(batches) do
+				for _, pid in ipairs(ids) do c.a.pending[pid] = true end -- FIX
 				idx += 1
 				task.delay((idx - 1) * CONFIG.SendDelay, function()
 					if assignments[c.coin] == c.a then sendPets(c.coin, c.a, ids, true) end
