@@ -1740,7 +1740,7 @@ end
 
 IdxEggs:Button({
 	Name = "Skip current target",
-	Tooltip = "Drop the current pet and pick another one (same as the C key)",
+	Tooltip = "Drop the current pet for good (same as the C key). It won't be picked again until you turn Auto Index off and on",
 	Callback = function()
 		local s = ((getgenv and getgenv()) or _G).__IndexFarm2
 		if s and s.running then s.skipRequested = true end
