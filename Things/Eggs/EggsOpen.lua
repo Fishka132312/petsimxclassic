@@ -52,11 +52,20 @@ end
 
 -- ===== SAFE TELEPORT =====
 -- Включается тоглом Safe Teleport в GUI (_G.SafeTeleport). Когда включён, каждый телепорт скрипта
--- опускает игрока на SAFE_DEPTH студов ниже цели и ставит под ним платформу, чтобы он не упал.
-local SafeTP = { DEPTH = 15, ORDER = {}, PARTS = {}, NAME = "SafeTPPlatform_Eggs" }
+-- создаёт вокруг точки приземления НЕВИДИМУЮ ЗАКРЫТУЮ коробку (пол, потолок, 4 стены) и включает ноуклип:
+--   * игрок не касается партов самой игры (CanCollide персонажа выключен);
+--   * из коробки он не может ни выпасть, ни выйти: каждый кадр позиция зажимается внутри коробки.
+-- Если игрока унесло чужим телепортом (не через SafeTP.dest) далеко от коробки - ноуклип снимается сам.
+-- DEPTH оставлен равным 0 для совместимости: игрока больше не опускают под карту, он стоит на месте цели.
+local SafeTP = {
+	DEPTH = 0, SIZE = 16, HEIGHT = 12, THICK = 4, MAXBOXES = 8,
+	ORDER = {}, PARTS = {}, INFO = setmetatable({}, { __mode = "k" }), N = 0,
+	NAME = "SafeTPBox_Eggs", CURRENT = nil,
+	SAVED = setmetatable({}, { __mode = "k" }),
+}
 do
 	for _, o in ipairs(workspace:GetChildren()) do
-		if o.Name == SafeTP.NAME then pcall(function() o:Destroy() end) end
+		if o.Name == SafeTP.NAME or o.Name == "SafeTPPlatform_Eggs" then pcall(function() o:Destroy() end) end
 	end
 end
 
@@ -85,52 +94,179 @@ local function safeFootOffset()
 	return off
 end
 
--- платформа под точкой pos (pos = где будет стоять центр HumanoidRootPart)
-function SafeTP.platform(pos)
-	local key = math.floor(pos.X + 0.5) .. "," .. math.floor(pos.Y + 0.5) .. "," .. math.floor(pos.Z + 0.5)
-	local p = SafeTP.PARTS[key]
-	if p and p.Parent then return p end
-	p = Instance.new("Part")
-	p.Name = SafeTP.NAME
-	p.Anchored = true
-	p.CanCollide = true
-	p.CanTouch = false
-	p.Size = Vector3.new(14, 3, 14)
-	p.Transparency = 0.6
-	p.Material = Enum.Material.SmoothPlastic
-	p.Color = Color3.fromRGB(150, 90, 255)
-	-- верх платформы чуть ниже ступней (зазор 0.3), толщина 3 - персонаж никогда не оказывается внутри парта
-	p.CFrame = CFrame.new(pos - Vector3.new(0, safeFootOffset() + 0.3 + 1.5, 0))
-	p.Parent = workspace
-	SafeTP.PARTS[key] = p
-	table.insert(SafeTP.ORDER, key)
-	-- не копим платформы бесконечно
-	while #SafeTP.ORDER > 25 do
-		local old = table.remove(SafeTP.ORDER, 1)
-		local op = SafeTP.PARTS[old]
-		SafeTP.PARTS[old] = nil
-		if op then pcall(function() op:Destroy() end) end
+-- снимает ноуклип (возвращает CanCollide частям персонажа) и отпускает игрока из коробки
+function SafeTP.release()
+	SafeTP.CURRENT = nil
+	for d, was in pairs(SafeTP.SAVED) do
+		if d.Parent then pcall(function() d.CanCollide = was end) end
+		SafeTP.SAVED[d] = nil
 	end
-	return p
 end
 
--- cf -> cf на DEPTH студов ниже + платформа (если Safe Teleport выключен, возвращает cf как есть)
+-- удаляет все коробки (когда Safe Teleport выключили)
+function SafeTP.clear()
+	SafeTP.release()
+	for k, f in pairs(SafeTP.PARTS) do
+		SafeTP.PARTS[k] = nil
+		pcall(function() f:Destroy() end)
+	end
+	table.clear(SafeTP.ORDER)
+end
+
+-- коробка вокруг pos (pos = где будет стоять центр HumanoidRootPart). Делает её текущей.
+function SafeTP.box(pos)
+	local foot = safeFootOffset()
+	local S, H, T = SafeTP.SIZE, SafeTP.HEIGHT, SafeTP.THICK
+	local floorTop = pos.Y - foot - 0.2 -- верх пола чуть ниже ступней (зазор 0.2)
+
+	-- если эта точка уже внутри какой-то нашей коробки - просто используем её
+	for _, f in pairs(SafeTP.PARTS) do
+		local i = SafeTP.INFO[f]
+		if f.Parent and i
+			and math.abs(pos.X - i.cx) <= S / 2 - 2 and math.abs(pos.Z - i.cz) <= S / 2 - 2
+			and math.abs(floorTop - i.floorTop) <= 0.75 then
+			SafeTP.CURRENT = f
+			return f
+		end
+	end
+
+	local cx, cz = pos.X, pos.Z
+	local function mk(name, size, center, parent)
+		local p = Instance.new("Part")
+		p.Name = name
+		p.Anchored = true
+		p.CanCollide = true
+		p.CanTouch = false
+		p.CastShadow = false
+		p.Transparency = 1
+		p.Size = size
+		p.CFrame = CFrame.new(center)
+		p.Parent = parent or workspace
+		return p
+	end
+	local W = S + 2 * T
+	local midY = floorTop + H / 2
+	local floor = mk(SafeTP.NAME, Vector3.new(W, T, W), Vector3.new(cx, floorTop - T / 2, cz))
+	mk("Ceiling", Vector3.new(W, T, W), Vector3.new(cx, floorTop + H + T / 2, cz), floor)
+	mk("WallPX", Vector3.new(T, H, W), Vector3.new(cx + S / 2 + T / 2, midY, cz), floor)
+	mk("WallNX", Vector3.new(T, H, W), Vector3.new(cx - S / 2 - T / 2, midY, cz), floor)
+	mk("WallPZ", Vector3.new(W, H, T), Vector3.new(cx, midY, cz + S / 2 + T / 2), floor)
+	mk("WallNZ", Vector3.new(W, H, T), Vector3.new(cx, midY, cz - S / 2 - T / 2), floor)
+
+	SafeTP.N += 1
+	SafeTP.PARTS[SafeTP.N] = floor
+	SafeTP.INFO[floor] = { cx = cx, cz = cz, floorTop = floorTop, foot = foot }
+	table.insert(SafeTP.ORDER, SafeTP.N)
+	SafeTP.CURRENT = floor
+
+	-- не копим коробки бесконечно (текущую не трогаем)
+	local i = 1
+	while #SafeTP.ORDER > SafeTP.MAXBOXES and i <= #SafeTP.ORDER do
+		local k = SafeTP.ORDER[i]
+		local op = SafeTP.PARTS[k]
+		if op ~= SafeTP.CURRENT then
+			table.remove(SafeTP.ORDER, i)
+			SafeTP.PARTS[k] = nil
+			if op then pcall(function() op:Destroy() end) end
+		else
+			i += 1
+		end
+	end
+	return floor
+end
+
+-- cf -> тот же cf, но вокруг точки создаётся коробка и включается ноуклип
+-- (если Safe Teleport выключен, возвращает cf как есть и убирает коробки)
 function SafeTP.dest(cf)
-	if not SafeTP.on() then return cf end
-	local lowered = cf - Vector3.new(0, SafeTP.DEPTH, 0)
-	SafeTP.platform(lowered.Position)
-	return lowered
+	if not SafeTP.on() then
+		if next(SafeTP.PARTS) then SafeTP.clear() end
+		return cf
+	end
+	SafeTP.box(cf.Position)
+	return cf
 end
 
--- стоит ли игрок сейчас на нашей платформе (чтобы не опускаться ещё на 15 студов при запоминании точки)
+-- находится ли точка внутри какой-либо нашей коробки
 function SafeTP.standing(pos)
-	for _, p in pairs(SafeTP.PARTS) do
-		if p.Parent then
-			local d = pos - p.Position
-			if math.abs(d.X) <= 8 and math.abs(d.Z) <= 8 and d.Y > 0 and d.Y < 10 then return true end
+	for _, f in pairs(SafeTP.PARTS) do
+		local i = SafeTP.INFO[f]
+		if f.Parent and i then
+			local h = SafeTP.SIZE / 2
+			if math.abs(pos.X - i.cx) <= h and math.abs(pos.Z - i.cz) <= h
+				and pos.Y >= i.floorTop and pos.Y <= i.floorTop + SafeTP.HEIGHT then
+				return true
+			end
 		end
 	end
 	return false
+end
+
+-- циклы ноуклипа и удержания в коробке. При повторном запуске скрипта старые соединения отключаются.
+do
+	local gk = "__SafeTPConns_" .. SafeTP.NAME
+	if type(_G[gk]) == "table" then
+		for _, c in ipairs(_G[gk]) do pcall(function() c:Disconnect() end) end
+	end
+	local RunService = game:GetService("RunService")
+	local LP = game:GetService("Players").LocalPlayer
+
+	-- ноуклип: персонаж ни с чем не сталкивается (в т.ч. с самой коробкой - её роль играет зажим ниже)
+	local c1 = RunService.Stepped:Connect(function()
+		local f = SafeTP.CURRENT
+		if not f then return end
+		if not f.Parent or not SafeTP.on() then
+			SafeTP.release()
+			return
+		end
+		local ch = LP.Character
+		if not ch then return end
+		for _, d in ipairs(ch:GetDescendants()) do
+			if d:IsA("BasePart") then
+				if SafeTP.SAVED[d] == nil then SafeTP.SAVED[d] = d.CanCollide end
+				d.CanCollide = false
+			end
+		end
+	end)
+
+	-- удержание: игрок всегда внутри коробки и никогда не проваливается ниже пола
+	local c2 = RunService.Heartbeat:Connect(function()
+		local f = SafeTP.CURRENT
+		if not f then return end
+		local i = SafeTP.INFO[f]
+		local ch = LP.Character
+		local root = ch and ch:FindFirstChild("HumanoidRootPart")
+		if not (i and f.Parent and root) then return end
+		local p = root.Position
+		local half = SafeTP.SIZE / 2
+		local dx, dz = p.X - i.cx, p.Z - i.cz
+		local ceilY = i.floorTop + SafeTP.HEIGHT
+		-- далеко за пределами коробки = унесло чужим телепортом (респавн, смена мира): отпускаем
+		if math.abs(dx) > half + 8 or math.abs(dz) > half + 8 or p.Y < i.floorTop - 8 or p.Y > ceilY + 8 then
+			SafeTP.release()
+			return
+		end
+		local lim = half - 1.5
+		local nx = math.clamp(dx, -lim, lim)
+		local nz = math.clamp(dz, -lim, lim)
+		local ny = p.Y
+		local v = root.AssemblyLinearVelocity
+		local vx, vy, vz = v.X, v.Y, v.Z
+		local changed = false
+		if nx ~= dx then vx = 0; changed = true end
+		if nz ~= dz then vz = 0; changed = true end
+		if p.Y < i.floorTop + i.foot - 0.4 then
+			ny = i.floorTop + i.foot + 0.1 -- провалился ниже пола: ставим обратно на пол
+			vy = math.max(vy, 0); changed = true
+		elseif p.Y > ceilY - 3 then
+			ny = ceilY - 3
+			vy = math.min(vy, 0); changed = true
+		end
+		if changed then
+			root.CFrame = CFrame.new(i.cx + nx, ny, i.cz + nz) * root.CFrame.Rotation
+			root.AssemblyLinearVelocity = Vector3.new(vx, vy, vz)
+		end
+	end)
+	_G[gk] = { c1, c2 }
 end
 
 
