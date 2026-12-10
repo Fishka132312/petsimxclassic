@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали работатьqqda
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали работатьqqdaцц
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -280,6 +280,10 @@ local function newStableList(fetch)
 		end
 		return changed
 	end
+	-- забыть всё накопленное (смена мира: локации прошлого мира больше не нужны)
+	function self.reset()
+		known, list = {}, {}
+	end
 	function self.items()
 		local out, seen = {}, {}
 		for _, n in ipairs(fetch()) do
@@ -295,12 +299,50 @@ end
 
 -- Обновляет список дропдауна ТОЛЬКО когда в нём появились новые имена, и возвращает выбор обратно.
 -- Выбранные (в том числе из сохранённого пресета) имена всегда входят в список.
-local function startListSync(dropdown, stable, getSelected, fetch)
+local function startListSync(dropdown, stable, getSelected, fetch, getWorld, onPrune)
 	local dirty = false
+	-- Смена мира: список локаций начинается заново (только локации нового мира), выбор из прошлого мира снимается.
+	-- Ждём, пока монеты нового мира догрузятся и их набор перестанет меняться (максимум 20 сек).
+	local lastWorld, settling, settleSince, oldSig, lastSig = nil, false, 0, nil, nil
 	task.spawn(function()
 		while alive() do
-			task.wait(3)
+			task.wait(settling and 1 or 3)
 			pcall(function()
+				if getWorld then
+					local w = getWorld()
+					if w ~= nil then
+						if lastWorld ~= nil and w ~= lastWorld then
+							settling, settleSince, lastSig = true, os.clock(), nil
+							oldSig = table.concat(fetch(), "|")
+						end
+						lastWorld = w
+					end
+				end
+
+				if settling then
+					local cur = fetch()
+					local sig = table.concat(cur, "|")
+					local timeout = os.clock() - settleSince > 20
+					local settled = #cur > 0 and sig ~= oldSig and sig == lastSig
+					lastSig = sig
+					if settled or timeout then
+						settling = false
+						if #cur > 0 and sig ~= oldSig then
+							stable.reset()
+							stable.add(cur)
+							local inList, keep = {}, {}
+							for _, n in ipairs(stable.items()) do inList[n] = true end
+							for _, n in ipairs(getSelected()) do
+								if inList[n] then keep[#keep + 1] = n end
+							end
+							if onPrune then onPrune(keep) end
+							dirty = true
+						end
+					else
+						return -- мир ещё грузится: пока ничего не трогаем
+					end
+				end
+
 				if stable.add(fetch()) then dirty = true end
 				if stable.add(getSelected()) then dirty = true end
 				if dirty and not dropdown.IsOpen then
@@ -375,6 +417,21 @@ local selectedLocations = {}
 local function getLocationItems()
 	local tools = _G.PetTools
 	return tools and tools.CoinManager.GetLocationNames() or {}
+end
+
+-- текущий мир игры (Library.WorldCmds.Get) - нужен, чтобы список локаций показывал только текущий мир
+local gameLib
+local function getWorld()
+	if not gameLib then
+		local fw = game:GetService("ReplicatedStorage"):FindFirstChild("Framework")
+		local m = fw and fw:FindFirstChild("Library")
+		if not m then return nil end
+		local ok, lib = pcall(require, m)
+		if not ok then return nil end
+		gameLib = lib
+	end
+	local ok, w = pcall(function() return gameLib.WorldCmds.Get() end)
+	return ok and w or nil
 end
 
 local function getTypeItems()
@@ -533,7 +590,16 @@ task.spawn(function()
 	end
 end)
 
-startListSync(LocationDropdown, locStable, function() return selectedLocations end, getLocationItems)
+startListSync(LocationDropdown, locStable, function() return selectedLocations end, getLocationItems, getWorld, function(keep)
+	-- после смены мира: выбор оставляем только из локаций нового мира
+	selectedLocations = keep
+	local tools = _G.PetTools
+	-- пустой выбор в работающий фарм не отдаём: он мог бы начать ломать монеты везде
+	if #keep > 0 and tools and tools.AutoFarm and tools.AutoFarm.Enabled then
+		tools.AutoFarm.Location = keep
+		applyFarm()
+	end
+end)
 
 local CollectSection = EventPage:Section({ Name = "Collect & Stats", Side = 2, Icon = "https://files.catbox.moe/qtltd4.png" })
 
