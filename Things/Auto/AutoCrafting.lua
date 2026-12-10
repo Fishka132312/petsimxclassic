@@ -1684,7 +1684,7 @@ do
 		return true
 	end
 
-	local function dmGroup(used, bad)
+	local function dmGroup(used, bad, n)
 		local save = Library.Save.Get()
 		if not save then return nil end
 		local groups, order = {}, {}
@@ -1700,9 +1700,9 @@ do
 		table.sort(order)
 		for _, key in ipairs(order) do
 			local uids = groups[key]
-			if #uids >= DM_PETS_PER_CRAFT then
+			if #uids >= n then
 				local chosen = {}
-				for i = 1, DM_PETS_PER_CRAFT do chosen[i] = uids[i] end
+				for i = 1, n do chosen[i] = uids[i] end
 				local keeps = false
 				for _, p in ipairs(save.Pets) do
 					if not (table.find(chosen, p.uid) or (not p.hc and Library.Shared.IsHardcore)) then keeps = true; break end
@@ -1717,11 +1717,12 @@ do
 	local function dmCraftAll()
 		local remote = dmHolder.remote
 		if not remote then return 0, "remote Dark Matter машины не найден" end
+		local n = math.clamp(math.floor(tonumber(_G.AutoDarkMatterPets) or DM_PETS_PER_CRAFT), 1, 6)
 		local used, bad = {}, {}
 		local total, fails = 0, 0
 		local t0 = os.clock()
 		while S.alive and os.clock() - t0 < 300 do
-			local key, chosen = dmGroup(used, bad)
+			local key, chosen = dmGroup(used, bad, n)
 			if not key then break end
 			local blocked = false
 			for _, uid in ipairs(chosen) do
