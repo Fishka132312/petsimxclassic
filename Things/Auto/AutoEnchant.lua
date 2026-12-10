@@ -48,6 +48,285 @@ local PlayerGui = player:WaitForChild("PlayerGui")
 local Library = require(RS:WaitForChild("Framework"):WaitForChild("Library"))
 while not Library.Loaded do RunService.Heartbeat:Wait() end
 
+-- ===== SAFE TELEPORT: ПРЯТКА ПОД КАРТОЙ + НОУКЛИП =====
+-- Включено по умолчанию (_G.SafeTeleport; тогл Safe Teleport в GUI его переключает).
+-- Каждый телепорт скрипта (через SafeTP.dest) опускает игрока на SafeTP.DEPTH студов НИЖЕ цели,
+-- чтобы другие игроки на сервере его не видели. Под землёй:
+--   * включается ноуклип (CanCollide всех частей персонажа = false, каждый кадр, в Stepped + Heartbeat);
+--   * вокруг точки строится невидимая закрытая коробка, а позиция каждый кадр зажимается внутри неё
+--     (персонаж не проваливается дальше и не вылетает наружу).
+-- Если игрока унесло чужим телепортом (респавн, смена мира) далеко от коробки - ноуклип снимается сам.
+-- Не энчантит / сервер не принимает действия на глубине -> уменьши DEPTH (например 15)
+-- или задай _G.SafeTeleportDepth = 15 перед запуском скрипта.
+local SafeTP = {
+	DEPTH = tonumber(_G.SafeTeleportDepth) or 30, SIZE = 16, HEIGHT = 12, THICK = 4, MAXBOXES = 8,
+	ORDER = {}, PARTS = {}, INFO = setmetatable({}, { __mode = "k" }), N = 0,
+	NAME = "SafeTPBox_Enchant", CURRENT = nil,
+	SAVED = setmetatable({}, { __mode = "k" }),
+}
+if _G.SafeTeleport == nil then _G.SafeTeleport = true end
+do
+	for _, o in ipairs(workspace:GetChildren()) do
+		if o.Name == SafeTP.NAME or o.Name == "SafeTPPlatform_Enchant" then pcall(function() o:Destroy() end) end
+	end
+end
+
+function SafeTP.on()
+	return _G.SafeTeleport == true
+end
+
+-- расстояние от центра HumanoidRootPart до самой нижней точки персонажа (ступни)
+local function safeFootOffset()
+	local lp = game:GetService("Players").LocalPlayer
+	local char = lp and lp.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local off = 3
+	if hum and root then
+		off = hum.HipHeight + root.Size.Y / 2
+		local ok, bbCF, bbSize = pcall(function() return char:GetBoundingBox() end)
+		if ok and bbCF and bbSize then
+			local bottom = bbCF.Position.Y - bbSize.Y / 2
+			local viaBox = root.Position.Y - bottom
+			if viaBox > off and viaBox < 12 then off = viaBox end
+		end
+	end
+	return off
+end
+
+-- снимает ноуклип (возвращает CanCollide частям персонажа) и отпускает игрока из коробки
+function SafeTP.release()
+	SafeTP.CURRENT = nil
+	for d, was in pairs(SafeTP.SAVED) do
+		if d.Parent then pcall(function() d.CanCollide = was end) end
+		SafeTP.SAVED[d] = nil
+	end
+end
+
+-- удаляет все коробки (когда Safe Teleport выключили)
+function SafeTP.clear()
+	SafeTP.release()
+	for k, f in pairs(SafeTP.PARTS) do
+		SafeTP.PARTS[k] = nil
+		pcall(function() f:Destroy() end)
+	end
+	table.clear(SafeTP.ORDER)
+end
+
+-- коробка вокруг pos (pos = где будет стоять центр HumanoidRootPart). Делает её текущей.
+function SafeTP.box(pos)
+	local foot = safeFootOffset()
+	local S, H, T = SafeTP.SIZE, SafeTP.HEIGHT, SafeTP.THICK
+	local floorTop = pos.Y - foot - 0.2
+
+	for _, f in pairs(SafeTP.PARTS) do
+		local i = SafeTP.INFO[f]
+		if f.Parent and i
+			and math.abs(pos.X - i.cx) <= S / 2 - 2 and math.abs(pos.Z - i.cz) <= S / 2 - 2
+			and math.abs(floorTop - i.floorTop) <= 0.75 then
+			SafeTP.CURRENT = f
+			return f
+		end
+	end
+
+	local cx, cz = pos.X, pos.Z
+	local function mk(name, size, center, parent)
+		local p = Instance.new("Part")
+		p.Name = name
+		p.Anchored = true
+		p.CanCollide = true
+		p.CanTouch = false
+		p.CanQuery = false
+		p.CastShadow = false
+		p.Transparency = 1
+		p.Size = size
+		p.CFrame = CFrame.new(center)
+		p.Parent = parent or workspace
+		return p
+	end
+	local W = S + 2 * T
+	local midY = floorTop + H / 2
+	local floor = mk(SafeTP.NAME, Vector3.new(W, T, W), Vector3.new(cx, floorTop - T / 2, cz))
+	mk("Ceiling", Vector3.new(W, T, W), Vector3.new(cx, floorTop + H + T / 2, cz), floor)
+	mk("WallPX", Vector3.new(T, H, W), Vector3.new(cx + S / 2 + T / 2, midY, cz), floor)
+	mk("WallNX", Vector3.new(T, H, W), Vector3.new(cx - S / 2 - T / 2, midY, cz), floor)
+	mk("WallPZ", Vector3.new(W, H, T), Vector3.new(cx, midY, cz + S / 2 + T / 2), floor)
+	mk("WallNZ", Vector3.new(W, H, T), Vector3.new(cx, midY, cz - S / 2 - T / 2), floor)
+
+	SafeTP.N += 1
+	SafeTP.PARTS[SafeTP.N] = floor
+	SafeTP.INFO[floor] = { cx = cx, cz = cz, floorTop = floorTop, foot = foot }
+	table.insert(SafeTP.ORDER, SafeTP.N)
+	SafeTP.CURRENT = floor
+
+	local i = 1
+	while #SafeTP.ORDER > SafeTP.MAXBOXES and i <= #SafeTP.ORDER do
+		local k = SafeTP.ORDER[i]
+		local op = SafeTP.PARTS[k]
+		if op ~= SafeTP.CURRENT then
+			table.remove(SafeTP.ORDER, i)
+			SafeTP.PARTS[k] = nil
+			if op then pcall(function() op:Destroy() end) end
+		else
+			i += 1
+		end
+	end
+	return floor
+end
+
+-- cf (настоящая цель) -> cf на DEPTH студов ниже; вокруг него строится коробка и включается ноуклип.
+-- Если Safe Teleport выключен, возвращает cf как есть и убирает коробки.
+function SafeTP.dest(cf)
+	if not SafeTP.on() then
+		if next(SafeTP.PARTS) then SafeTP.clear() end
+		return cf
+	end
+	local low = cf + Vector3.new(0, -SafeTP.DEPTH, 0)
+	SafeTP.box(low.Position)
+	return low
+end
+
+-- находится ли точка внутри какой-либо нашей коробки
+function SafeTP.standing(pos)
+	for _, f in pairs(SafeTP.PARTS) do
+		local i = SafeTP.INFO[f]
+		if f.Parent and i then
+			local h = SafeTP.SIZE / 2
+			if math.abs(pos.X - i.cx) <= h and math.abs(pos.Z - i.cz) <= h
+				and pos.Y >= i.floorTop and pos.Y <= i.floorTop + SafeTP.HEIGHT then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- "настоящая" позиция над землёй (для расстояний до яиц, монет и т.п.): если мы спрятаны - поднимаем на DEPTH
+function SafeTP.real(pos)
+	if SafeTP.on() and SafeTP.standing(pos) then
+		return pos + Vector3.new(0, SafeTP.DEPTH, 0)
+	end
+	return pos
+end
+
+-- спрятать игрока прямо там, где он сейчас стоит (после телепорта средствами самой игры)
+function SafeTP.sinkHere()
+	if not SafeTP.on() then return end
+	local ch = game:GetService("Players").LocalPlayer.Character
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	if not root or SafeTP.standing(root.Position) then return end
+	root.CFrame = SafeTP.dest(root.CFrame)
+	pcall(function()
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end)
+end
+
+-- после телепорта средствами игры: прячем и ещё sec секунд следим - если игра (или подгрузка мира)
+-- выкинула персонажа обратно на поверхность, прячем снова
+function SafeTP.ensureSunk(sec)
+	if not SafeTP.on() then return end
+	local LP = game:GetService("Players").LocalPlayer
+	local t0 = os.clock()
+	repeat
+		local ch = LP.Character
+		local root = ch and ch:FindFirstChild("HumanoidRootPart")
+		if root and not SafeTP.standing(root.Position) then pcall(SafeTP.sinkHere) end
+		task.wait(0.15)
+	until os.clock() - t0 >= (sec or 2)
+end
+
+-- циклы ноуклипа и удержания в коробке. При повторном запуске скрипта старые соединения отключаются.
+do
+	local gk = "__SafeTPConns_" .. SafeTP.NAME
+	if type(_G[gk]) == "table" then
+		for _, c in ipairs(_G[gk]) do pcall(function() c:Disconnect() end) end
+	end
+	local RunService = game:GetService("RunService")
+	local LP = game:GetService("Players").LocalPlayer
+
+	-- ноуклип: вызывается и до физики (Stepped), и после неё (Heartbeat) - игра/Humanoid не успевают вернуть коллизию
+	local function noclip()
+		local f = SafeTP.CURRENT
+		if not f then return end
+		if not f.Parent or not SafeTP.on() then
+			SafeTP.release()
+			return
+		end
+		local ch = LP.Character
+		if not ch then return end
+		for _, d in ipairs(ch:GetDescendants()) do
+			if d:IsA("BasePart") then
+				if SafeTP.SAVED[d] == nil then SafeTP.SAVED[d] = d.CanCollide end
+				if d.CanCollide then d.CanCollide = false end
+			end
+		end
+	end
+	local c1 = RunService.Stepped:Connect(noclip)
+
+	-- удержание: игрок всегда внутри коробки и никогда не проваливается ниже пола
+	local c2 = RunService.Heartbeat:Connect(function()
+		noclip()
+		local f = SafeTP.CURRENT
+		if not f then return end
+		local i = SafeTP.INFO[f]
+		local ch = LP.Character
+		local root = ch and ch:FindFirstChild("HumanoidRootPart")
+		if not (i and f.Parent and root) then return end
+		local p = root.Position
+		local half = SafeTP.SIZE / 2
+		local dx, dz = p.X - i.cx, p.Z - i.cz
+		local ceilY = i.floorTop + SafeTP.HEIGHT
+		-- далеко за пределами коробки = унесло чужим телепортом (респавн, смена мира): отпускаем
+		if math.abs(dx) > half + 8 or math.abs(dz) > half + 8 or p.Y < i.floorTop - 8 or p.Y > ceilY + 8 then
+			SafeTP.release()
+			return
+		end
+		local lim = half - 1.5
+		local nx = math.clamp(dx, -lim, lim)
+		local nz = math.clamp(dz, -lim, lim)
+		local ny = p.Y
+		local v = root.AssemblyLinearVelocity
+		local vx, vy, vz = v.X, v.Y, v.Z
+		local changed = false
+		if nx ~= dx then vx = 0; changed = true end
+		if nz ~= dz then vz = 0; changed = true end
+		if p.Y < i.floorTop + i.foot - 0.4 then
+			ny = i.floorTop + i.foot + 0.1
+			vy = math.max(vy, 0); changed = true
+		elseif p.Y > ceilY - 3 then
+			ny = ceilY - 3
+			vy = math.min(vy, 0); changed = true
+		end
+		if changed then
+			root.CFrame = CFrame.new(i.cx + nx, ny, i.cz + nz) * root.CFrame.Rotation
+			root.AssemblyLinearVelocity = Vector3.new(vx, vy, vz)
+		end
+	end)
+	_G[gk] = { c1, c2 }
+end
+
+-- поднять игрока обратно наверх (после Stop): ждёт, пока скрипт перестанет сам телепортироваться (busy() == false),
+-- снимает ноуклип, отпускает из коробки и поднимает на DEPTH выше. Если мы не под картой - ничего не делает.
+function SafeTP.liftUp(busy)
+	if SafeTP.lifting then return end
+	SafeTP.lifting = true
+	task.spawn(function()
+		local t0 = os.clock()
+		while busy and busy() and os.clock() - t0 < 5 do task.wait(0.05) end
+		SafeTP.lifting = false
+		local ch = game:GetService("Players").LocalPlayer.Character
+		local root = ch and ch:FindFirstChild("HumanoidRootPart")
+		if not root or not SafeTP.standing(root.Position) then return end
+		SafeTP.release()
+		root.CFrame = root.CFrame + Vector3.new(0, SafeTP.DEPTH, 0)
+		pcall(function()
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+		end)
+	end)
+end
+
 _G.AutoEnchantGui = false
 
 -- выбор петов и энчантов живёт отдельно от окна (и переживает повторный запуск скрипта)
@@ -634,21 +913,41 @@ end
 local function stopEnchant(msg, color)
 	S.enchanting = false
 	S.active = {}
+	SafeTP.liftUp(function() return S.loopRunning end) -- Safe Teleport: вернуть наверх
 	updateStartButton()
 	setStatus(msg or "Stopped", color or THEME.White)
 	refreshInfo()
 end
 
 -- проверка/телепорт к Enchant машине (делает MachineTP.lua). true = можно энчантить
+-- "рядом с машиной": либо MachineTP говорит, что рядом, либо мы спрятаны в своей коробке под ней
+-- (MachineTP.near считает расстояние по реальной позиции, а мы на DEPTH студов ниже)
+local function nearEnchant()
+	local tp = env.__MachineTP
+	if not tp then return false end
+	local ch = player.Character
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	if root and SafeTP.standing(root.Position) then return true end
+	return tp.near("enchant") and true or false
+end
+
+-- Safe Teleport: прячемся под машину (только если мы реально рядом с ней)
+local function sinkAtEnchant()
+	if not SafeTP.on() then return end
+	local tp = env.__MachineTP
+	if not (tp and tp.near("enchant")) then return end
+	pcall(SafeTP.sinkHere)
+end
+
 local function ensureAtEnchant()
 	local tp = env.__MachineTP
 	if not tp then return false, "MachineTP.lua is not loaded" end
-	if tp.near("enchant") then return true end
+	if nearEnchant() then return true end
 	setStatus("Going to the Enchant Machine...", THEME.White)
 	return tp.go("enchant")
 end
 
-local function enchantLoop()
+local function enchantLoopInner()
 	S.enchanting = true
 	S.active, S.done, S.finished = {}, {}, 0
 	S.total = #poolList(true)
@@ -699,6 +998,7 @@ local function enchantLoop()
 		end
 
 		-- 3) один энчант
+		sinkAtEnchant() -- если игра/мир выкинули нас наверх - прячемся снова (под машиной)
 		local remote = getRemote()
 		local todo = table.clone(S.active)
 		local wanted = table.clone(data.wanted)
@@ -717,12 +1017,13 @@ local function enchantLoop()
 			fails, farTries = 0, 0
 			setStatus(string.format("Enchanting... rolls: %d", rolls), THEME.White)
 			task.wait(ROLL_DELAY)
-		elseif (env.__MachineTP and not env.__MachineTP.near("enchant")) and farTries < 3 then
+		elseif (env.__MachineTP and not nearEnchant()) and farTries < 3 then
 			-- отошли от машины / сменился мир: возвращаемся к ней и пробуем снова (сбои не считаем)
 			farTries += 1
 			setStatus("Returning to the Enchant Machine...", THEME.White)
 			env.__MachineTP.go("enchant")
 			task.wait(1)
+			sinkAtEnchant()
 		else
 			farTries = 0
 			fails += 1
@@ -739,6 +1040,16 @@ local function enchantLoop()
 		end
 	end
 	if S.enchanting then stopEnchant("Stopped") end
+end
+
+local function enchantLoop()
+	S.loopRunning = true
+	local ok, err = pcall(enchantLoopInner)
+	S.loopRunning = false
+	if not ok then
+		warn("[AutoEnchant] ошибка в цикле энчанта: " .. tostring(err))
+		if S.enchanting then stopEnchant("Error: " .. tostring(err), THEME.Red) end
+	end
 end
 
 local function onStart()
@@ -776,6 +1087,7 @@ local function onStart()
 			setStatus("Can't reach the Enchant Machine: " .. tostring(why), THEME.Red)
 			return
 		end
+		sinkAtEnchant()
 		enchantLoop()
 	end)
 end
@@ -1045,6 +1357,7 @@ function api.Stop() if S.enchanting then stopEnchant("Stopped", THEME.White) end
 function api.Destroy()
 	S.alive = false
 	S.enchanting = false
+	SafeTP.liftUp(nil)
 	Library.Variables.UsingMachine = false
 	closeGui()
 	if _G.AutoEnchant == api then _G.AutoEnchant = nil end
