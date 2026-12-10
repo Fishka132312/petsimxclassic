@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали gg
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ggwwwwww
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -27,7 +27,7 @@ local scripts = {
   'AutoFarm/FarmStats.lua',
   'Eggs/EggsOpen.lua',
   'Eggs/JustAutoOpen.lua',
-  'Auto/AutoCrafting.lua',
+  'Auto/AutoMachines.lua',  -- Golden + Rainbow + Dark Matter в одном файле
   'Auto/AutoFuse.lua',
   'Auto/AutoIndex.lua',
   'Auto/AutoEnchant.lua',
@@ -1468,8 +1468,8 @@ _G.AutoCraftByInventory = _G.AutoCraftByInventory or false
 _G.AutoCraftPetCount = _G.AutoCraftPetCount or 500
 
 local AutoCraftByInvToggle = CraftSection:Toggle({
-	Name = "Auto Craft when inventory is full",
-	Tooltip = "When your pet count reaches the slider value: remembers your place, teleports to the machines, crafts with every machine that is switched on above (Golden -> Rainbow -> Dark Matter), then teleports you back to the same world and spot",
+	Name = "Auto Craft at selected pet count",
+	Tooltip = "As soon as you have the number of pets set on the slider below, you are teleported to every machine switched on above (Golden -> Rainbow -> Dark Matter), it crafts there, and then you are teleported back to the same world and spot. No need to press the TP buttons. While this is on, the three toggles above only choose which machines to use",
 	Flag = "AutoCraftByInventory",
 	Default = false,
 	Callback = function(Value)
@@ -1478,8 +1478,8 @@ local AutoCraftByInvToggle = CraftSection:Toggle({
 })
 
 CraftSection:Slider({
-	Name = "Pets in inventory",
-	Tooltip = "Auto Craft starts when you have at least this many pets",
+	Name = "Pets needed to start crafting",
+	Tooltip = "Auto Craft starts when you have exactly this many pets or more",
 	Flag = "AutoCraftPetCount",
 	Min = 100,
 	Max = 1000,
