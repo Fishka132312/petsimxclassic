@@ -85,6 +85,231 @@ local function stopVelocity(root)
 	end)
 end
 
+
+--------------------------------------------------------------------------------
+-- SAFE TELEPORT (как в EggsOpen.lua): если в GUI включён Safe Teleport (_G.SafeTeleport),
+-- каждый телепорт к машине опускает игрока на SAFE_DEPTH студов НИЖЕ неё, внутрь невидимой
+-- закрытой коробки с ноуклипом. Крафт и сбор идут оттуда.
+-- Если машина не принимает действия на такой глубине - уменьши SAFE_DEPTH (например, 8).
+-- Коробки называются "MachineSafeBox" (не "SafeTPBox_..."), чтобы Auto Dark Matter и автокрафт
+-- не принимали наше собственное укрытие за укрытие от яиц и не вставали на паузу.
+--------------------------------------------------------------------------------
+local SAFE_DEPTH = 15
+local SafeTP = {
+	DEPTH = SAFE_DEPTH, SIZE = 16, HEIGHT = 12, THICK = 4, MAXBOXES = 6,
+	ORDER = {}, PARTS = {}, INFO = setmetatable({}, { __mode = "k" }), N = 0,
+	NAME = "MachineSafeBox", CURRENT = nil,
+	SAVED = setmetatable({}, { __mode = "k" }),
+}
+do
+	local old = env.__MachineSafeConns
+	if type(old) == "table" then
+		for _, c in ipairs(old) do pcall(function() c:Disconnect() end) end
+	end
+	for _, o in ipairs(workspace:GetChildren()) do
+		if o.Name == SafeTP.NAME then pcall(function() o:Destroy() end) end
+	end
+end
+
+function SafeTP.on() return _G.SafeTeleport == true end
+
+local function safeFootOffset()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local off = 3
+	if hum and root then
+		off = hum.HipHeight + root.Size.Y / 2
+		local ok, bbCF, bbSize = pcall(function() return char:GetBoundingBox() end)
+		if ok and bbCF and bbSize then
+			local viaBox = root.Position.Y - (bbCF.Position.Y - bbSize.Y / 2)
+			if viaBox > off and viaBox < 12 then off = viaBox end
+		end
+	end
+	return off
+end
+
+-- снимает ноуклип и отпускает игрока из коробки
+function SafeTP.release()
+	SafeTP.CURRENT = nil
+	for d, was in pairs(SafeTP.SAVED) do
+		if d.Parent then pcall(function() d.CanCollide = was end) end
+		SafeTP.SAVED[d] = nil
+	end
+end
+
+function SafeTP.clear()
+	SafeTP.release()
+	for k, f in pairs(SafeTP.PARTS) do
+		SafeTP.PARTS[k] = nil
+		pcall(function() f:Destroy() end)
+	end
+	table.clear(SafeTP.ORDER)
+end
+
+function SafeTP.box(pos)
+	local foot = safeFootOffset()
+	local S_, H, T = SafeTP.SIZE, SafeTP.HEIGHT, SafeTP.THICK
+	local floorTop = pos.Y - foot - 0.2
+
+	for _, f in pairs(SafeTP.PARTS) do
+		local i = SafeTP.INFO[f]
+		if f.Parent and i
+			and math.abs(pos.X - i.cx) <= S_ / 2 - 2 and math.abs(pos.Z - i.cz) <= S_ / 2 - 2
+			and math.abs(floorTop - i.floorTop) <= 0.75 then
+			SafeTP.CURRENT = f
+			return f
+		end
+	end
+
+	local cx, cz = pos.X, pos.Z
+	local function mk(name, size, center, parent)
+		local p = Instance.new("Part")
+		p.Name = name
+		p.Anchored = true
+		p.CanCollide = true
+		p.CanTouch = false
+		p.CanQuery = false
+		p.CastShadow = false
+		p.Transparency = 1
+		p.Size = size
+		p.CFrame = CFrame.new(center)
+		p.Parent = parent or workspace
+		return p
+	end
+	local W = S_ + 2 * T
+	local midY = floorTop + H / 2
+	local floor = mk(SafeTP.NAME, Vector3.new(W, T, W), Vector3.new(cx, floorTop - T / 2, cz))
+	mk("Ceiling", Vector3.new(W, T, W), Vector3.new(cx, floorTop + H + T / 2, cz), floor)
+	mk("WallPX", Vector3.new(T, H, W), Vector3.new(cx + S_ / 2 + T / 2, midY, cz), floor)
+	mk("WallNX", Vector3.new(T, H, W), Vector3.new(cx - S_ / 2 - T / 2, midY, cz), floor)
+	mk("WallPZ", Vector3.new(W, H, T), Vector3.new(cx, midY, cz + S_ / 2 + T / 2), floor)
+	mk("WallNZ", Vector3.new(W, H, T), Vector3.new(cx, midY, cz - S_ / 2 - T / 2), floor)
+
+	SafeTP.N += 1
+	SafeTP.PARTS[SafeTP.N] = floor
+	SafeTP.INFO[floor] = { cx = cx, cz = cz, floorTop = floorTop, foot = foot }
+	table.insert(SafeTP.ORDER, SafeTP.N)
+	SafeTP.CURRENT = floor
+
+	local i = 1
+	while #SafeTP.ORDER > SafeTP.MAXBOXES and i <= #SafeTP.ORDER do
+		local k = SafeTP.ORDER[i]
+		local op = SafeTP.PARTS[k]
+		if op ~= SafeTP.CURRENT then
+			table.remove(SafeTP.ORDER, i)
+			SafeTP.PARTS[k] = nil
+			if op then pcall(function() op:Destroy() end) end
+		else
+			i += 1
+		end
+	end
+	return floor
+end
+
+-- cf (настоящая цель) -> cf на DEPTH студов ниже + коробка + ноуклип. Safe Teleport выключен -> cf как есть
+function SafeTP.dest(cf)
+	if not SafeTP.on() then
+		if next(SafeTP.PARTS) then SafeTP.clear() end
+		return cf
+	end
+	local low = cf + Vector3.new(0, -SafeTP.DEPTH, 0)
+	SafeTP.box(low.Position)
+	return low
+end
+
+function SafeTP.standing(pos)
+	for _, f in pairs(SafeTP.PARTS) do
+		local i = SafeTP.INFO[f]
+		if f.Parent and i then
+			local h = SafeTP.SIZE / 2
+			if math.abs(pos.X - i.cx) <= h and math.abs(pos.Z - i.cz) <= h
+				and pos.Y >= i.floorTop and pos.Y <= i.floorTop + SafeTP.HEIGHT then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- "настоящая" позиция над землёй (для расстояния до машины): если мы в коробке - поднимаем на DEPTH
+function SafeTP.real(pos)
+	if SafeTP.standing(pos) then return pos + Vector3.new(0, SafeTP.DEPTH, 0) end
+	return pos
+end
+
+do
+	local function noclip()
+		local f = SafeTP.CURRENT
+		if not f then return end
+		if not f.Parent or not SafeTP.on() then
+			SafeTP.release()
+			return
+		end
+		local ch = player.Character
+		if not ch then return end
+		for _, d in ipairs(ch:GetDescendants()) do
+			if d:IsA("BasePart") then
+				if SafeTP.SAVED[d] == nil then SafeTP.SAVED[d] = d.CanCollide end
+				if d.CanCollide then d.CanCollide = false end
+			end
+		end
+	end
+	local c1 = RunService.Stepped:Connect(noclip)
+
+	local c2 = RunService.Heartbeat:Connect(function()
+		local f = SafeTP.CURRENT
+		if f and not SafeTP.on() then
+			-- Safe Teleport выключили, пока мы под картой: поднимаем обратно и убираем коробки
+			local ch = player.Character
+			local root = ch and ch:FindFirstChild("HumanoidRootPart")
+			if root and SafeTP.standing(root.Position) then
+				root.CFrame = root.CFrame + Vector3.new(0, SafeTP.DEPTH, 0)
+				stopVelocity(root)
+			end
+			SafeTP.clear()
+			return
+		end
+		noclip()
+		f = SafeTP.CURRENT
+		if not f then return end
+		local i = SafeTP.INFO[f]
+		local ch = player.Character
+		local root = ch and ch:FindFirstChild("HumanoidRootPart")
+		if not (i and f.Parent and root) then return end
+		local p = root.Position
+		local half = SafeTP.SIZE / 2
+		local dx, dz = p.X - i.cx, p.Z - i.cz
+		local ceilY = i.floorTop + SafeTP.HEIGHT
+		-- далеко за пределами коробки = унесло чужим телепортом (респавн, смена мира): отпускаем
+		if math.abs(dx) > half + 8 or math.abs(dz) > half + 8 or p.Y < i.floorTop - 8 or p.Y > ceilY + 8 then
+			SafeTP.release()
+			return
+		end
+		local lim = half - 1.5
+		local nx = math.clamp(dx, -lim, lim)
+		local nz = math.clamp(dz, -lim, lim)
+		local ny = p.Y
+		local v = root.AssemblyLinearVelocity
+		local vx, vy, vz = v.X, v.Y, v.Z
+		local changed = false
+		if nx ~= dx then vx = 0; changed = true end
+		if nz ~= dz then vz = 0; changed = true end
+		if p.Y < i.floorTop + i.foot - 0.4 then
+			ny = i.floorTop + i.foot + 0.1
+			vy = math.max(vy, 0); changed = true
+		elseif p.Y > ceilY - 3 then
+			ny = ceilY - 3
+			vy = math.min(vy, 0); changed = true
+		end
+		if changed then
+			root.CFrame = CFrame.new(i.cx + nx, ny, i.cz + nz) * root.CFrame.Rotation
+			root.AssemblyLinearVelocity = Vector3.new(vx, vy, vz)
+		end
+	end)
+	env.__MachineSafeConns = { c1, c2 }
+end
+
 local function curWorld()
 	local ok, w = pcall(WC.Get)
 	return ok and w or nil
@@ -563,7 +788,7 @@ local function createCrafter(cfg)
 		local inst = findModel(mctx, area)
 		local root = getRoot()
 		if not (inst and root) then return false end
-		return (root.Position - machinePos(inst)).Magnitude <= NEAR_DISTANCE
+		return (SafeTP.real(root.Position) - machinePos(inst)).Magnitude <= NEAR_DISTANCE
 	end
 
 	-- точка РЯДОМ с машиной (сбоку, на земле): пробуем 8 направлений
@@ -639,9 +864,10 @@ local function createCrafter(cfg)
 		char = player.Character or player.CharacterAdded:Wait()
 		root = char:WaitForChild("HumanoidRootPart")
 		pcall(function() player:RequestStreamAroundAsync(machinePos(inst)) end)
-		local stand, look = standPoint(inst, root.Position)
-		char:PivotTo(CFrame.lookAt(stand, Vector3.new(look.X, stand.Y, look.Z)))
-		print(TAG .. " встал рядом с машиной")
+		local stand, look = standPoint(inst, SafeTP.real(root.Position))
+		char:PivotTo(SafeTP.dest(CFrame.lookAt(stand, Vector3.new(look.X, stand.Y, look.Z))))
+		stopVelocity(root)
+		print(TAG .. (SafeTP.on() and " встал под машиной (Safe Teleport)" or " встал рядом с машиной"))
 		task.wait(0.5)
 		return true
 	end
@@ -654,7 +880,7 @@ local function createCrafter(cfg)
 		local inst = findModel(mctx, area)
 		local root = getRoot()
 		if not (inst and root) then noInstUntil = os.clock() + 3; return false end
-		return (root.Position - machinePos(inst)).Magnitude <= FAR_DISTANCE
+		return (SafeTP.real(root.Position) - machinePos(inst)).Magnitude <= FAR_DISTANCE
 	end
 
 	-- кнопка TP в GUI. Возвращает true | false, причина
@@ -969,7 +1195,8 @@ do
 	end
 
 	-- телепорт к машине в конкретной области. true | false, причина
-	local function goToMachineIn(area)
+	local function goToMachineIn(area, ctx)
+		ctx = ctx or mctx
 		local a = Dir.Areas[area]
 		if not a then return false, "unknown area " .. tostring(area) end
 
@@ -983,14 +1210,14 @@ do
 			end
 		end
 
-		local inst = findModel(mctx, area)
+		local inst = findModel(ctx, area)
 		if not inst and not teleported then
 			local ok, err = safeTeleport(area, alive, DM_TELEPORT_RETRIES)
 			if not ok then return false, "teleport to '" .. area .. "' failed: " .. tostring(err) end
 		end
 		local t0 = os.clock()
 		while not inst and os.clock() - t0 < 12 and S.alive do
-			inst = findModel(mctx, area)
+			inst = findModel(ctx, area)
 			if not inst then task.wait(0.5) end
 		end
 		if not inst then return false, "machine model not found in '" .. area .. "'" end
@@ -999,9 +1226,9 @@ do
 		local char = player.Character
 		if not (root and char) then return false, "character is not ready" end
 		local pos = machinePos(inst)
-		local away = (root.Position - pos) * Vector3.new(1, 0, 1)
+		local away = (SafeTP.real(root.Position) - pos) * Vector3.new(1, 0, 1)
 		away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
-		char:PivotTo(CFrame.new(pos + away * MACHINE_OFFSET + Vector3.new(0, 3, 0)))
+		char:PivotTo(SafeTP.dest(CFrame.new(pos + away * MACHINE_OFFSET + Vector3.new(0, 3, 0))))
 		stopVelocity(root)
 		task.wait(0.5)
 		return true
@@ -1103,6 +1330,39 @@ do
 		return string.format("%d:%02d:%02d", sec // 3600, sec % 3600 // 60, sec % 60)
 	end
 
+	-- какие pad-ы (слоты) заняты, какой пет и через сколько минут будет готов
+	local function leftText(left)
+		if left <= 1 then return "ready" end
+		local m = math.ceil(left / 60)
+		if m >= 60 then return string.format("%dh %dmin", m // 60, m % 60) end
+		return m .. " min"
+	end
+
+	local function describePads()
+		local rows, now = {}, serverNow()
+		for slot, q in pairs(queue()) do
+			if type(q) == "table" then
+				local id = q.petId or q.id or q[1]
+				local d = id and Dir.Pets[id]
+				rows[#rows + 1] = {
+					slot = slot,
+					left = (tonumber(q.readyTime) or math.huge) - now,
+					name = d and d.name or tostring(id or "?"),
+				}
+			end
+		end
+		if #rows == 0 then return "-" end
+		table.sort(rows, function(a, b)
+			if a.left ~= b.left then return a.left < b.left end
+			return tostring(a.slot) < tostring(b.slot)
+		end)
+		local lines = {}
+		for _, r in ipairs(rows) do
+			lines[#lines + 1] = "Pad " .. tostring(r.slot) .. ": " .. r.name .. " - " .. (r.left == math.huge and "?" or leftText(r.left))
+		end
+		return table.concat(lines, "\n")
+	end
+
 	-- remote-ы по имени через _remoteFunction; запасной вариант - Library.Network.Invoke
 	local function safeResolve(helper, name)
 		local result, done = nil, false
@@ -1201,10 +1461,12 @@ do
 	local function rememberPlace()
 		local root = getRoot()
 		if not root then return nil end
-		return { world = curWorld(), cf = root.CFrame, area = nearestArea() }
+		local cf = root.CFrame
+		if SafeTP.standing(root.Position) then cf = cf + Vector3.new(0, SafeTP.DEPTH, 0) end
+		return { world = curWorld(), cf = cf, area = nearestArea() }
 	end
 
-	local function returnToPlace(origin)
+	local function returnToPlaceRaw(origin)
 		if not origin then return true end
 		if origin.world ~= nil and curWorld() ~= origin.world then
 			local area = origin.area
@@ -1228,6 +1490,13 @@ do
 			if root and (root.Position - origin.cf.Position).Magnitude <= RETURN_TOLERANCE then return true end
 		end
 		return true
+	end
+
+	local function returnToPlace(origin)
+		SafeTP.release() -- сначала снимаем ноуклип, потом двигаем
+		local a, b = returnToPlaceRaw(origin)
+		if a then SafeTP.clear() end
+		return a, b
 	end
 
 	-- поездка: запомнить место -> к машине -> забрать -> обратно -> на место
@@ -1481,13 +1750,102 @@ do
 		return total
 	end
 
+	--------------------------------------------------------------------------
+	-- AUTO FUSE: сливает N одинаковых петов (один и тот же пет, одна и та же версия)
+	-- в одного через remote "Fuse Pets" (находится тем же способом через _remoteFunction).
+	-- _G.AutoFuse = true/false, _G.AutoFusePets = сколько петов за один Fuse (от FuseMinPets до FuseMaxPets).
+	-- Если одинаковых петов меньше выбранного числа - эту группу не трогаем.
+	--------------------------------------------------------------------------
+	local FUSE_DELAY = 1.5
+	local fuseStatus = ""
+	local fuseCtx = {
+		exact = "Fuse Machine",
+		match = function(n) return n:find("fuse", 1, true) ~= nil and (n:find("machine", 1, true) ~= nil or n:find("pets", 1, true) ~= nil) end,
+	}
+
+	local FUSE_SKIP_RARITIES = { Event = true, Exclusive = true, Secret = true, Mythical = true } -- как в окне Fuse
+
+	local function fuseEligible(pet)
+		local d = Dir.Pets[pet.id]
+		if not d or d.isPremium or d.isGift or FUSE_SKIP_RARITIES[d.rarity] then return false end
+		if pet.l then return false end -- залоченных не трогаем
+		if Library.Shared.IsHardcore and not pet.hc then return false end
+		return true
+	end
+
+	local function fuseGroup(used, bad, n)
+		local save = Library.Save.Get()
+		if not save then return nil end
+		local groups, order = {}, {}
+		for _, pet in ipairs(save.Pets) do
+			if not used[pet.uid] and fuseEligible(pet) then
+				-- один и тот же пет: id + hardcore + версия (golden / rainbow / dark matter / shiny). Сила не важна
+				local key = pet.id .. "|" .. (pet.hc and "hc" or "") .. "|" .. (pet.g and "g" or "") .. (pet.r and "r" or "")
+					.. (pet.dm and "dm" or "") .. (pet.sh and "sh" or "")
+				if not bad[key] then
+					if not groups[key] then groups[key] = {}; order[#order + 1] = key end
+					table.insert(groups[key], pet.uid)
+				end
+			end
+		end
+		table.sort(order)
+		for _, key in ipairs(order) do
+			local uids = groups[key]
+			if #uids >= n then
+				local chosen = {}
+				for i = 1, n do chosen[i] = uids[i] end
+				return key, chosen
+			end
+		end
+		return nil
+	end
+
+	-- сливает всё, что можно. Возвращает число Fuse-ов, текст ошибки
+	local function fuseAll(maxSec)
+		local nMin = math.floor(tonumber(Library.Shared.FuseMinPets) or 3)
+		local nMax = math.floor(tonumber(Library.Shared.FuseMaxPets) or 12)
+		local n = math.clamp(math.floor(tonumber(_G.AutoFusePets) or nMin), nMin, nMax)
+		local used, bad = {}, {}
+		local total, fails, lastErr = 0, 0, nil
+		local t0 = os.clock()
+		while S.alive and os.clock() - t0 < (maxSec or 300) do
+			local key, chosen = fuseGroup(used, bad, n)
+			if not key then break end
+			local blocked = false
+			for _, uid in ipairs(chosen) do
+				local okB, inB = pcall(Library.Signal.Invoke, "Is Trading Booth Pet", uid)
+				if okB and inB then used[uid] = true; blocked = true end
+			end
+			if not blocked then
+				for _, uid in ipairs(chosen) do used[uid] = true end
+				while (env.__MachineCraftUntil or 0) > os.clock() do task.wait(0.05) end
+				env.__MachineCraftUntil = os.clock() + 20
+				Library.Variables.UsingMachine = true
+				local r = invoke("Fuse Pets", chosen)
+				task.wait(1.2)
+				Library.Variables.UsingMachine = false
+				env.__MachineCraftUntil = 0
+				if r[1] and r[2] then
+					total += 1; fails = 0
+				else
+					fails += 1
+					bad[key] = true
+					lastErr = tostring(r[3] or r[2] or "unknown")
+					if fails >= 3 then break end
+				end
+				task.wait(FUSE_DELAY)
+			end
+		end
+		return total, lastErr
+	end
+
 	local function petCount()
 		local save = Library.Save.Get()
 		return (save and type(save.Pets) == "table") and #save.Pets or 0
 	end
 
 	local function runAutoCraft()
-		local useG, useR, useD = _G.AutoGoldenCraft, _G.AutoRainbowCraft, _G.AutoDarkMatter
+		local useG, useR, useD, useF = _G.AutoGoldenCraft, _G.AutoRainbowCraft, _G.AutoDarkMatter, _G.AutoFuse
 		local origin = rememberPlace()
 		if not origin then return false, "character is not ready" end
 		local summary = {}
@@ -1521,6 +1879,18 @@ do
 			end
 		end
 
+		-- Fuse идёт ПОСЛЕДНИМ: он сливает то, что осталось после Golden / Rainbow / Dark Matter
+		if useF and S.alive then
+			orch.status = "Auto Craft: Fuse..."
+			local area = townArea()
+			if area then
+				local okF, whyF = goToMachineIn(area, fuseCtx)
+				if not okF then warn("[AutoFuse] к машине не дошёл (" .. tostring(whyF) .. "), пробую слить на месте") end
+			end
+			local n, err = fuseAll(300)
+			summary[#summary + 1] = "Fuse x" .. tostring(n) .. (err and (" (" .. err .. ")") or "")
+		end
+
 		-- возвращаемся В ЛЮБОМ СЛУЧАЕ: тот же мир, то же место
 		orch.status = "Auto Craft: returning..."
 		local okR, errR = returnToPlace(origin)
@@ -1528,15 +1898,45 @@ do
 		return true, table.concat(summary, ", ") .. (okR and "" or (" | could not return: " .. tostring(errR)))
 	end
 
-	function api.GetAutoCraftStatus() return orch.status end
+	function api.GetAutoCraftStatus()
+		if fuseStatus ~= "" and _G.AutoFuse and not _G.AutoCraftByInventory then
+			return orch.status .. "\nAuto Fuse: " .. fuseStatus
+		end
+		return orch.status
+	end
+
+	-- Auto Fuse сам по себе (без автокрафта по числу петов): сливает, пока есть группы нужного размера.
+	-- При включённом автокрафте Fuse выполняет он сам (последним шагом, после машин).
+	task.spawn(function()
+		local failUntil = 0
+		while S.alive do
+			task.wait(3)
+			pcall(function()
+				if not _G.AutoFuse then fuseStatus = ""; return end
+				if _G.AutoCraftByInventory then return end
+				if os.clock() < failUntil then return end
+				if S.busy or tpBusy or Library.Variables.Teleporting then return end
+				if Library.Variables.UsingMachine or (env.__MachineCraftUntil or 0) > os.clock() then return end
+				local n, err = fuseAll(60)
+				if n > 0 then
+					fuseStatus = "fused x" .. n
+				elseif err then
+					fuseStatus = "failed: " .. err
+					failUntil = os.clock() + 30
+				else
+					fuseStatus = "waiting for enough identical pets"
+				end
+			end)
+		end
+	end)
 
 	task.spawn(function()
 		while S.alive do
 			task.wait(ORCH_CHECK)
 			pcall(function()
 				if not _G.AutoCraftByInventory then orch.status = "Auto Craft: off"; return end
-				if not (_G.AutoGoldenCraft or _G.AutoRainbowCraft or _G.AutoDarkMatter) then
-					orch.status = "Auto Craft: switch on Golden / Rainbow / Dark Matter above"
+				if not (_G.AutoGoldenCraft or _G.AutoRainbowCraft or _G.AutoDarkMatter or _G.AutoFuse) then
+					orch.status = "Auto Craft: switch on Golden / Rainbow / Dark Matter / Fuse above"
 					return
 				end
 				local need = math.clamp(math.floor(tonumber(_G.AutoCraftPetCount) or 500), 100, 1000)
@@ -1582,11 +1982,11 @@ do
 					end
 					local ready = #readySlots()
 					if ready == 0 then
-						setStatus("Next Dark Matter pet in " .. fmt(nextLeft() or 0))
+						setStatus("Dark Matter pads:\n" .. describePads())
 						return
 					end
 					if not _G.AutoDarkMatter then
-						setStatus(ready .. " Dark Matter pet(s) ready (Auto Dark Matter is off)")
+						setStatus(ready .. " Dark Matter pet(s) ready (Auto Dark Matter is off)\n" .. describePads())
 						return
 					end
 					if os.clock() < S.failUntil then
@@ -1599,7 +1999,7 @@ do
 					end
 					local why = pausedReason()
 					if why then
-						setStatus(ready .. " ready, waiting: " .. why)
+						setStatus(ready .. " ready, waiting: " .. why .. "\n" .. describePads())
 						return
 					end
 
@@ -1632,6 +2032,10 @@ env[UMB_KEY] = {
 		stopCrafterState(goldenState)
 		stopCrafterState(rainbowState)
 		if darkMatterApi then pcall(darkMatterApi.Destroy) end
+		if env.__MachineSafeConns then
+			for _, c in ipairs(env.__MachineSafeConns) do pcall(function() c:Disconnect() end) end
+		end
+		pcall(SafeTP.clear)
 	end,
 }
 
