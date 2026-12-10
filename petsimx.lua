@@ -523,7 +523,10 @@ typeStable.add(getTypeItems())
 startListSync(CoinTypeDropdown, typeStable, function() return selectedTypes end, getTypeItems)
 
 local farmGuiReady = false -- true после загрузки GUI и конфига (до этого без уведомлений)
-local PetsFarmToggle = AutoFarmSection:Toggle({
+local SafeFarmToggle -- создаётся ниже; Pets Auto Farm и Safe Farm включаются только по одному
+local PetsFarmToggle
+local toggleSwitching = false -- защита от рекурсии, когда один тоггл сам выключает другой
+PetsFarmToggle = AutoFarmSection:Toggle({
 	Name = "Pets Auto Farm",
 	Tooltip = "Sends pets to coins in selected locations",
 	Flag = "PetsAutoFarm",
@@ -540,6 +543,13 @@ local PetsFarmToggle = AutoFarmSection:Toggle({
 		end
 
 		if Value then
+			-- Safe Farm включён -> выключаем его (вернёт игрока наверх), потом обычный фарм
+			if tools.AutoFarm.SafeStop then pcall(tools.AutoFarm.SafeStop) end
+			if not toggleSwitching and SafeFarmToggle and Library.Flags["SafeFarm"] then
+				toggleSwitching = true
+				pcall(function() SafeFarmToggle:Set(false) end)
+				toggleSwitching = false
+			end
 			if #selectedLocations == 0 then
 				-- при запуске GUI конфиг может включить тоггл раньше, чем придут локации:
 				-- тогда запустит блок автозапуска ниже
@@ -559,10 +569,89 @@ local PetsFarmToggle = AutoFarmSection:Toggle({
 			tools.AutoFarm.Stop()
 			tools.AutoFarm.Start(selectedLocations)
 		else
-			tools.AutoFarm.Stop()
+			if not (tools.AutoFarm.IsSafe and tools.AutoFarm.IsSafe()) then -- Safe Farm сам владеет фармом
+				tools.AutoFarm.Stop()
+			end
 		end
 	end
 })
+
+-- ===== SAFE AUTO FARM =====
+-- То же, что Pets Auto Farm, но игрока телепортирует в выбранную локацию и прячет под землю (коробка + ноуклип).
+-- Включил один из двух тогглов - второй выключается сам.
+SafeFarmToggle = AutoFarmSection:Toggle({
+	Name = "Safe Auto Farm",
+	Tooltip = "Pets farm like Pets Auto Farm, but you are teleported to the selected location and hidden under the ground inside an invisible closed box (noclip). Turning it on turns Pets Auto Farm off and vice versa. Turning it off brings you back up",
+	Flag = "SafeFarm",
+	Default = false,
+	Callback = function(Value)
+		local tools = _G.PetTools
+		if not (tools and tools.AutoFarm and tools.AutoFarm.SafeStart) then
+			if Value and farmGuiReady then
+				Library:Notification({
+					Title = "Pets Farm",
+					Description = "AutoFarm.lua is outdated (no Safe Farm). Update it on GitHub",
+					Duration = 5
+				})
+			end
+			return
+		end
+
+		if Value then
+			-- обычный автофарм выключаем
+			if not toggleSwitching and PetsFarmToggle and Library.Flags["PetsAutoFarm"] then
+				toggleSwitching = true
+				pcall(function() PetsFarmToggle:Set(false) end)
+				toggleSwitching = false
+			end
+			if #selectedLocations == 0 then
+				selectedLocations = normalize(Library.Flags["FarmLocations"])
+			end
+			if #selectedLocations == 0 then
+				if farmGuiReady then
+					Library:Notification({
+						Title = "Pets Farm",
+						Description = "Select at least one location",
+						Duration = 3
+					})
+				end
+				return -- при загрузке конфига локации могут прийти позже: тогда подхватит страж ниже
+			end
+			tools.AutoFarm.Stop()
+			if tools.AutoFarm.SetCoinTypes then tools.AutoFarm.SetCoinTypes(selectedTypes) end
+			tools.AutoFarm.SafeStart(selectedLocations)
+		else
+			tools.AutoFarm.SafeStop()
+		end
+	end
+})
+
+-- страж Safe Farm: чекбокс включён, а фарм не идёт (конфиг применился поздно, локации пришли поздно)
+task.spawn(function()
+	while alive() do
+		task.wait(1)
+		pcall(function()
+			if not Library.Flags["SafeFarm"] then return end
+			local tools = _G.PetTools
+			if not (tools and tools.AutoFarm and tools.AutoFarm.SafeStart) or (tools.AutoFarm.IsSafe and tools.AutoFarm.IsSafe()) then return end
+			if Library.Flags["PetsAutoFarm"] and PetsFarmToggle and not toggleSwitching then
+				toggleSwitching = true
+				pcall(function() PetsFarmToggle:Set(false) end)
+				toggleSwitching = false
+			end
+			local locs = normalize(Library.Flags["FarmLocations"])
+			if #locs == 0 then locs = selectedLocations end
+			if #locs == 0 then return end
+			selectedLocations = locs
+			local types = normalize(Library.Flags["FarmCoinTypes"])
+			if #types == 0 then types = selectedTypes end
+			selectedTypes = types
+			tools.AutoFarm.Stop()
+			if tools.AutoFarm.SetCoinTypes then tools.AutoFarm.SetCoinTypes(types) end
+			tools.AutoFarm.SafeStart(locs)
+		end)
+	end
+end)
 
 -- Постоянный "страж" автофарма.
 -- Раньше автозапуск делал ~20 проверок за 10 сек и выходил, если флаг ещё false: конфиг применяется
@@ -575,6 +664,7 @@ task.spawn(function()
 		task.wait(1)
 		pcall(function()
 			if not Library.Flags["PetsAutoFarm"] then return end
+			if Library.Flags["SafeFarm"] then return end -- работает Safe Farm
 			local tools = _G.PetTools
 			if not (tools and tools.AutoFarm) or tools.AutoFarm.Enabled then return end
 			local locs = normalize(Library.Flags["FarmLocations"])
