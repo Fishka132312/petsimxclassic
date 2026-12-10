@@ -4403,11 +4403,37 @@ function X.keepSunk()
 	end
 end
 
+-- Auto Index выключили: поднимаем игрока из-под карты наверх (на то место, где он сейчас, только на DEPTH выше),
+-- снимаем ноуклип и отпускаем из коробки. Ждём, пока основной цикл реально остановится,
+-- иначе он мог бы ещё раз телепортнуть и спрятать нас снова.
+function X.liftUp()
+	if X.lifting then return end
+	X.lifting = true
+	task.spawn(function()
+		local t0 = os.clock()
+		while (state.mainActive or state.tpBusy or Library.Variables.Teleporting) and os.clock() - t0 < 8 do
+			task.wait(0.1)
+		end
+		X.lifting = false
+		if _G.AutoIndexFarm then return end -- за это время включили снова
+		local ch = player.Character
+		local root = ch and ch:FindFirstChild("HumanoidRootPart")
+		if not root or not SafeTP.standing(root.Position) then return end -- мы и так не под картой
+		SafeTP.release()
+		root.CFrame = root.CFrame + Vector3.new(0, SafeTP.DEPTH, 0)
+		pcall(function()
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+		end)
+	end)
+end
+
 state.mainActive = false
 state.thread = task.spawn(function()
 	while state.active do
 		pcall(X.sync)
 		local on = _G.AutoIndexFarm and true or false
+		if state.wasOn and not on then pcall(X.liftUp) end
 		-- Auto Index включили заново (было выключено) -> скипнутые цели снова доступны
 		-- (авто-перезапуск сторожем сюда не попадает: переменная при нём не выключается)
 		if on and not state.wasOn then table.clear(state.skippedKeys) end
