@@ -27,7 +27,7 @@ local scripts = {
   'AutoFarm/FarmStats.lua',
   'Eggs/EggsOpen.lua',
   'Eggs/JustAutoOpen.lua',
-  'Auto/AutoMachines.lua',  -- Golden + Rainbow + Dark Matter в одном файле
+  'Auto/AutoCrafting.lua', 
   'Auto/AutoFuse.lua',
   'Auto/AutoIndex.lua',
   'Auto/AutoEnchant.lua',
