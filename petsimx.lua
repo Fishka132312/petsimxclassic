@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ggww
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ggwwwwww
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -1326,6 +1326,25 @@ local CraftSection = MachinesPage:Section({ Name = "Crafting", Side = 1, Icon = 
 -- Golden и Rainbow можно включить вместе: каждый крафтит, только пока ты рядом со своей машиной (к ней ведут кнопки TP)
 local AutoGoldenToggle, AutoRainbowToggle
 
+-- Телепорт к Enchant / Fuse машине (делает Auto/MachineTP.lua: сам ищет нужный мир и встаёт рядом с машиной)
+local function tpMachine(kind, title)
+	local genv = (getgenv and getgenv()) or _G
+	local tp = genv.__MachineTP
+	if not tp then
+		Library:Notification({ Title = title, Description = "MachineTP script is not loaded", Duration = 3 })
+		return
+	end
+	Library:Notification({ Title = title, Description = "Teleporting...", Duration = 2 })
+	task.spawn(function()
+		local ok, why = tp.go(kind)
+		Library:Notification({
+			Title = title,
+			Description = ok and "Teleported next to the machine" or ("Failed: " .. tostring(why)),
+			Duration = 5
+		})
+	end)
+end
+
 -- Телепорт к машине по кнопке (крафт идёт только пока ты рядом с машиной)
 local function tpToMachine(stateKey, title)
 	local genv = (getgenv and getgenv()) or _G
@@ -1378,7 +1397,7 @@ _G.AutoFusePets = _G.AutoFusePets or 3
 
 CraftSection:Toggle({
 	Name = "Auto Fuse",
-	Tooltip = "Fuses identical pets (same pet, same version, any power) into one, in groups of the size set on the slider below. If you have fewer identical pets than that, nothing is fused. Fuse DESTROYS the pets you put in. With Auto Craft on, it runs last, after the machines",
+	Tooltip = "Fuses identical pets (same pet, same version, any power) into one, in groups of the size set on the slider below. If you have fewer identical pets than that, nothing is fused. Fuse DESTROYS the pets you put in. With Auto Craft on, it runs right after Golden (and leaves the pets Rainbow / Dark Matter still need)",
 	Flag = "AutoFuse",
 	Default = false,
 	Callback = function(Value)
@@ -1396,6 +1415,12 @@ CraftSection:Button({
 	Name = "TP to Rainbow Machine",
 	Tooltip = "Teleports you next to the Rainbow Machine (to its world first if needed). Crafting works only while you are near it",
 	Callback = function() tpToMachine("__AutoRainbow", "Rainbow Machine") end
+})
+
+CraftSection:Button({
+	Name = "TP to Fuse Machine",
+	Tooltip = "Teleports you next to the Fuse Pets machine (finds its world automatically)",
+	Callback = function() tpMachine("fuse", "Fuse Machine") end
 })
 
 CraftSection:Button({
@@ -1508,7 +1533,7 @@ _G.AutoCraftPetCount = _G.AutoCraftPetCount or 500
 
 local AutoCraftByInvToggle = CraftSection:Toggle({
 	Name = "Auto Craft at selected pet count",
-	Tooltip = "As soon as you have the number of pets set on the slider below, you are teleported to every machine switched on above (Golden -> Rainbow -> Dark Matter -> Fuse), it crafts there, and then you are teleported back to the same world and spot. No need to press the TP buttons. While this is on, the toggles above only choose which machines to use",
+	Tooltip = "As soon as you have the number of pets set on the slider below, you are teleported to every machine switched on above (Golden -> Fuse -> Rainbow -> Dark Matter, switched-off ones are skipped), it crafts there, and then you are teleported back to the same world and spot. Does not wait for Safe Teleport. No need to press the TP buttons. While this is on, the toggles above only choose which machines to use",
 	Flag = "AutoCraftByInventory",
 	Default = false,
 	Callback = function(Value)
@@ -2336,38 +2361,10 @@ local AutoEnchantToggle = EnchantSection:Button({
 	end
 })
 
--- Телепорт к Enchant / Fuse машине (делает Auto/MachineTP.lua: сам ищет нужный мир и встаёт рядом с машиной)
-local function tpMachine(kind, title)
-	local genv = (getgenv and getgenv()) or _G
-	local tp = genv.__MachineTP
-	if not tp then
-		Library:Notification({ Title = title, Description = "MachineTP script is not loaded", Duration = 3 })
-		return
-	end
-	Library:Notification({ Title = title, Description = "Teleporting...", Duration = 2 })
-	task.spawn(function()
-		local ok, why = tp.go(kind)
-		Library:Notification({
-			Title = title,
-			Description = ok and "Teleported next to the machine" or ("Failed: " .. tostring(why)),
-			Duration = 5
-		})
-	end)
-end
-
 EnchantSection:Button({
 	Name = "TP to Enchant Machine",
 	Tooltip = "Teleports you next to the Enchant Machine (finds its world automatically)",
 	Callback = function() tpMachine("enchant", "Enchant Machine") end
-})
-
--- Fuse: отдельная секция (как Crafting и Enchant)
-local FuseSection = MachinesPage:Section({ Name = "Fuse", Side = 2, Icon = "https://files.catbox.moe/7s7rnw.png" })
-
-FuseSection:Button({
-	Name = "TP to Fuse Machine",
-	Tooltip = "Teleports you next to the Fuse Pets machine (finds its world automatically)",
-	Callback = function() tpMachine("fuse", "Fuse Machine") end
 })
 
 -- Синхронизация: окно закрывается крестиком или переменной - тоггл тоже выключается
