@@ -847,7 +847,10 @@ local function createCrafter(cfg)
 			end
 			wasOn = on
 
-			if state.batch then
+			if state.batch or _G.AutoCraftByInventory then
+				-- автокрафт по числу петов включён: сам возит к машинам, поэтому постоянный крафт
+				-- "только у машины" (и сообщение "ты не у машины") не нужен. Тогглы работают как выбор машин
+				state.running = false
 				task.wait(0.2)
 			elseif not on then
 				state.running = false
@@ -1329,7 +1332,7 @@ do
 	end
 
 	--------------------------------------------------------------------------
-	-- АВТОКРАФТ ПО ЧИСЛУ ПЕТОВ В ИНВЕНТАРЕ
+	-- АВТОКРАФТ, КОГДА НАБРАЛОСЬ ВЫБРАННОЕ НА СЛАЙДЕРЕ ЧИСЛО ПЕТОВ
 	-- _G.AutoCraftByInventory = true, _G.AutoCraftPetCount = 100..1000
 	-- Когда петов >= порога: запомнить место -> по очереди включённые машины
 	-- (Golden -> Rainbow -> Dark Matter) -> вернуться в тот же мир и на то же место.
