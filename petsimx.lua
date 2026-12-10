@@ -661,8 +661,9 @@ local function getPetCount()
 	return 0
 end
 
--- максимум слайдеров = число петов на старте (минимум 2, чтобы слайдер не вырождался)
-local PetCountAtStart = math.max(getPetCount(), 2)
+-- максимум слайдера = число петов на старте, но не меньше уже выбранного значения
+-- (во время смены мира петы могут быть ещё не прогружены)
+local PetCountAtStart = math.max(getPetCount(), math.floor(tonumber(cfgDefault("PetsPerCoin", 1)) or 1), 2)
 dprint("петов экипировано:", getPetCount())
 
 local FarmSettings = EventPage:Section({
@@ -696,7 +697,7 @@ end)
 FarmSettings:Divider()
 
 -- Сколько петов
-local PetsPerCoinSlider, MaxPetsSlider
+local PetsPerCoinSlider
 PetsPerCoinSlider = FarmSettings:Slider({
 	Name = "Pets per coin",
 	Tooltip = "How many pets go to each coin at first (max = your equipped pets). 1 = every pet takes its own coin. In Hop: 1 = N pets rotate over N coins",
@@ -720,20 +721,8 @@ FarmSettings:Toggle({
 	end
 })
 
-MaxPetsSlider = FarmSettings:Slider({
-	Name = "Max pets per coin",
-	Tooltip = "Limit for extra pets on a single coin",
-	Flag = "FarmMaxPetsPerCoin",
-	Min = 1,
-	Max = PetCountAtStart,
-	Default = math.clamp(cfgDefault("MaxPetsPerCoin", 100), 1, PetCountAtStart),
-	Decimals = 1,
-	Callback = function(Value)
-		setCfg("MaxPetsPerCoin", math.floor(Value))
-	end
-})
-
--- Максимум слайдеров всегда = сколько петов экипировано СЕЙЧАС (растёт и падает вместе с экипировкой).
+-- Максимум слайдера только РАСТЁТ вместе с экипировкой. Выбранное значение никогда не подрезаем:
+-- при смене мира счётчик петов временно падает, а AutoFarm сам берёт math.min(#pets, PetsPerCoin).
 -- Библиотека GUI может называть метод по-разному, поэтому пробуем несколько вариантов.
 local function setSliderMax(slider, max)
 	if not slider then return false end
@@ -762,17 +751,9 @@ task.spawn(function()
 	while alive() do
 		task.wait(1)
 		local n = math.max(getPetCount(), 2)
-		if n ~= appliedPetMax then
-			local ok1 = setSliderMax(PetsPerCoinSlider, n)
-			local ok2 = setSliderMax(MaxPetsSlider, n)
-			if ok1 or ok2 then
+		if n > appliedPetMax then
+			if setSliderMax(PetsPerCoinSlider, n) then
 				appliedPetMax = n
-				-- если текущее значение вылезло за новый максимум - подрезаем
-				local cfg = farmCfg()
-				if cfg then
-					if (tonumber(cfg.PetsPerCoin) or 1) > n then pcall(function() PetsPerCoinSlider:Set(n) end) end
-					if (tonumber(cfg.MaxPetsPerCoin) or 1) > n then pcall(function() MaxPetsSlider:Set(n) end) end
-				end
 			elseif not sliderMaxWarned then
 				sliderMaxWarned = true
 				warn("[GUI] библиотека не умеет менять Max слайдера на лету: пэтов " .. n .. ", слайдер остался на " .. appliedPetMax)
