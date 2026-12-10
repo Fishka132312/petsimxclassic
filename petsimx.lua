@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ggwwwwww
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали gg
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -27,7 +27,7 @@ local scripts = {
   'AutoFarm/FarmStats.lua',
   'Eggs/EggsOpen.lua',
   'Eggs/JustAutoOpen.lua',
-  'Auto/AutoCrafting.lua', 
+  'Auto/AutoCrafting.lua',
   'Auto/AutoFuse.lua',
   'Auto/AutoIndex.lua',
   'Auto/AutoEnchant.lua',
@@ -1374,6 +1374,18 @@ local AutoDarkMatterToggle = CraftSection:Toggle({
 	end
 })
 
+_G.AutoFusePets = _G.AutoFusePets or 3
+
+CraftSection:Toggle({
+	Name = "Auto Fuse",
+	Tooltip = "Fuses identical pets (same pet, same version, any power) into one, in groups of the size set on the slider below. If you have fewer identical pets than that, nothing is fused. Fuse DESTROYS the pets you put in. With Auto Craft on, it runs last, after the machines",
+	Flag = "AutoFuse",
+	Default = false,
+	Callback = function(Value)
+		_G.AutoFuse = Value and true or false
+	end
+})
+
 CraftSection:Button({
 	Name = "TP to Golden Machine",
 	Tooltip = "Teleports you next to the Golden Machine (to its world first if needed). Crafting works only while you are near it",
@@ -1437,6 +1449,19 @@ CraftSection:Slider({
 	end
 })
 
+CraftSection:Slider({
+	Name = "Pets per Fuse",
+	Tooltip = "How many identical pets to put into one Fuse (the game allows 3 to 12). Groups with fewer pets are skipped",
+	Flag = "AutoFusePets",
+	Min = 3,
+	Max = 12,
+	Default = 3,
+	Decimals = 1,
+	Callback = function(Value)
+		_G.AutoFusePets = Value
+	end
+})
+
 -- Синхронизация тогглов с переменными
 -- (переменные могут меняться клавишами Z / X внутри скриптов крафта)
 -- Тоггл меняем ТОЛЬКО если переменную изменил сам скрипт, а не по сравнению с Library.Flags
@@ -1469,7 +1494,7 @@ _G.AutoCraftPetCount = _G.AutoCraftPetCount or 500
 
 local AutoCraftByInvToggle = CraftSection:Toggle({
 	Name = "Auto Craft at selected pet count",
-	Tooltip = "As soon as you have the number of pets set on the slider below, you are teleported to every machine switched on above (Golden -> Rainbow -> Dark Matter), it crafts there, and then you are teleported back to the same world and spot. No need to press the TP buttons. While this is on, the three toggles above only choose which machines to use",
+	Tooltip = "As soon as you have the number of pets set on the slider below, you are teleported to every machine switched on above (Golden -> Rainbow -> Dark Matter -> Fuse), it crafts there, and then you are teleported back to the same world and spot. No need to press the TP buttons. While this is on, the toggles above only choose which machines to use",
 	Flag = "AutoCraftByInventory",
 	Default = false,
 	Callback = function(Value)
