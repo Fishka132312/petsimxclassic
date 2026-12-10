@@ -593,6 +593,8 @@ local AutoOpen = {
 	WaitAnimation = false,
 	Afk = false,      -- AFK+TP: stand at Home, hop to the egg only for the purchase
 	Home = nil,       -- CFrame of the spot to return to
+	Origin = nil,     -- where you stood when auto-open was started (real spot, above the box); you are returned here on Stop
+	Busy = 0,         -- how many auto-open loop threads are running right now (Stop waits for them to exit)
 	Opened = 0,
 	Token = nil,
 }
@@ -677,13 +679,19 @@ task.spawn(function()
 end)
 
 -- Remember the current position as the AFK spot
-function EggTools.SetHome()
+local function currentRealCF()
 	local r = getRoot()
-	if r then
-		local cf = r.CFrame
-		if SafeTP.on() and SafeTP.standing(r.Position) then
-			cf = cf + Vector3.new(0, SafeTP.DEPTH, 0) -- мы уже внизу: Home = точка над платформой
-		end
+	if not r then return nil end
+	local cf = r.CFrame
+	if SafeTP.on() and SafeTP.standing(r.Position) then
+		cf = cf + Vector3.new(0, SafeTP.DEPTH, 0) -- мы уже внизу: берём точку над коробкой
+	end
+	return cf
+end
+
+function EggTools.SetHome()
+	local cf = currentRealCF()
+	if cf then
 		AutoOpen.Home = cf
 		return true
 	end
@@ -1055,8 +1063,10 @@ function AutoOpen.Start(eggId, amount)
 	AutoOpen.Enabled = true
 	AutoOpen.Opened = 0
 	if AutoOpen.Afk then EggTools.SetHome() end -- return to where you stand NOW
+	AutoOpen.Origin = currentRealCF()
 
 	task.spawn(function()
+		AutoOpen.Busy += 1
 		if not EggTools.IsLearned() then
 			pcall(EggTools.AutoLearn, AutoOpen.Egg)
 		end
@@ -1124,11 +1134,35 @@ function AutoOpen.Start(eggId, amount)
 				task.wait(CONFIG.FailDelay)
 			end
 		end
+		AutoOpen.Busy -= 1
 	end)
 end
 
 function AutoOpen.Stop()
+	local wasEnabled = AutoOpen.Enabled
 	AutoOpen.Enabled = false
+	if not wasEnabled then return end
+
+	-- Safe Teleport: на момент остановки мы сидим под картой в коробке -> поднимаем обратно на место.
+	-- AFK+TP: на Home (точка, где стоял при включении), иначе: туда, где стоял при старте.
+	local target = (AutoOpen.Afk and AutoOpen.Home) or AutoOpen.Origin
+	if not target then return end
+	task.spawn(function()
+		-- ждём, пока цикл реально завершится (иначе он мог бы ещё раз сходить к яйцу / Home и снова спрятать нас)
+		local t = os.clock()
+		while AutoOpen.Busy > 0 and os.clock() - t < 5 do
+			task.wait(0.05)
+		end
+		if AutoOpen.Enabled then return end -- за это время включили заново
+		local r = getRoot()
+		if not r or not SafeTP.standing(r.Position) then return end -- мы не под картой - ничего не трогаем
+		SafeTP.release() -- снять ноуклип и отпустить из коробки
+		r.CFrame = target
+		pcall(function()
+			r.AssemblyLinearVelocity = Vector3.zero
+			r.AssemblyAngularVelocity = Vector3.zero
+		end)
+	end)
 end
 
 EggTools.AutoOpen = AutoOpen
