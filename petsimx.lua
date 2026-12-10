@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали gg
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ggww
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -1422,6 +1422,7 @@ CraftSection:Button({
 
 _G.AutoGoldenPets = _G.AutoGoldenPets or 6
 _G.AutoRainbowPets = _G.AutoRainbowPets or 6
+_G.AutoDarkMatterPets = _G.AutoDarkMatterPets or 6
 
 CraftSection:Slider({
 	Name = "Golden pets per craft",
@@ -1446,6 +1447,19 @@ CraftSection:Slider({
 	Decimals = 1,
 	Callback = function(Value)
 		_G.AutoRainbowPets = Value
+	end
+})
+
+CraftSection:Slider({
+	Name = "Dark Matter pets per craft",
+	Tooltip = "How many identical Rainbow pets to put into one Dark Matter craft (1-6). Groups with fewer pets are skipped",
+	Flag = "AutoDarkMatterPets",
+	Min = 1,
+	Max = 6,
+	Default = 6,
+	Decimals = 1,
+	Callback = function(Value)
+		_G.AutoDarkMatterPets = Value
 	end
 })
 
