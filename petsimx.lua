@@ -32,6 +32,7 @@ local scripts = {
   'Auto/AutoFuse.lua',
   'Auto/AutoIndex.lua',
   'Auto/AutoEnchant.lua',
+  'Auto/AutoDarkMatter.lua',
   'Auto/AutoRankRewards.lua',
   'Misc/AntiLag.lua',
   'Misc/AntiLagDa.lua',
@@ -1355,6 +1356,71 @@ task.spawn(function()
 		if r ~= lastR then
 			lastR = r
 			pcall(function() AutoRainbowToggle:Set(r) end)
+		end
+	end
+end)
+
+-- Dark Matter: отдельная секция в Auto Machines (логика в Auto/AutoDarkMatter.lua)
+local DarkMatterSection = MachinesPage:Section({ Name = "Dark Matter", Side = 1, Icon = "https://files.catbox.moe/slyp4u.png" })
+
+local DarkMatterInfo = DarkMatterSection:Paragraph({
+	Name = "Auto Dark Matter",
+	Text = "When a pet in the Dark Matter machine is ready: remembers where you stand, teleports to the machine, collects, goes back to your world and puts you on the same spot."
+})
+
+DarkMatterSection:Divider()
+
+local AutoDarkMatterToggle = DarkMatterSection:Toggle({
+	Name = "Auto Dark Matter",
+	Tooltip = "Collects ready Dark Matter pets and returns you to the place you were. Waits while Auto Index or Auto Open Eggs is running",
+	Flag = "AutoDarkMatter",
+	Default = false,
+	Callback = function(Value)
+		_G.AutoDarkMatter = Value and true or false
+	end
+})
+
+DarkMatterSection:Button({
+	Name = "TP to Dark Matter Machine",
+	Tooltip = "Teleports you to the world with the Dark Matter machine, then next to it (no return)",
+	Callback = function()
+		local genv = (getgenv and getgenv()) or _G
+		local st = genv.__AutoDarkMatter
+		if not (st and st.goToMachine) then
+			Library:Notification({ Title = "Dark Matter", Description = "AutoDarkMatter.lua not loaded. Check console (F9)", Duration = 4 })
+			return
+		end
+		Library:Notification({ Title = "Dark Matter", Description = "Teleporting...", Duration = 2 })
+		task.spawn(function()
+			local ok, why = st.goToMachine()
+			Library:Notification({
+				Title = "Dark Matter",
+				Description = ok and "Teleported next to the Dark Matter Machine" or ("Failed: " .. tostring(why)),
+				Duration = 5
+			})
+		end)
+	end
+})
+
+-- статус машины в GUI + синхронизация тоггла с переменной (_G.AutoDarkMatter можно менять из консоли)
+task.spawn(function()
+	local genv = (getgenv and getgenv()) or _G
+	local lastOn = _G.AutoDarkMatter and true or false
+	local lastText
+	while alive() do
+		task.wait(1)
+		local st = genv.__AutoDarkMatter
+		if st and st.GetStatus then
+			local text = tostring(st.GetStatus())
+			if text ~= lastText then
+				lastText = text
+				pcall(function() DarkMatterInfo:SetText(text) end)
+			end
+		end
+		local on = _G.AutoDarkMatter and true or false
+		if on ~= lastOn then
+			lastOn = on
+			pcall(function() AutoDarkMatterToggle:Set(on) end)
 		end
 	end
 end)
