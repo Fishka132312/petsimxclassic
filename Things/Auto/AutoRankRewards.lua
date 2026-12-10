@@ -375,7 +375,7 @@ local function trip(action)
 	local wasIndex = pauseIndex()
 	local t0 = os.clock()
 	while (Library.Variables.Teleporting or (Library.Variables.OpeningEgg or 0) > 0
-		or Library.Variables.UsingMachine) and os.clock() - t0 < 20 do
+		or Library.Variables.UsingMachine or env.__EggInCycle) and os.clock() - t0 < 20 do
 		task.wait(0.2)
 	end
 
