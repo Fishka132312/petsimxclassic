@@ -68,6 +68,13 @@ local CONFIG = {
 	-- ТЕЛЕПОРТЫ (AFK+TP из EggsOpen): если персонаж сместился больше чем на столько студов,
 	-- отказы сервера ("далеко" и т.п.) считаются устаревшими и монеты пробуются заново сразу.
 	RejectMoveDist = 25,
+
+	-- SAFE FARM: прячет игрока под землю в выбранной локации (как Safe Teleport у яиц), вокруг строится закрытая коробка
+	SafeDepth  = 15, -- на сколько студов ниже монет прятаться (не фармит на глубине -> уменьши, например 8)
+	SafeSize   = 16, -- внутренний размер коробки (X и Z)
+	SafeHeight = 12, -- высота коробки
+	SafeThick  = 4,  -- толщина стенок
+	SafeCheck  = 0.5, -- как часто проверять, что игрок всё ещё в коробке (респавн, смена мира, смена локации)
 	Debug = false, -- true = печатать в консоль отказы сервера (PetTools.Config.Debug = true)
 }
 
@@ -82,6 +89,7 @@ local RunService = game:GetService("RunService")
 local LocalPlayer = Players.LocalPlayer
 
 if _G.PetTools then
+	if _G.PetTools.AutoFarm and _G.PetTools.AutoFarm.SafeStop then pcall(_G.PetTools.AutoFarm.SafeStop) end
 	if _G.PetTools.AutoFarm then _G.PetTools.AutoFarm.Stop() end
 	if _G.PetTools.Destroy then _G.PetTools.Destroy() end
 end
@@ -1523,6 +1531,259 @@ function AutoFarm.SetMode(mode)
 	if AutoFarm.Enabled then AutoFarm.Restart() end
 end
 
+
+--------------------------------------------------------------------------------
+-- 5. SAFE FARM: автофарм из-под земли
+--   SafeStart(locations): телепорт в выбранную локацию -> ниже на CONFIG.SafeDepth студов,
+--   вокруг невидимая закрытая коробка (пол/потолок/стены) + ноуклип, позиция каждый кадр зажимается внутри.
+--   Сам фарм - тот же AutoFarm (Start/Stop внутри). SafeStop: фарм стоп, игрока поднимает обратно наверх.
+--------------------------------------------------------------------------------
+local SAFE_NAME = "SafeTPBox_Farm"
+local Safe = {
+	Enabled = false, Gen = 0, Conns = {},
+	Box = nil, Info = nil, Anchor = nil, Loc = nil,
+	Saved = setmetatable({}, { __mode = "k" }),
+}
+for _, o in ipairs(Workspace:GetChildren()) do
+	if o.Name == SAFE_NAME then pcall(function() o:Destroy() end) end
+end
+
+local function getRoot()
+	local ch = LocalPlayer.Character
+	return ch and ch:FindFirstChild("HumanoidRootPart")
+end
+
+local function safeFootOffset()
+	local ch = LocalPlayer.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	local off = 3
+	if hum and root then
+		off = hum.HipHeight + root.Size.Y / 2
+		local ok, bbCF, bbSize = pcall(function() return ch:GetBoundingBox() end)
+		if ok and bbCF and bbSize then
+			local viaBox = root.Position.Y - (bbCF.Position.Y - bbSize.Y / 2)
+			if viaBox > off and viaBox < 12 then off = viaBox end
+		end
+	end
+	return off
+end
+
+local function safeRelease() -- вернуть CanCollide частям персонажа
+	for d, was in pairs(Safe.Saved) do
+		if d.Parent then pcall(function() d.CanCollide = was end) end
+		Safe.Saved[d] = nil
+	end
+end
+
+local function safeDestroyBox()
+	if Safe.Box then pcall(function() Safe.Box:Destroy() end) end
+	Safe.Box, Safe.Info = nil, nil
+end
+
+-- коробка вокруг pos (pos = центр HumanoidRootPart внутри коробки)
+local function safeBuildBox(pos)
+	local foot = safeFootOffset()
+	local S, H, T = CONFIG.SafeSize, CONFIG.SafeHeight, CONFIG.SafeThick
+	local floorTop = pos.Y - foot - 0.2
+	local i = Safe.Info
+	if Safe.Box and Safe.Box.Parent and i and i.cx == pos.X and i.cz == pos.Z and math.abs(i.floorTop - floorTop) < 0.75 then
+		return
+	end
+	safeDestroyBox()
+	local cx, cz = pos.X, pos.Z
+	local function mk(name, size, center, parent)
+		local p = Instance.new("Part")
+		p.Name = name
+		p.Anchored = true
+		p.CanCollide = true
+		p.CanTouch = false
+		p.CanQuery = false
+		p.CastShadow = false
+		p.Transparency = 1
+		p.Size = size
+		p.CFrame = CFrame.new(center)
+		p.Parent = parent or Workspace
+		return p
+	end
+	local W = S + 2 * T
+	local midY = floorTop + H / 2
+	local floor = mk(SAFE_NAME, Vector3.new(W, T, W), Vector3.new(cx, floorTop - T / 2, cz))
+	mk("Ceiling", Vector3.new(W, T, W), Vector3.new(cx, floorTop + H + T / 2, cz), floor)
+	mk("WallPX", Vector3.new(T, H, W), Vector3.new(cx + S / 2 + T / 2, midY, cz), floor)
+	mk("WallNX", Vector3.new(T, H, W), Vector3.new(cx - S / 2 - T / 2, midY, cz), floor)
+	mk("WallPZ", Vector3.new(W, H, T), Vector3.new(cx, midY, cz + S / 2 + T / 2), floor)
+	mk("WallNZ", Vector3.new(W, H, T), Vector3.new(cx, midY, cz - S / 2 - T / 2), floor)
+	Safe.Box = floor
+	Safe.Info = { cx = cx, cz = cz, floorTop = floorTop, foot = foot }
+end
+
+local function safeStanding(pos)
+	local i = Safe.Info
+	if not (Safe.Box and Safe.Box.Parent and i) then return false end
+	local h = CONFIG.SafeSize / 2
+	return math.abs(pos.X - i.cx) <= h and math.abs(pos.Z - i.cz) <= h
+		and pos.Y >= i.floorTop and pos.Y <= i.floorTop + CONFIG.SafeHeight
+end
+
+-- якорь = монета, ближайшая к центру выбранной локации (если выбрано несколько - берём ту, где монет больше)
+local function safePickAnchor(locations)
+	local filter = makeFilter(locations)
+	local byLoc = {}
+	for coin in pairs(CoinManager.AllCoins) do
+		if coin.Parent then
+			local loc = coinLocation(coin)
+			if not filter or filter[loc] then
+				local pos = getPos(coin)
+				if pos then
+					local e = byLoc[loc]
+					if not e then e = { n = 0, sum = Vector3.zero, list = {} }; byLoc[loc] = e end
+					e.n += 1
+					e.sum += pos
+					e.list[#e.list + 1] = pos
+				end
+			end
+		end
+	end
+	local bestLoc, best
+	for loc, e in pairs(byLoc) do
+		if not best or e.n > best.n then bestLoc, best = loc, e end
+	end
+	if not best then return nil end
+	local c = best.sum / best.n
+	local near, nd
+	for _, pos in ipairs(best.list) do
+		local d = ((pos.X - c.X) ^ 2 + (pos.Z - c.Z) ^ 2)
+		if not nd or d < nd then near, nd = pos, d end
+	end
+	return near + Vector3.new(0, 3, 0), bestLoc
+end
+
+local function safeGoTo(anchor)
+	local root = getRoot()
+	if not root then return false end
+	local low = anchor - Vector3.new(0, CONFIG.SafeDepth, 0)
+	safeBuildBox(low)
+	root.CFrame = CFrame.new(low) * root.CFrame.Rotation
+	pcall(function()
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end)
+	return true
+end
+
+local function safeNoclip()
+	if not (Safe.Enabled and Safe.Box) then return end
+	local ch = LocalPlayer.Character
+	if not ch then return end
+	for _, d in ipairs(ch:GetDescendants()) do
+		if d:IsA("BasePart") then
+			if Safe.Saved[d] == nil then Safe.Saved[d] = d.CanCollide end
+			if d.CanCollide then d.CanCollide = false end
+		end
+	end
+end
+
+local function safeHold() -- каждый кадр: игрок не вылетает из коробки и не падает ниже пола
+	safeNoclip()
+	local i = Safe.Info
+	local root = getRoot()
+	if not (Safe.Enabled and i and Safe.Box and Safe.Box.Parent and root) then return end
+	local p = root.Position
+	local half = CONFIG.SafeSize / 2
+	local dx, dz = p.X - i.cx, p.Z - i.cz
+	local ceilY = i.floorTop + CONFIG.SafeHeight
+	if math.abs(dx) > half + 8 or math.abs(dz) > half + 8 or p.Y < i.floorTop - 8 or p.Y > ceilY + 8 then
+		safeRelease() -- унесло чужим телепортом: ноуклип снимаем, цикл ниже вернёт игрока в коробку
+		return
+	end
+	local lim = half - 1.5
+	local nx, nz = math.clamp(dx, -lim, lim), math.clamp(dz, -lim, lim)
+	local ny = p.Y
+	local v = root.AssemblyLinearVelocity
+	local vx, vy, vz = v.X, v.Y, v.Z
+	local changed = false
+	if nx ~= dx then vx = 0; changed = true end
+	if nz ~= dz then vz = 0; changed = true end
+	if p.Y < i.floorTop + i.foot - 0.4 then
+		ny = i.floorTop + i.foot + 0.1
+		vy = math.max(vy, 0); changed = true
+	elseif p.Y > ceilY - 3 then
+		ny = ceilY - 3
+		vy = math.min(vy, 0); changed = true
+	end
+	if changed then
+		root.CFrame = CFrame.new(i.cx + nx, ny, i.cz + nz) * root.CFrame.Rotation
+		root.AssemblyLinearVelocity = Vector3.new(vx, vy, vz)
+	end
+end
+
+function AutoFarm.IsSafe()
+	return Safe.Enabled
+end
+
+function AutoFarm.SafeStart(locations)
+	if Safe.Enabled then
+		AutoFarm.Location = locations
+		return
+	end
+	Safe.Enabled = true
+	Safe.Gen += 1
+	local gen = Safe.Gen
+	Safe.Anchor, Safe.Loc = nil, nil
+
+	AutoFarm.Stop()
+	AutoFarm.Start(locations)
+
+	table.insert(Safe.Conns, RunService.Stepped:Connect(safeNoclip))
+	table.insert(Safe.Conns, RunService.Heartbeat:Connect(function()
+		local ok, err = pcall(safeHold)
+		if not ok then warn("[Pets] SafeFarm hold: " .. tostring(err)) end
+	end))
+
+	task.spawn(function()
+		while Safe.Enabled and Safe.Gen == gen do
+			pcall(function()
+				local root = getRoot()
+				if not root then return end
+				local filter = makeFilter(AutoFarm.Location)
+				local locChanged = Safe.Loc ~= nil and filter ~= nil and not filter[Safe.Loc]
+				if Safe.Anchor and not locChanged and safeStanding(root.Position) then return end
+				-- нужно (пере)спрятаться: первый запуск, сменили локацию, респавн или унесло телепортом
+				local anchor, loc = safePickAnchor(AutoFarm.Location)
+				if not anchor then return end -- монет выбранной локации пока нет (другой мир?) - ждём
+				Safe.Anchor, Safe.Loc = anchor, loc
+				safeGoTo(anchor)
+				task.defer(function()
+					if AutoFarm.Enabled and Safe.Enabled then pcall(redistribute, AutoFarm.Location) end
+				end)
+			end)
+			task.wait(math.max(0.1, tonumber(CONFIG.SafeCheck) or 0.5))
+		end
+	end)
+end
+
+function AutoFarm.SafeStop()
+	if not Safe.Enabled then return end
+	Safe.Enabled = false
+	Safe.Gen += 1
+	AutoFarm.Stop()
+	for _, c in ipairs(Safe.Conns) do c:Disconnect() end
+	table.clear(Safe.Conns)
+	-- поднимаем игрока обратно наверх ДО того, как уберём коробку (иначе улетит под карту)
+	local root = getRoot()
+	if root and Safe.Anchor and safeStanding(root.Position) then
+		root.CFrame = CFrame.new(Safe.Anchor) * root.CFrame.Rotation
+		pcall(function()
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+		end)
+	end
+	safeRelease()
+	safeDestroyBox()
+	Safe.Anchor, Safe.Loc = nil, nil
+end
+
 _G.PetTools = {
 	GetPetCount = function() return #GetEquippedPets() end, -- сколько петов сейчас экипировано
 	CoinManager = CoinManager,
@@ -1530,6 +1791,7 @@ _G.PetTools = {
 	AutoFarm = AutoFarm,
 	Config = CONFIG,
 	Destroy = function()
+		AutoFarm.SafeStop()
 		AutoFarm.Stop()
 		for _, c in ipairs(CoinManager.Connections) do c:Disconnect() end
 		table.clear(CoinManager.Connections)
