@@ -1358,7 +1358,7 @@ do
 		end)
 		local lines = {}
 		for _, r in ipairs(rows) do
-			lines[#lines + 1] = "Pad " .. tostring(r.slot) .. ": " .. r.name .. " - " .. (r.left == math.huge and "?" or leftText(r.left))
+			lines[#lines + 1] = r.name .. " - " .. (r.left == math.huge and "?" or leftText(r.left))
 		end
 		return table.concat(lines, "\n")
 	end
@@ -1604,7 +1604,7 @@ do
 	-- АВТОКРАФТ, КОГДА НАБРАЛОСЬ ВЫБРАННОЕ НА СЛАЙДЕРЕ ЧИСЛО ПЕТОВ
 	-- _G.AutoCraftByInventory = true, _G.AutoCraftPetCount = 100..1000
 	-- Когда петов >= порога: запомнить место -> по очереди включённые машины
-	-- (Golden -> Rainbow -> Dark Matter) -> вернуться в тот же мир и на то же место.
+	-- (Golden -> Fuse -> Rainbow -> Dark Matter) -> вернуться в тот же мир и на то же место.
 	-- Какие машины использовать, решают тогглы _G.AutoGoldenCraft / AutoRainbowCraft / AutoDarkMatter.
 	--------------------------------------------------------------------------
 	local DM_PETS_PER_CRAFT = 6
@@ -1774,12 +1774,13 @@ do
 		return true
 	end
 
-	local function fuseGroup(used, bad, n)
+	local function fuseGroup(used, bad, n, skip)
 		local save = Library.Save.Get()
 		if not save then return nil end
 		local groups, order = {}, {}
 		for _, pet in ipairs(save.Pets) do
-			if not used[pet.uid] and fuseEligible(pet) then
+			local skipped = skip and ((skip.g and pet.g and not pet.r and not pet.dm) or (skip.r and pet.r and not pet.dm))
+			if not used[pet.uid] and not skipped and fuseEligible(pet) then
 				-- один и тот же пет: id + hardcore + версия (golden / rainbow / dark matter / shiny). Сила не важна
 				local key = pet.id .. "|" .. (pet.hc and "hc" or "") .. "|" .. (pet.g and "g" or "") .. (pet.r and "r" or "")
 					.. (pet.dm and "dm" or "") .. (pet.sh and "sh" or "")
@@ -1802,7 +1803,8 @@ do
 	end
 
 	-- сливает всё, что можно. Возвращает число Fuse-ов, текст ошибки
-	local function fuseAll(maxSec)
+	-- skip = { g = true } не трогать golden (их ждёт Rainbow), { r = true } не трогать rainbow (их ждёт Dark Matter)
+	local function fuseAll(maxSec, skip)
 		local nMin = math.floor(tonumber(Library.Shared.FuseMinPets) or 3)
 		local nMax = math.floor(tonumber(Library.Shared.FuseMaxPets) or 12)
 		local n = math.clamp(math.floor(tonumber(_G.AutoFusePets) or nMin), nMin, nMax)
@@ -1810,7 +1812,7 @@ do
 		local total, fails, lastErr = 0, 0, nil
 		local t0 = os.clock()
 		while S.alive and os.clock() - t0 < (maxSec or 300) do
-			local key, chosen = fuseGroup(used, bad, n)
+			local key, chosen = fuseGroup(used, bad, n, skip)
 			if not key then break end
 			local blocked = false
 			for _, uid in ipairs(chosen) do
@@ -1866,6 +1868,20 @@ do
 		end
 
 		if useG and S.alive then crafter("Golden", goldenState) end
+
+		-- Fuse идёт ВТОРЫМ (после Golden, до Rainbow и Dark Matter).
+		-- Golden петов он не сливает, если дальше Rainbow; rainbow петов - если дальше Dark Matter
+		if useF and S.alive then
+			orch.status = "Auto Craft: Fuse..."
+			local area = townArea()
+			if area then
+				local okF, whyF = goToMachineIn(area, fuseCtx)
+				if not okF then warn("[AutoFuse] к машине не дошёл (" .. tostring(whyF) .. "), пробую слить на месте") end
+			end
+			local n, err = fuseAll(300, { g = useR and true or false, r = useD and true or false })
+			summary[#summary + 1] = "Fuse x" .. tostring(n) .. (err and (" (" .. err .. ")") or "")
+		end
+
 		if useR and S.alive then crafter("Rainbow", rainbowState) end
 
 		if useD and S.alive then
@@ -1878,18 +1894,6 @@ do
 			else
 				summary[#summary + 1] = "Dark Matter: " .. tostring(why)
 			end
-		end
-
-		-- Fuse идёт ПОСЛЕДНИМ: он сливает то, что осталось после Golden / Rainbow / Dark Matter
-		if useF and S.alive then
-			orch.status = "Auto Craft: Fuse..."
-			local area = townArea()
-			if area then
-				local okF, whyF = goToMachineIn(area, fuseCtx)
-				if not okF then warn("[AutoFuse] к машине не дошёл (" .. tostring(whyF) .. "), пробую слить на месте") end
-			end
-			local n, err = fuseAll(300)
-			summary[#summary + 1] = "Fuse x" .. tostring(n) .. (err and (" (" .. err .. ")") or "")
 		end
 
 		-- возвращаемся В ЛЮБОМ СЛУЧАЕ: тот же мир, то же место
@@ -1949,7 +1953,8 @@ do
 				end
 				if Library.Shared.IsTradingPlaza then orch.status = "Auto Craft: teleports are disabled in the Trading Plaza"; return end
 				if _G.AutoIndexFarm then orch.status = "Auto Craft: waiting, Auto Index is running"; return end
-				if inSafeBox() then orch.status = "Auto Craft: waiting, you are hidden by Safe Teleport"; return end
+				-- Safe Teleport НЕ ждём: набралось нужное число петов - сразу едем крафтить
+				-- (место под картой запоминается, после крафта вернёт обратно туда же)
 				if S.busy or tpBusy or Library.Variables.Teleporting then return end
 
 				S.busy, tpBusy = true, true
@@ -1983,7 +1988,7 @@ do
 					end
 					local ready = #readySlots()
 					if ready == 0 then
-						setStatus("Dark Matter pads:\n" .. describePads())
+						setStatus("Dark Matter pets:\n" .. describePads())
 						return
 					end
 					if not _G.AutoDarkMatter then
