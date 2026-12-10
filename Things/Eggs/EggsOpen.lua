@@ -678,6 +678,28 @@ task.spawn(function()
 	end
 end)
 
+-- ===== МИР И ПОЕЗДКИ AutoRankRewards =====
+-- Телепортируем только в том мире, где включали, и не мешаем авторангу, пока он в поездке.
+local function curWorld()
+	local lib = getLib()
+	local ok, w = pcall(function() return lib.WorldCmds.Get() end)
+	return ok and w or nil
+end
+
+local function tripBusy()
+	local rank = env.__AutoRankRewards
+	return rank ~= nil and rank.busy == true
+end
+
+local function rightWorld()
+	if Lib and Lib.Variables and Lib.Variables.Teleporting then return false end
+	return AutoOpen.World == nil or curWorld() == AutoOpen.World
+end
+
+local function blocked()
+	return tripBusy() or not rightWorld()
+end
+
 -- Remember the current position as the AFK spot
 local function currentRealCF()
 	local r = getRoot()
@@ -693,6 +715,7 @@ function EggTools.SetHome()
 	local cf = currentRealCF()
 	if cf then
 		AutoOpen.Home = cf
+		AutoOpen.World = curWorld()
 		return true
 	end
 	return false
@@ -914,7 +937,7 @@ end
 local function goHome()
 	local home = AutoOpen.Home
 	local r = getRoot()
-	if r and home then
+	if r and home and rightWorld() then
 		r.CFrame = SafeTP.dest(home)
 		pcall(function()
 			r.AssemblyLinearVelocity = Vector3.zero
@@ -965,6 +988,9 @@ local function afkOpenOnce(eggId, amount, token)
 		return false, "not enough money", false, true
 	end
 
+	-- пока ждали, мог начаться авторанг или смениться мир
+	if blocked() then return false, "paused", true end
+
 	local egg, center = nearestEgg(eggId)
 	if not (egg and center) then
 		return false, "Egg not found on the map"
@@ -976,6 +1002,7 @@ local function afkOpenOnce(eggId, amount, token)
 	local ping = 0
 	pcall(function() ping = LocalPlayer:GetNetworkPing() end)
 	local cycleStart = os.clock()
+	env.__EggInCycle = true -- авторанг подождёт, пока мы вернёмся на Home
 	toEgg(center)
 
 	local ok, msg = false, "no attempt"
@@ -989,7 +1016,7 @@ local function afkOpenOnce(eggId, amount, token)
 		local okCall, a, b = pcall(EggTools.OpenOnce, eggId, amount)
 		if okCall then ok, msg = a, b else ok, msg = false, tostring(a) end
 		if ok then break end
-		if not alive() then break end
+		if not alive() or blocked() then break end
 		if isMoneyRefusal(msg, eggId, amount) then
 			moneyRefused = true
 			break
@@ -1001,6 +1028,7 @@ local function afkOpenOnce(eggId, amount, token)
 			toEgg(center) -- got pushed away / rubber-banded
 		end
 		task.wait(CONFIG.AfkRetryWait)
+		if blocked() then break end
 	end
 
 	if ok and Captured.method == "FireServer" then
@@ -1010,6 +1038,7 @@ local function afkOpenOnce(eggId, amount, token)
 
 	-- 4) opened or no money (or gave up) -> go back to the spot
 	goHome()
+	env.__EggInCycle = false
 	local homeSince = os.clock()
 
 	if ok then
@@ -1036,7 +1065,7 @@ end
 -- Stand still (at Home in AFK mode) until the player can afford the egg.
 local function waitForMoney(eggId, amount, token, afk)
 	local function alive() return AutoOpen.Enabled and AutoOpen.Token == token end
-	if afk then goHome() end
+	if afk and not tripBusy() then goHome() end
 	notify("Not enough money - waiting at the spot")
 	AutoOpen.WaitingMoney = true
 	while alive() do
@@ -1064,6 +1093,8 @@ function AutoOpen.Start(eggId, amount)
 	AutoOpen.Opened = 0
 	if AutoOpen.Afk then EggTools.SetHome() end -- return to where you stand NOW
 	AutoOpen.Origin = currentRealCF()
+	AutoOpen.World = curWorld()
+	AutoOpen.Paused = false
 
 	task.spawn(function()
 		AutoOpen.Busy += 1
@@ -1076,6 +1107,21 @@ function AutoOpen.Start(eggId, amount)
 		-- inside it can't kill the auto-open thread.
 		local function step()
 			local id = AutoOpen.Egg
+			env.__EggInCycle = false
+
+			if AutoOpen.Afk or AutoOpen.Teleport then
+				if blocked() then
+					AutoOpen.Paused = true
+					task.wait(0.5)
+					return
+				end
+				if AutoOpen.Paused then
+					task.wait(1.5) -- дать миру прогрузиться и заново найти яйца
+					if blocked() then return end
+					scanEggs()
+					AutoOpen.Paused = false
+				end
+			end
 
 			if AutoOpen.Teleport and not AutoOpen.Afk then
 				local egg, center, dist = nearestEgg(id)
@@ -1134,6 +1180,7 @@ function AutoOpen.Start(eggId, amount)
 				task.wait(CONFIG.FailDelay)
 			end
 		end
+		env.__EggInCycle = false
 		AutoOpen.Busy -= 1
 	end)
 end
@@ -1155,7 +1202,7 @@ function AutoOpen.Stop()
 		end
 		if AutoOpen.Enabled then return end -- за это время включили заново
 		local r = getRoot()
-		if not r or not SafeTP.standing(r.Position) then return end -- мы не под картой - ничего не трогаем
+		if not r or not rightWorld() or not SafeTP.standing(r.Position) then return end -- мы не под картой - ничего не трогаем
 		SafeTP.release() -- снять ноуклип и отпустить из коробки
 		r.CFrame = target
 		pcall(function()
