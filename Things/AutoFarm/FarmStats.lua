@@ -8,17 +8,21 @@
 --   _G.StatsFarm = false  -> копий нет, но подсчёт продолжается
 -- Включишь снова: цифры сразу актуальные, счёт не сбрасывается.
 --
--- Повторный запуск скрипта останавливает прошлую копию и запускает новую (ничего не накладывается).
+-- Повторный запуск: env.__FarmStats.Destroy() гасит прошлую копию (RUN_ID отсекает наложение запусков).
 -- Новая копия считает с нуля, потому что это новый запуск.
+-- Закрытие GUI: env.PetsSignal вызывает Destroy (подсчёт останавливается, копии удаляются).
 -- Если _G.StatsFarm не задана, при запуске она ставится в true.
 
 local FLAG = "StatsFarm"
 
-local CLEANUP = FLAG .. "_Cleanup"
-if _G[CLEANUP] then
-	pcall(_G[CLEANUP])
-	_G[CLEANUP] = nil
+local env = (getgenv and getgenv()) or _G
+local UMB_KEY = "__FarmStats"
+if env[UMB_KEY] and env[UMB_KEY].Destroy then
+	pcall(env[UMB_KEY].Destroy)
+	env[UMB_KEY] = nil
 end
+local RUN_ID = (env.__FarmStatsRun or 0) + 1
+env.__FarmStatsRun = RUN_ID
 if _G[FLAG] == nil then
 	_G[FLAG] = true -- запустил скрипт = хочешь видеть статы. Хочешь, чтобы GUI стартовал скрытым — false
 end
@@ -65,8 +69,15 @@ local function removeAllClones()
 	end
 end
 
--- выгрузка (регистрируем сразу, чтобы повторный запуск мог остановить копию, которая ещё ждёт загрузку GUI)
-_G[CLEANUP] = function()
+-- выгрузка (регистрируем сразу, чтобы повторный запуск и сигнал GUI могли остановить копию, которая ещё ждёт загрузку GUI)
+local instance = {}
+local destroyed, sigConn = false, nil
+
+function instance.Destroy()
+	if destroyed then return end
+	destroyed = true
+	if sigConn then pcall(function() sigConn:Disconnect() end) end
+	if env[UMB_KEY] == instance then env[UMB_KEY] = nil end
 	alive = false
 	shown = false
 	disconnectAll(conns)
@@ -78,9 +89,15 @@ _G[CLEANUP] = function()
 	removeAllClones()
 end
 
+env[UMB_KEY] = instance
+local sig = env.PetsSignal
+if sig and sig.OnClose then
+	sigConn = sig.OnClose(function() instance.Destroy() end)
+end
+
 local player = Players.LocalPlayer
 right = player:WaitForChild("PlayerGui"):WaitForChild("Main"):WaitForChild("Right")
-if not alive then return end
+if not alive or env.__FarmStatsRun ~= RUN_ID then return end
 
 local MULT = { K = 1e3, M = 1e6, B = 1e9, T = 1e12, QA = 1e15, QI = 1e18, SX = 1e21, SP = 1e24, OC = 1e27, NO = 1e30, DC = 1e33 }
 local SHORT = { "", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc" }
