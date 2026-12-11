@@ -1,14 +1,18 @@
 -- Magnet v3: авто-подбор орбов и лутбагов.
 -- Управление: _G.AutoCollectOrbsLootbags = true / false (можно менять в любой момент)
--- Повторный запуск скрипта сначала полностью выгружает прошлую копию (ничего не накладывается).
+-- Повторный запуск: env.__Magnet.Destroy() выгружает прошлую копию (RUN_ID отсекает наложение запусков).
+-- Закрытие GUI: env.PetsSignal вызывает Destroy (коннекты, патчи эффектов, состояние партов).
 -- Оригинальные скрипты Orbs/Lootbags НЕ выключаем: притягиваем орбы/мешки к игроку,
 -- оригинал сам шлёт Claim Orbs / Collect Lootbag.
 
 --================ ВЫГРУЗКА ПРОШЛОЙ КОПИИ ================--
-if _G.MagnetCleanup then
-	pcall(_G.MagnetCleanup)
-	_G.MagnetCleanup = nil
+local env = (getgenv and getgenv()) or _G
+if env.__Magnet and env.__Magnet.Destroy then
+	pcall(env.__Magnet.Destroy)
+	env.__Magnet = nil
 end
+local RUN_ID = (env.__MagnetRun or 0) + 1
+env.__MagnetRun = RUN_ID
 
 if _G.AutoCollectOrbsLootbags == nil then
 	_G.AutoCollectOrbsLootbags = true -- по умолчанию включено
@@ -25,6 +29,7 @@ local RunService = game:GetService("RunService")
 local Library = require(ReplicatedStorage:WaitForChild("Framework"):WaitForChild("Library"))
 local LocalPlayer = Players.LocalPlayer
 while not Library.Loaded do task.wait() end
+if env.__MagnetRun ~= RUN_ID then return end
 
 --================ НАСТРОЙКИ ================--
 local HIDE_BAGS        = true   -- делать мешки невидимыми
@@ -142,9 +147,8 @@ end
 
 -- вернуть партам их исходное состояние (при выключении / выгрузке)
 local function releaseAll()
-	for part in pairs(tracked) do
-		local o = original[part]
-		if o and part.Parent then
+	for part, o in pairs(original) do
+		if part.Parent then
 			part.Anchored = o.Anchored
 			part.CanCollide = o.CanCollide
 			part.Transparency = o.Transparency
@@ -246,11 +250,25 @@ task.spawn(function()
 end)
 
 --================ ВЫГРУЗКА ================--
-_G.MagnetCleanup = function()
+local destroyed, sigConn = false, nil
+local instance = {}
+
+function instance.Destroy()
+	if destroyed then return end
+	destroyed = true
 	alive = false
-	for _, c in ipairs(connections) do c:Disconnect() end
+	if sigConn then pcall(function() sigConn:Disconnect() end) end
+	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
 	table.clear(connections)
 	releaseAll()
 	for _, fn in ipairs(restoreFns) do pcall(fn) end
 	table.clear(restoreFns)
+	if env.__Magnet == instance then env.__Magnet = nil end
+end
+
+env.__Magnet = instance
+
+local sig = env.PetsSignal
+if sig and sig.OnClose then
+	sigConn = sig.OnClose(function() instance.Destroy() end)
 end
