@@ -1,10 +1,13 @@
---------------------------------------------------------------------------------
+--------------------------------------------------------------------------------цц
 -- CONFIG
 --------------------------------------------------------------------------------
 local CONFIG = {
 	TeleportDistance = 10, -- if teleport is on and you are farther than this from the egg, teleport to it
 	MaxFailures      = 5,  -- every N failures in a row -> a notification is shown (auto-open NEVER stops by itself)
 	FailDelay        = 1,  -- pause after a failed purchase
+	Parallel         = 3,    -- non-AFK: max purchase calls in flight at once (1 = old serial behaviour). The Delay slider = gap between sends
+	PipeCdWindow     = 2,    -- non-AFK: a refusal within this many sec after a success = server cooldown, not an error
+	PipeRefuseHold   = 0.05, -- non-AFK: pause after such a refusal
 	RescanInterval   = 15, -- how often to rescan eggs on the map
 	AfkAttempts      = 8,    -- AFK+TP: how many purchase attempts at the egg before giving up and going back
 	AfkRetryWait     = 0.05, -- AFK+TP: pause between attempts at the egg
@@ -50,15 +53,15 @@ local function getRoot()
 	return char and char:FindFirstChild("HumanoidRootPart")
 end
 
--- ===== SAFE TELEPORT: ПРЯТКА ПОД КАРТОЙ + НОУКЛИП =====
--- Включено по умолчанию (_G.SafeTeleport; тогл Safe Teleport в GUI его переключает).
--- Каждый телепорт скрипта (через SafeTP.dest) опускает игрока на SafeTP.DEPTH студов НИЖЕ цели,
--- чтобы другие игроки на сервере его не видели. Под землёй:
---   * включается ноуклип (CanCollide всех частей персонажа = false, каждый кадр, в Stepped + Heartbeat);
---   * вокруг точки строится невидимая закрытая коробка, а позиция каждый кадр зажимается внутри неё
---     (персонаж не проваливается дальше и не вылетает наружу).
--- Если игрока унесло чужим телепортом (респавн, смена мира) далеко от коробки - ноуклип снимается сам.
--- Не открываются яйца / сервер не принимает действия на глубине -> уменьши DEPTH (например 8).
+-- ===== SAFE TELEPORT: HIDING UNDER THE MAP + NOCLIP =====
+-- On by default (_G.SafeTeleport; the Safe Teleport toggle in the GUI switches it).
+-- Every script teleport (via SafeTP.dest) puts the player SafeTP.DEPTH studs BELOW the target,
+-- so other players on the server cannot see him. Underground:
+--   * noclip is enabled (CanCollide of all character parts = false, every frame, in Stepped + Heartbeat);
+--   * an invisible closed box is built around the point and the position is clamped inside it every frame
+--     (the character neither falls further nor leaves the box).
+-- If the player is carried far from the box by someone else's teleport (respawn, world change), noclip is released automatically.
+-- Eggs do not open / the server ignores actions at this depth -> lower DEPTH (e.g. 8).
 local SafeTP = {
 	DEPTH = 15, SIZE = 16, HEIGHT = 12, THICK = 4, MAXBOXES = 8,
 	ORDER = {}, PARTS = {}, INFO = setmetatable({}, { __mode = "k" }), N = 0,
@@ -76,7 +79,7 @@ function SafeTP.on()
 	return _G.SafeTeleport == true
 end
 
--- расстояние от центра HumanoidRootPart до самой нижней точки персонажа (ступни)
+-- distance from the HumanoidRootPart center to the lowest point of the character (feet)
 local function safeFootOffset()
 	local lp = game:GetService("Players").LocalPlayer
 	local char = lp and lp.Character
@@ -95,7 +98,7 @@ local function safeFootOffset()
 	return off
 end
 
--- снимает ноуклип (возвращает CanCollide частям персонажа) и отпускает игрока из коробки
+-- releases noclip (restores CanCollide of character parts) and lets the player out of the box
 function SafeTP.release()
 	SafeTP.CURRENT = nil
 	for d, was in pairs(SafeTP.SAVED) do
@@ -104,7 +107,7 @@ function SafeTP.release()
 	end
 end
 
--- удаляет все коробки (когда Safe Teleport выключили)
+-- removes all boxes (when Safe Teleport is turned off)
 function SafeTP.clear()
 	SafeTP.release()
 	for k, f in pairs(SafeTP.PARTS) do
@@ -114,7 +117,7 @@ function SafeTP.clear()
 	table.clear(SafeTP.ORDER)
 end
 
--- коробка вокруг pos (pos = где будет стоять центр HumanoidRootPart). Делает её текущей.
+-- box around pos (pos = where the HumanoidRootPart center will be). Makes it the current one.
 function SafeTP.box(pos)
 	local foot = safeFootOffset()
 	local S, H, T = SafeTP.SIZE, SafeTP.HEIGHT, SafeTP.THICK
@@ -175,8 +178,8 @@ function SafeTP.box(pos)
 	return floor
 end
 
--- cf (настоящая цель) -> cf на DEPTH студов ниже; вокруг него строится коробка и включается ноуклип.
--- Если Safe Teleport выключен, возвращает cf как есть и убирает коробки.
+-- cf (real target) -> cf DEPTH studs lower; a box is built around it and noclip is enabled.
+-- If Safe Teleport is off, returns cf unchanged and removes the boxes.
 function SafeTP.dest(cf)
 	if not SafeTP.on() then
 		if next(SafeTP.PARTS) then SafeTP.clear() end
@@ -187,7 +190,7 @@ function SafeTP.dest(cf)
 	return low
 end
 
--- находится ли точка внутри какой-либо нашей коробки
+-- whether the point is inside any of our boxes
 function SafeTP.standing(pos)
 	for _, f in pairs(SafeTP.PARTS) do
 		local i = SafeTP.INFO[f]
@@ -202,7 +205,7 @@ function SafeTP.standing(pos)
 	return false
 end
 
--- "настоящая" позиция над землёй (для расстояний до яиц, монет и т.п.): если мы спрятаны - поднимаем на DEPTH
+-- "real" position above ground (for distances to eggs, coins etc.): if hidden, raise by DEPTH
 function SafeTP.real(pos)
 	if SafeTP.on() and SafeTP.standing(pos) then
 		return pos + Vector3.new(0, SafeTP.DEPTH, 0)
@@ -210,7 +213,7 @@ function SafeTP.real(pos)
 	return pos
 end
 
--- спрятать игрока прямо там, где он сейчас стоит (после телепорта средствами самой игры)
+-- hide the player right where he stands now (after a teleport done by the game itself)
 function SafeTP.sinkHere()
 	if not SafeTP.on() then return end
 	local ch = game:GetService("Players").LocalPlayer.Character
@@ -223,7 +226,7 @@ function SafeTP.sinkHere()
 	end)
 end
 
--- циклы ноуклипа и удержания в коробке. При повторном запуске скрипта старые соединения отключаются.
+-- noclip and box-holding loops. On script re-run the old connections are disconnected.
 do
 	local gk = "__SafeTPConns_" .. SafeTP.NAME
 	if type(_G[gk]) == "table" then
@@ -232,7 +235,7 @@ do
 	local RunService = game:GetService("RunService")
 	local LP = game:GetService("Players").LocalPlayer
 
-	-- ноуклип: вызывается и до физики (Stepped), и после неё (Heartbeat) - игра/Humanoid не успевают вернуть коллизию
+	-- noclip: called both before physics (Stepped) and after it (Heartbeat), so the game/Humanoid cannot restore collision in time
 	local function noclip()
 		local f = SafeTP.CURRENT
 		if not f then return end
@@ -251,7 +254,7 @@ do
 	end
 	local c1 = RunService.Stepped:Connect(noclip)
 
-	-- удержание: игрок всегда внутри коробки и никогда не проваливается ниже пола
+	-- holding: the player is always inside the box and never falls below the floor
 	local c2 = RunService.Heartbeat:Connect(function()
 		noclip()
 		local f = SafeTP.CURRENT
@@ -264,7 +267,7 @@ do
 		local half = SafeTP.SIZE / 2
 		local dx, dz = p.X - i.cx, p.Z - i.cz
 		local ceilY = i.floorTop + SafeTP.HEIGHT
-		-- далеко за пределами коробки = унесло чужим телепортом (респавн, смена мира): отпускаем
+		-- far outside the box = carried away by someone else's teleport (respawn, world change): release
 		if math.abs(dx) > half + 8 or math.abs(dz) > half + 8 or p.Y < i.floorTop - 8 or p.Y > ceilY + 8 then
 			SafeTP.release()
 			return
@@ -702,8 +705,8 @@ task.spawn(function()
 	end
 end)
 
--- ===== МИР И ПОЕЗДКИ AutoRankRewards =====
--- Телепортируем только в том мире, где включали, и не мешаем авторангу, пока он в поездке.
+-- ===== WORLD AND AutoRankRewards TRIPS =====
+-- Teleport only in the world where it was enabled, and do not interfere with auto rank while it is on a trip.
 local function curWorld()
 	local lib = getLib()
 	local ok, w = pcall(function() return lib.WorldCmds.Get() end)
@@ -730,7 +733,7 @@ local function currentRealCF()
 	if not r then return nil end
 	local cf = r.CFrame
 	if SafeTP.on() and SafeTP.standing(r.Position) then
-		cf = cf + Vector3.new(0, SafeTP.DEPTH, 0) -- мы уже внизу: берём точку над коробкой
+		cf = cf + Vector3.new(0, SafeTP.DEPTH, 0) -- already below: take the point above the box
 	end
 	return cf
 end
@@ -1007,7 +1010,7 @@ local function afkOpenOnce(eggId, amount, token)
 		return false, "not enough money", false, true
 	end
 
-	-- пока ждали, мог начаться авторанг или смениться мир
+	-- auto rank may have started or the world changed while waiting
 	if blocked() then return false, "paused", true end
 
 	local egg, center = nearestEgg(eggId)
@@ -1021,7 +1024,7 @@ local function afkOpenOnce(eggId, amount, token)
 	local ping = 0
 	pcall(function() ping = LocalPlayer:GetNetworkPing() end)
 	local cycleStart = os.clock()
-	env.__EggInCycle = true -- авторанг подождёт, пока мы вернёмся на Home
+	env.__EggInCycle = true -- auto rank waits until we are back at Home
 	toEgg(center)
 
 	local ok, msg = false, "no attempt"
@@ -1121,6 +1124,8 @@ function AutoOpen.Start(eggId, amount)
 			pcall(EggTools.AutoLearn, AutoOpen.Egg)
 		end
 		local fails = 0
+		local pipe = { inflight = 0, lastSend = 0, lastOk = -1e9, holdUntil = 0, money = false }
+		local function alive() return AutoOpen.Enabled and AutoOpen.Token == token end
 
 		-- One iteration of the loop. It is run under pcall below, so ANY error
 		-- inside it can't kill the auto-open thread.
@@ -1135,7 +1140,7 @@ function AutoOpen.Start(eggId, amount)
 					return
 				end
 				if AutoOpen.Paused then
-					task.wait(1.5) -- дать миру прогрузиться и заново найти яйца
+					task.wait(1.5) -- let the world load and find the eggs again
 					if blocked() then return end
 					scanEggs()
 					AutoOpen.Paused = false
@@ -1161,14 +1166,52 @@ function AutoOpen.Start(eggId, amount)
 				end
 			end
 
-			local amountNow = AutoOpen.Amount
-			local ok, msg, isCd, isMoney
-			if AutoOpen.Afk then
-				ok, msg, isCd, isMoney = afkOpenOnce(id, amountNow, token)
-			else
-				ok, msg = EggTools.OpenOnce(id, amountNow)
-				if not ok then isMoney = isMoneyRefusal(msg, id, amountNow) end
+			if not AutoOpen.Afk then
+				-- Pipelined purchases: a new call every AutoOpen.Delay, up to CONFIG.Parallel in flight (ping no longer adds to every cycle).
+				if pipe.money then
+					pipe.money = false
+					fails = 0
+					waitForMoney(id, AutoOpen.Amount, token, false)
+					return
+				end
+				local hold = pipe.holdUntil - os.clock()
+				if hold > 0 then task.wait(hold) end
+				while pipe.inflight >= CONFIG.Parallel and alive() do RunService.Heartbeat:Wait() end
+				local gap = AutoOpen.Delay - (os.clock() - pipe.lastSend)
+				if gap > 0 then task.wait(gap) end
+				if not alive() then return end
+				pipe.lastSend = os.clock()
+				pipe.inflight += 1
+				local amountSent = AutoOpen.Amount
+				task.spawn(function()
+					local okCall, a, b = pcall(EggTools.OpenOnce, id, amountSent)
+					local ok, msg
+					if okCall then ok, msg = a, b else ok, msg = false, tostring(a) end
+					pipe.inflight -= 1
+					if not alive() then return end
+					local t = os.clock()
+					if ok then
+						pipe.lastOk = t
+						fails = 0
+						AutoOpen.Opened = AutoOpen.Opened + (tonumber(amountSent) or 1)
+					elseif isMoneyRefusal(msg, id, amountSent) then
+						pipe.money = true
+					elseif t - pipe.lastOk < CONFIG.PipeCdWindow then
+						pipe.holdUntil = t + CONFIG.PipeRefuseHold
+					else
+						fails = fails + 1
+						if fails % CONFIG.MaxFailures == 0 then
+							notify("Error (still retrying): " .. tostring(msg))
+						end
+						pipe.holdUntil = t + CONFIG.FailDelay
+					end
+				end)
+				if AutoOpen.Delay <= 0 then RunService.Heartbeat:Wait() end
+				return
 			end
+
+			local amountNow = AutoOpen.Amount
+			local ok, msg, isCd, isMoney = afkOpenOnce(id, amountNow, token)
 			if not ok and isMoney then
 				-- not enough currency: stand at the chosen spot until it accumulates (not a failure)
 				fails = 0
@@ -1208,20 +1251,20 @@ function AutoOpen.Stop()
 	AutoOpen.Enabled = false
 	if not wasEnabled then return end
 
-	-- Safe Teleport: на момент остановки мы сидим под картой в коробке -> поднимаем обратно на место.
-	-- AFK+TP: на Home (точка, где стоял при включении), иначе: туда, где стоял при старте.
+	-- Safe Teleport: at stop time we sit under the map in the box -> lift back.
+	-- AFK+TP: to Home (where we stood when enabled), otherwise to where we stood at start.
 	local target = (AutoOpen.Afk and AutoOpen.Home) or AutoOpen.Origin
 	if not target then return end
 	task.spawn(function()
-		-- ждём, пока цикл реально завершится (иначе он мог бы ещё раз сходить к яйцу / Home и снова спрятать нас)
+		-- wait until the loop really ends (otherwise it could visit the egg / Home once more and hide us again)
 		local t = os.clock()
 		while AutoOpen.Busy > 0 and os.clock() - t < 5 do
 			task.wait(0.05)
 		end
-		if AutoOpen.Enabled then return end -- за это время включили заново
+		if AutoOpen.Enabled then return end -- re-enabled in the meantime
 		local r = getRoot()
-		if not r or not rightWorld() or not SafeTP.standing(r.Position) then return end -- мы не под картой - ничего не трогаем
-		SafeTP.release() -- снять ноуклип и отпустить из коробки
+		if not r or not rightWorld() or not SafeTP.standing(r.Position) then return end -- not under the map - touch nothing
+		SafeTP.release() -- release noclip and leave the box
 		r.CFrame = target
 		pcall(function()
 			r.AssemblyLinearVelocity = Vector3.zero
