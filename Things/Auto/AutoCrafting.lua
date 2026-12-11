@@ -793,9 +793,9 @@ local function createCrafter(cfg)
 
 	local function ensureAtMachine(force)
 		local area = machineArea()
-		if not area then return false, "не нашёл область с машинами" end
+		if not area then return false, "no area with machines found" end
 		if not force and isNearMachine(area) then return true end
-		if machineFailUntil > os.clock() then return false, "машина недоступна (повторю позже)" end
+		if machineFailUntil > os.clock() then return false, "machine unavailable (will retry later)" end
 
 		local function fail(msg)
 			machineFailUntil = os.clock() + MACHINE_FAIL_COOLDOWN
@@ -805,9 +805,9 @@ local function createCrafter(cfg)
 		local teleported = false
 		if not inMachineWorld(area) then
 			local ok, err = safeTeleport(area, isBusy, TELEPORT_RETRIES)
-			if not ok then return fail("телепорт в «" .. area .. "» не удался: " .. tostring(err)) end
+			if not ok then return fail("teleport to '" .. area .. "' failed: " .. tostring(err)) end
 			teleported = true
-			if not inMachineWorld(area) then return fail("после телепорта мир не сменился") end
+			if not inMachineWorld(area) then return fail("the world did not change after the teleport") end
 		end
 
 		local char = player.Character or player.CharacterAdded:Wait()
@@ -815,7 +815,7 @@ local function createCrafter(cfg)
 		local inst = findModel(mctx, area)
 		if not inst and not teleported then
 			local ok, err = safeTeleport(area, isBusy, TELEPORT_RETRIES)
-			if not ok then return fail("телепорт в «" .. area .. "» не удался: " .. tostring(err)) end
+			if not ok then return fail("teleport to '" .. area .. "' failed: " .. tostring(err)) end
 			char = player.Character or player.CharacterAdded:Wait()
 			root = char:WaitForChild("HumanoidRootPart")
 		end
@@ -832,7 +832,7 @@ local function createCrafter(cfg)
 		end
 		if not inst then
 			local nm = listMachineNames()
-			return fail("модель «" .. cfg.machineName .. "» не найдена. Похожие объекты: " .. (#nm > 0 and table.concat(nm, "; ") or "нет"))
+			return fail("model '" .. cfg.machineName .. "' not found. Similar objects: " .. (#nm > 0 and table.concat(nm, "; ") or "none"))
 		end
 
 		char = player.Character or player.CharacterAdded:Wait()
@@ -857,7 +857,7 @@ local function createCrafter(cfg)
 
 	-- телепорт к машине без замка tpBusy (замок держит вызывающий). Возвращает true | false, причина
 	function state._go()
-		if state.tping then return false, "уже телепортирует" end
+		if state.tping then return false, "already teleporting" end
 		state.tping = true
 		machineFailUntil, noInstUntil = 0, 0
 		local ok, res, why = pcall(ensureAtMachine, true)
@@ -867,7 +867,7 @@ local function createCrafter(cfg)
 	end
 
 	function state.goToMachine()
-		if tpBusy then return false, "другой телепорт уже идёт" end
+		if tpBusy then return false, "another teleport is already running" end
 		tpBusy = true
 		local ok, why = state._go()
 		tpBusy = false
@@ -932,7 +932,7 @@ local function createCrafter(cfg)
 	end
 
 	function state.runBatch(maxSec)
-		if not state.remote then state.batch = false; return 0, "remote не найден (сделай один крафт руками)" end
+		if not state.remote then state.batch = false; return 0, "remote not found (do one craft manually)" end
 		state.batch = true
 		local total, fails = 0, 0
 		local t0 = os.clock()
@@ -970,13 +970,13 @@ local function createCrafter(cfg)
 	end
 
 	local function findRemote()
-		if not getgc then return nil, "getgc недоступен" end
+		if not getgc then return nil, "getgc is not available" end
 		local net = Library.Network
 		local resolver = type(net) == "table" and getResolver(net.Invoke, "_remoteFunction")
-		if not resolver then return nil, "_remoteFunction не найден" end
+		if not resolver then return nil, "_remoteFunction not found" end
 
 		local okG, funcs = pcall(getgc, false)
-		if not okG or type(funcs) ~= "table" then return nil, "getgc не сработал" end
+		if not okG or type(funcs) ~= "table" then return nil, "getgc failed" end
 
 		local seen, best = {}, nil
 		for i, f in ipairs(funcs) do
@@ -1001,7 +1001,7 @@ local function createCrafter(cfg)
 			if i % 3000 == 0 then task.wait() end
 		end
 		if best then return best.remote, best.name end
-		return nil, "подходящее имя не найдено"
+		return nil, "no suitable name found"
 	end
 
 	task.spawn(function()
@@ -1502,7 +1502,7 @@ do
 
 	function api.goToMachine()
 		if S.busy then return false, "busy" end
-		if tpBusy then return false, "другой телепорт уже идёт" end
+		if tpBusy then return false, "another teleport is already running" end
 		if Library.Shared.IsTradingPlaza then return false, "teleports are disabled in the Trading Plaza" end
 		S.busy, tpBusy = true, true
 		local ok, a, b = pcall(function()
@@ -1521,7 +1521,7 @@ do
 
 	function api.collectNow()
 		if S.busy then return false, "busy" end
-		if tpBusy then return false, "другой телепорт уже идёт" end
+		if tpBusy then return false, "another teleport is already running" end
 		if #readySlots() == 0 then return false, "no pet is ready" end
 		S.busy, tpBusy = true, true
 		local ok, a, b = pcall(runTrip)
@@ -1556,12 +1556,12 @@ do
 	end
 
 	local function findDMRemote()
-		if not getgc then return nil, "getgc недоступен" end
+		if not getgc then return nil, "getgc is not available" end
 		local net = Library.Network
 		local resolver = type(net) == "table" and getResolver(net.Invoke, "_remoteFunction")
-		if not resolver then return nil, "_remoteFunction не найден" end
+		if not resolver then return nil, "_remoteFunction not found" end
 		local okG, funcs = pcall(getgc, false)
-		if not okG or type(funcs) ~= "table" then return nil, "getgc не сработал" end
+		if not okG or type(funcs) ~= "table" then return nil, "getgc failed" end
 		local seen, best = {}, nil
 		for i, f in ipairs(funcs) do
 			if type(f) == "function" then
@@ -1582,7 +1582,7 @@ do
 			if i % 3000 == 0 then task.wait() end
 		end
 		if best then return best.remote, best.name end
-		return nil, "подходящее имя не найдено"
+		return nil, "no suitable name found"
 	end
 
 	task.spawn(function()
@@ -1640,7 +1640,7 @@ do
 
 	local function dmCraftAll()
 		local remote = dmHolder.remote
-		if not remote then return 0, "remote Dark Matter машины не найден" end
+		if not remote then return 0, "Dark Matter machine remote not found" end
 		local n = math.clamp(math.floor(tonumber(_G.AutoDarkMatterPets) or DM_PETS_PER_CRAFT), 1, 6)
 		local used, bad = {}, {}
 		local total, fails = 0, 0
