@@ -88,7 +88,6 @@ local scripts = {
   'Auto/AutoEnchant.lua',
   'Auto/AutoRankRewards.lua',
   'Misc/AntiLag.lua',
-  'Misc/AntiLagDa.lua',
   'Custom/Teams.lua',
   'Custom/PetChanger.lua',
 }
@@ -2438,34 +2437,15 @@ local MiscPage = Window:Page({
 })
 
 --Performance--
+local OptToggles = {}
 local PerfSection = MiscPage:Section({ Name = "Performance", Side = 1, Icon = "https://files.catbox.moe/vrzgdu.png" })
 
 PerfSection:Paragraph({
 	Name = "Boost FPS",
-	Text = "Pick an Anti Lag level and cap your FPS to keep the game smooth."
+	Text = "Turn on only the optimizer parts you need (Coins, Pets, Lighting, World sections) and cap your FPS."
 })
 
 PerfSection:Divider()
-
-PerfSection:Toggle({
-	Name = "Anti Lag",
-	Tooltip = "Lag reduction",
-	Flag = "AntiLag",
-	Default = false,
-	Callback = function(Value)
-		_G.AntiLagEnabled = Value
-	end
-})
-
-PerfSection:Toggle({
-	Name = "Anti Lag 2",
-	Tooltip = "Removes things on map",
-	Flag = "AntiLag2",
-	Default = false,
-	Callback = function(Value)
-		_G.AntiLagEnabled1 = Value
-	end
-})
 
 PerfSection:Toggle({
 	Name = "Disable 3D Render",
@@ -2511,6 +2491,74 @@ PerfSection:Button({
 		end
 	end
 })
+
+PerfSection:Button({
+	Name = "Turn all optimizer parts off",
+	Tooltip = "Switches off every optimizer checkbox below and restores everything",
+	Callback = function()
+		if _G.Optimizer then _G.Optimizer.SetAll(false) end
+		for _, t in pairs(OptToggles) do
+			pcall(function() t:Set(false) end)
+		end
+	end
+})
+
+--Optimizer: Coins / Pets / Lighting / World--
+local PerfIcon = "https://files.catbox.moe/vrzgdu.png"
+
+local function OptToggle(section, name, key, tip)
+	OptToggles[key] = section:Toggle({
+		Name = name,
+		Tooltip = tip,
+		Flag = "Opt_" .. key,
+		Default = false,
+		Callback = function(Value)
+			if _G.Optimizer then _G.Optimizer.Set(key, Value) end
+		end
+	})
+end
+
+local OptCoins = MiscPage:Section({ Name = "Optimizer: Coins", Side = 1, Icon = PerfIcon })
+
+OptToggle(OptCoins, "Remove far coins", "CoinsFar", "Coins farther than the distance below are taken out of the world and come back when you get close")
+
+OptCoins:Slider({
+	Name = "Coin distance",
+	Tooltip = "Coins farther than this many studs are removed",
+	Flag = "OptCoinDistance",
+	Min = 100,
+	Max = 3000,
+	Default = 999,
+	Decimals = 1,
+	Suffix = " studs",
+	Callback = function(Value)
+		if _G.Optimizer then _G.Optimizer.Cfg.CoinDistance = Value end
+	end
+})
+
+OptToggle(OptCoins, "Coin effects off", "CoinFX", "Removes particles and lights on coins and hit/explosion particles")
+OptToggle(OptCoins, "Coin sounds off", "CoinSounds", "Mutes coin hit, chest and destroy sounds")
+
+local OptPets = MiscPage:Section({ Name = "Optimizer: Pets", Side = 1, Icon = PerfIcon })
+
+OptToggle(OptPets, "Hide pets", "HidePets", "Pets become invisible only for you, farming keeps working")
+OptToggle(OptPets, "Hide coin selection FX", "PetSelectionFX", "Hides the circle and dotted line that show which coin a pet targets")
+OptToggle(OptPets, "Disable pet effects", "PetEffects", "More FPS, but it touches an internal game module. Turn it off if something breaks")
+
+local OptLight = MiscPage:Section({ Name = "Optimizer: Lighting", Side = 2, Icon = PerfIcon })
+
+OptToggle(OptLight, "Simple lighting", "Lighting", "No shadows, fog, Atmosphere, Clouds and post effects")
+OptToggle(OptLight, "Simple water & terrain", "Water", "No waves, reflections or terrain decoration")
+OptToggle(OptLight, "Lowest graphics quality", "Quality", "Sets render quality to the minimum")
+
+local OptWorld = MiscPage:Section({ Name = "Optimizer: World", Side = 2, Icon = PerfIcon })
+
+OptToggle(OptWorld, "Clean map", "MapClean", "Removes map decorations and hides service folders (cannons, gates, teleports)")
+OptToggle(OptWorld, "Hide other players", "HideOthers", "Removes other players' characters")
+OptToggle(OptWorld, "Simple materials & textures", "Materials", "SmoothPlastic everywhere, no textures, decals hidden")
+OptToggle(OptWorld, "Particles & lights off", "WorldFX", "Disables particles, trails, beams, fire, smoke and lights in the world")
+OptToggle(OptWorld, "World GUI off", "WorldGui", "Hides billboards and surface GUIs in the world")
+OptToggle(OptWorld, "World sounds off", "WorldSounds", "Mutes all sounds in the world")
 
 --Utility--
 local UtilSection = MiscPage:Section({ Name = "Utility", Side = 2, Icon = "https://files.catbox.moe/f8remu.png" })
