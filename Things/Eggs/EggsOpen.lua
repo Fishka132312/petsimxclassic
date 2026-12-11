@@ -657,7 +657,6 @@ function EggTools.AutoLearn(eggId)
 
 	local remote, err = findGameRemote("Buy Egg")
 	if not remote then
-		warn("[Eggs] AutoLearn failed: " .. tostring(err))
 		return false
 	end
 
@@ -919,13 +918,8 @@ local function affordable(eggId, amount, margin)
 	return nil
 end
 
-local lastRefuseMsg
 local function isMoneyRefusal(msg, eggId, amount)
 	local text = tostring(msg or ""):lower()
-	if text ~= lastRefuseMsg then
-		lastRefuseMsg = text
-		print("[Eggs] server refused: " .. tostring(msg)) -- so you can see the real texts
-	end
 	local a = affordable(eggId, amount)
 	if a == false then return true end
 	for _, w in ipairs(CONFIG.MoneyWords) do
@@ -1163,7 +1157,7 @@ function AutoOpen.Start(eggId, amount)
 				-- the next cycle waits there with the corrected cooldown.
 				task.wait(0.05)
 			else
-				-- Failure: NEVER stop auto-open. Just count it, warn once in a while and retry.
+				-- Failure: NEVER stop auto-open. Just count it, notify once in a while and retry.
 				fails = fails + 1
 				if fails % CONFIG.MaxFailures == 0 then
 					notify("Error (still retrying): " .. tostring(msg))
@@ -1175,8 +1169,7 @@ function AutoOpen.Start(eggId, amount)
 		while AutoOpen.Enabled and AutoOpen.Token == token do
 			local okStep, err = pcall(step)
 			if not okStep then
-				-- unexpected script error: log it, wait and keep going
-				warn("[Eggs] error in auto-open loop (continuing): " .. tostring(err))
+				-- unexpected script error: wait and keep going
 				task.wait(CONFIG.FailDelay)
 			end
 		end
@@ -1380,3 +1373,32 @@ task.spawn(function()
 end)
 
 task.spawn(getLib)
+
+--------------------------------------------------------------------------------
+-- UNLOAD
+-- Re-run: the next copy bumps _G.EggToolsGen (old loops exit by themselves) and stops AutoOpen.
+-- GUI close: env.PetsSignal calls destroy -> same stop + SafeTP boxes are removed after the player is lifted back.
+--------------------------------------------------------------------------------
+local destroyed, sigConn = false, nil
+
+local function destroy()
+	if destroyed then return end
+	destroyed = true
+	if sigConn then pcall(function() sigConn:Disconnect() end) end
+	if _G.EggToolsGen == myGen then _G.EggToolsGen = myGen + 1 end
+	pcall(AutoOpen.Stop)
+	if _G.EggTools == EggTools then _G.EggTools = nil end
+	task.spawn(function()
+		-- AutoOpen.Stop lifts the player out of the box after the cycle ends: remove the boxes only after that
+		local t = os.clock()
+		while AutoOpen.Busy > 0 and os.clock() - t < 6 do task.wait(0.1) end
+		task.wait(0.4)
+		pcall(SafeTP.clear)
+		env.__EggInCycle = false
+	end)
+end
+
+local sig = env.PetsSignal
+if sig and sig.OnClose then
+	sigConn = sig.OnClose(destroy)
+end
