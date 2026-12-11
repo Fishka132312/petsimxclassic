@@ -1,131 +1,114 @@
--- LocalScript: IndexFarm v2 (fix удаления)eeeeeeeee
--- Индекс: обычный пет -> golden (Golden Machine) -> rainbow (Rainbow Machine)
--- Пока открывает яйца, следит за инвентарём и крафтит сам.
---
--- Remote-ы игры меняются при каждом входе, поэтому они ловятся хуком, а не хардкодятся:
---   * яйца: откроешь одно яйцо руками (нужно только если прямой вызов не сработал)
---   * Golden Machine: сделай ОДИН крафт вручную (ОК + подтверждение)
---   * Rainbow Machine: сделай ОДИН крафт вручную
---   * УДАЛЕНИЕ: удали вручную ОДНОГО ненужного пета (корзина -> выбрать пета -> Delete -> подтвердить)
--- Скрипт сам скажет в логе, когда ему нужен какой-то Remote. Фарм при этом НЕ останавливается (кроме яиц/крафта).
---
--- DARK MATTER (необязательно, выключено изначально; включается в GUI: Auto Index -> Targets -> Craft Dark Matter pets):
---   скрипт набирает N одинаковых RAINBOW петов (обычные -> golden -> rainbow), телепортируется в мир Tech к Dark Matter машине,
---   кладёт петов (чем больше N, тем быстрее: 1 пет ~ неделя, максимум ~ 30 минут), возвращается фармить дальше, а когда
---   таймер вышел - снова идёт в Tech и забирает готовых петов. Они попадают в индекс и (если включено) удаляются.
---
--- УПРАВЛЕНИЕ ПЕРЕМЕННОЙ (выключена изначально):
---   _G.AutoIndexFarm = true   -- включить фарм индекса
---   _G.AutoIndexFarm = false  -- выключить (останавливается и ждёт; можно включить снова)
--- Повторный запуск скрипта полностью отключает прошлую копию (пойманные Remote сохраняются).
---
--- НАСТРОЙКИ можно менять из GUI (petsimx.lua -> Auto -> Index Targets / Index Advanced): они пишутся в _G.IndexCfg
--- и применяются на лету. Блок НАСТРОЙКИ ниже - значения по умолчанию.
-
+-- IndexFarm v2 (Auto Index): собирает индекс петов: обычный -> golden (Golden Machine) -> rainbow (Rainbow Machine) -> dark matter (Dark Matter Machine, мир Tech).
+-- Пока открывает яйца, следит за инвентарём, крафтит и удаляет лишних петов; при нехватке валюты фармит монеты петами.
+-- Управление: _G.AutoIndexFarm = true/false (выключена изначально). Клавиши: X - стоп, C - бросить текущую цель.
+-- Настройки: GUI пишет в _G.IndexCfg, X.sync() применяет их на лету; блок НАСТРОЙКИ ниже - значения по умолчанию.
+-- Состояние для GUI: env.__IndexFarm2 (status, needs, plan, dmList, indexProgress, пойманные Remote и т.д.).
+-- Remote-ы игры меняются при каждом входе: ищутся автоматически через Network (_remoteFunction/_remoteEvent), хук __namecall - запасной вариант.
+-- Повторный запуск гасит прошлую копию (RUN_ID; пойманные Remote сохраняются).
+-- Закрытие GUI: env.PetsSignal вызывает state.Destroy (потоки, коннекты, коробка Safe Teleport, подъём игрока наверх).
 local env = (getgenv and getgenv()) or _G
 local KEY, HOOK_KEY, HANDLER_KEY = "__IndexFarm2", "__IndexFarm2Hook_v4", "__IndexFarm2Handler"
 
--- ===== НАСТРОЙКИ =====
-local VARIANTS           = { 1, 2, 3 }  -- порядок: 1 = обычные, 2 = golden, 3 = rainbow (можно { 1 } или { 3 })
-local OPEN_MODE          = 0     -- 0 = авто (максимум, что доступно: 8 > 3 > 1), либо 1 / 3 / 8 вручную
-local DELAY              = 0.4   -- пауза между открытиями (сек)
-local WAIT_EGG_ANIMATION = false -- false = БЫСТРО: не ждать конца анимации яйца перед следующей покупкой (как в авто-опенере). true = ждать анимацию (медленно)
-local FLUSH_INTERVAL    = 2     -- как часто (сек) проверять инвентарь на удаление; раньше проверялось каждый цикл
-local MAX_EXPECTED_OPENS = 3000  -- цели, на которые в среднем нужно больше открытий, пропускаются
-local MIN_CHANCE         = 0     -- минимальный суммарный шанс яйца на пета в % (0 = любой)
-local GOLDEN_PETS        = 6     -- обычных петов на один golden-крафт (минимум 5)
-local RAINBOW_PETS       = 6     -- golden петов на один rainbow-крафт (минимум 5)
-local CRAFT_DELAY        = 0.3   -- пауза после крафта
-local COOLDOWN           = 300   -- на сколько секунд откладывать цель после неудачи
-local USE_GOLDEN_EGGS    = true  -- golden-яйца дают golden пета сразу (без крафта), если так выгоднее
-local SKIP_RARITIES      = {}    -- например { "Secret" } - этих для крафта не трогать
-local CONTINUE_AFTER     = true  -- после получения брать следующую цель
-local MIXED_VARIANTS    = true  -- true = искать недостающих сразу по ВСЕМ вариантам из VARIANTS (обычные, Golden, Rainbow) и брать самую выгодную цель; false = по очереди: сначала все обычные, потом golden...
-local TRAVEL_COST_AREA  = 30    -- штраф к цели за смену области в том же мире (в "эквиваленте открытых яиц"), чтобы скрипт не прыгал без нужды
-local TRAVEL_COST_WORLD = 300   -- штраф за смену МИРА (самая тяжёлая и глючная телепортация)
-local TELEPORT_RETRIES = 10    -- кругов попыток телепорта (в каждом пробуются 3 способа); паузы между кругами короткие
-local BOOTSTRAP		 = true  -- при старте: если не пойманы Remote (яйца/удаление/Golden/Rainbow) - сам телепортирует куда надо и пишет в консоль, что сделать вручную
-local GUIDED_SETUP	= true  -- пошаговая подготовка: скрипт ведёт тебя по шагам (яйцо -> пет на удаление -> golden-яйцо -> удаление -> Golden -> Rainbow) и подсказывает, что нажать. false = старая подготовка
-local BOOTSTRAP_WAIT	= 180   -- сколько секунд ждать твоё ручное действие на каждом шаге подготовки
-local MACHINE_AREA	= "Town" -- область с машинами Golden/Rainbow (если такой области нет - авто: первая область первого мира)
-local MACHINE_FAIL_COOLDOWN = 45 -- сколько секунд не пытаться снова дойти до машины после неудачи (фарм яиц при этом идёт дальше)
-local MACHINE_OFFSET	= 8	 -- на каком расстоянии от машины встаём (студы)
+-- Значения по умолчанию (GUI переопределяет через _G.IndexCfg -> X.sync). VARIANTS: 1 = обычные, 2 = golden, 3 = rainbow; OPEN_MODE: 0 = авто (8 > 3 > 1);
+-- TELEPORT_RETRIES: кругов попыток по 3 способа; QUIET: без подсказок "сделай вручную" и пошаговой подготовки; AUTO_REMOTES: Remote ищутся сами при старте;
+-- DELETE_* и KEEP_*: авто-удаление касается ТОЛЬКО петов, выпавших за этот запуск; KEEP_* и MIN_PETS_LEFT защищают ценных петов.
+local VARIANTS           = { 1, 2, 3 }
+local OPEN_MODE          = 0
+local DELAY              = 0.4
+local WAIT_EGG_ANIMATION = false
+local FLUSH_INTERVAL    = 2
+local MAX_EXPECTED_OPENS = 3000
+local MIN_CHANCE         = 0
+local GOLDEN_PETS        = 6
+local RAINBOW_PETS       = 6
+local CRAFT_DELAY        = 0.3
+local COOLDOWN           = 300
+local USE_GOLDEN_EGGS    = true
+local SKIP_RARITIES      = {}
+local CONTINUE_AFTER     = true
+local MIXED_VARIANTS    = true
+local TRAVEL_COST_AREA  = 30
+local TRAVEL_COST_WORLD = 300
+local TELEPORT_RETRIES = 10
+local BOOTSTRAP		 = true
+local GUIDED_SETUP	= true
+local BOOTSTRAP_WAIT	= 180
+local MACHINE_AREA	= "Town"
+local MACHINE_FAIL_COOLDOWN = 45
+local MACHINE_OFFSET	= 8
 
--- Dark Matter (вся логика лежит в таблице DM, чтобы не раздувать число локальных переменных файла)
+-- Dark Matter: ENABLED - включено ли; PETS - rainbow петов за раз; AREA - область машины (nil = авто, мир Tech); DELETE - удалять забранных скриптом dm петов после засчёта в индекс
+-- (петы, лежавшие в машине до запуска, не удаляются никогда); USE_OWN - для крафтов брать и петов из инвентаря; FIRST - dm цели идут первыми, самые дешёвые вперёд;
+-- claims - ожидающие записи "наших" dm петов после Redeem (см. DM.collect / DM.harvest). Вся логика в таблице DM, чтобы не раздувать число локальных переменных.
 local DM = {
-	ENABLED = false, -- крафтить Dark Matter петов для индекса (GUI: Auto Index -> Targets)
-	PETS    = 6,     -- rainbow петов в Dark Matter машину за раз
-	AREA    = nil,   -- область с Dark Matter машиной; nil = авто (мир Tech). Если авто не нашло - впиши имя области, например "Tech Spawn"
-	DELETE  = true,  -- удалять Dark Matter петов, которых скрипт забрал из машины, как только они засчитаны в индекс (ТВОИ петы, лежавшие в машине до запуска, не удаляются никогда)
-	USE_OWN = true,  -- true = для всех крафтов (Golden, Rainbow, Dark Matter) берём и петов из инвентаря; false = только выбитых/скрафченных в этот запуск
-	FIRST   = true,  -- Dark Matter цели идут В ПЕРВУЮ ОЧЕРЕДЬ, самые лёгкие (дешёвые) первыми: машина варит в фоне, пока фармятся остальные цели (GUI: Auto Index -> Targets)
-	FAIL_COOLDOWN = 60, -- сек. не пытаться снова после неудачи
+	ENABLED = false,
+	PETS    = 6,
+	AREA    = nil,
+	DELETE  = true,
+	USE_OWN = true,
+	FIRST   = true,
+	FAIL_COOLDOWN = 60,
 	cache = {},
-	claims = {}, -- ожидающие записи: какие новые Dark Matter петы после Redeem считать "нашими" (см. DM.collect / DM.harvest)
+	claims = {},
 }
 
--- автопоиск Remote (без телепорта к яйцу и без ручных действий)
-local AUTO_REMOTES      = true  -- true = Remote яиц/удаления/Golden/Rainbow/монет ищутся сами при старте (через Network). Хук остаётся запасным вариантом
-local QUIET             = true  -- true = никаких уведомлений/подсказок "сделай вручную" и никакой пошаговой подготовки с телепортами (если какой-то Remote не нашёлся - только запись в консоль). false = как раньше
+local AUTO_REMOTES      = true
+local QUIET             = true
 
--- удаление ненужных петов (ТОЛЬКО тех, что выпали из яиц за этот запуск скрипта)
-local DELETE_JUNK        = true  -- включить авто-удаление
-local DRY_RUN            = false -- true = только писать в лог, что удалил бы
-local DELETE_BATCH       = 10    -- удалять пачкой, когда набралось столько ненужных
-local DELETE_MAX         = 50    -- максимум петов за один проход удаления (защита)
-local MIN_PETS_LEFT      = 20    -- если после удаления в инвентаре останется меньше - НЕ удаляем (защита)
-local KEEP_RARITIES      = { "Mythical", "Mythic", "Secret", "Event", "Exclusive" } -- эти редкости не удаляем никогда (Mythic/Mythical защищены всегда, даже если пет просто выбит или скрафчен)
-local KEEP_SHINY         = true  -- shiny петов не удаляем
-local KEEP_EXTRA_COPIES  = 4     -- запас копий сверх нужного для крафта
+local DELETE_JUNK        = true
+local DRY_RUN            = false
+local DELETE_BATCH       = 10
+local DELETE_MAX         = 50
+local MIN_PETS_LEFT      = 20
+local KEEP_RARITIES      = { "Mythical", "Mythic", "Secret", "Event", "Exclusive" }
+local KEEP_SHINY         = true
+local KEEP_EXTRA_COPIES  = 4
 local STOP_KEY           = Enum.KeyCode.X
-local SKIP_KEY           = Enum.KeyCode.C  -- бросить текущую цель и перейти на СЛУЧАЙНУЮ другую нужную
-local STOP_ON_MOVE       = true  -- true = если сам пошёл персонажем, фарм выключается (как раньше); false = не реагировать на движение
+local SKIP_KEY           = Enum.KeyCode.C
+local STOP_ON_MOVE       = true
 
--- фарм валюты: если на яйцо не хватает - идём в лучшую область нужного мира, бьём монеты петами и копим
+-- Фарм валюты, когда на яйцо не хватает: идём в лучшую область нужного мира (ANY_WORLD - валюты, падающие в любом мире: берём лучшую область всей игры),
+-- бьём монеты петами и копим MIN_OPENS..MAX_OPENS открытий яйца. Остальное - таймауты и параметры боя с монетами (из Farm.lua).
 local CURRENCY_FARM = {
 	ENABLED      = true,
-	ANY_WORLD    = { ["Halloween Candy"] = true }, -- валюты, которые падают В ЛЮБОМ мире: для них берём лучшую область всей игры
-	MIN_OPENS    = 20,    -- копить минимум на столько открытий яйца (чтобы не бегать туда-сюда)
-	MAX_OPENS    = 400,   -- потолок запаса: на сколько открытий копить максимум
-	BUFFER       = 1.5,   -- запас к ожидаемому числу открытий
-	MAX_TIME     = 1200,  -- сек: после этого возвращаемся к яйцам, если хватает хотя бы на 1 открытие
-	GIVE_UP_TIME = 3600,  -- сек: если за это время не набралось даже на 1 яйцо - цель откладывается
-	STAGNATION   = 60,    -- сек без роста валюты -> область считается плохой, пробуем следующую
-	AREA_BAD_COOLDOWN = 900, -- сек не возвращаться в «плохую» область
-	COINS_WAIT   = 10,    -- сек ждать монеты после телепорта
-	LEARN_WAIT   = 180,   -- сек ждать, пока ты кликнешь по монете (для поимки Remote-ов)
-	-- параметры боя с монетами (из Farm.lua)
-	-- какую монету бить: после замера урона петов берём самую «толстую», которую петы ломают за MAX_BREAK_TIME сек
-	CENTER_TP      = true,  -- при нехватке валюты вставать не у точки телепорта, а в ЦЕНТР области (по монетам)
-	CENTER_SETTLE  = 6,     -- сек ждать, пока подгрузятся монеты области, прежде чем считать центр
+	ANY_WORLD    = { ["Halloween Candy"] = true },
+	MIN_OPENS    = 20,
+	MAX_OPENS    = 400,
+	BUFFER       = 1.5,
+	MAX_TIME     = 1200,
+	GIVE_UP_TIME = 3600,
+	STAGNATION   = 60,
+	AREA_BAD_COOLDOWN = 900,
+	COINS_WAIT   = 10,
+	LEARN_WAIT   = 180,
+	CENTER_TP      = true,
+	CENTER_SETTLE  = 6,
 	BEST_COIN      = true,
-	TP_TO_COIN     = true,  -- телепортировать игрока к выбранной монете (false = стоять на месте)
-	MAX_BREAK_TIME = 40,    -- сек: дольше этого монету «лучшей» не считаем
-	MAX_COIN_TIME  = 120,   -- сек на одну монету, потом бросаем её
-	TOUGH_COOLDOWN = 600,   -- сек не трогать слишком крепкую монету
-	TP_OFFSET = 6, TP_TOLERANCE = 6, TP_MIN_INTERVAL = 1.5, TP_SETTLE = 0.4, -- отступ от монеты (+ её радиус), пауза между телепортами, пауза перед назначением петов
+	TP_TO_COIN     = true,
+	MAX_BREAK_TIME = 40,
+	MAX_COIN_TIME  = 120,
+	TOUGH_COOLDOWN = 600,
+	TP_OFFSET = 6, TP_TOLERANCE = 6, TP_MIN_INTERVAL = 1.5, TP_SETTLE = 0.4,
 	NEAR_RADIUS = 9999, PETS_PER_COIN = 2, ASSIGN_INTERVAL = 1.0, HIT_INTERVAL = 0.5, SEND_DELAY = 0.05,
 	TRAVEL_GRACE = 20, STUCK_TIMEOUT = 10, MAX_ASSIGN_TIME = 30, REJECT_COOLDOWN = 25, MAX_HITS = 60,
 }
--- ======================
 
--- ===== НАСТРОЙКИ ИЗ GUI =====
--- petsimx.lua пишет выбор в _G.IndexCfg, X.sync() копирует его в переменные выше (на лету, без перезапуска).
--- Если GUI ничего не менял - работают значения из блока НАСТРОЙКИ.
+-- Настройки из GUI (X.sync копирует _G.IndexCfg): Priority = easy | rare | cheap | random | order; EggMode = chance | cheap | value | order;
+-- MaxChance / MaxPricePct - ограничения на яйца; allowed = nil (любые редкости) или { [редкость] = true }; RELAX - если целей нет, пробуем цели тяжелее лимита Max eggs per pet.
 local X = {
-	Priority  = "easy",   -- какую цель брать первой: "easy" (самые лёгкие) | "rare" (самые редкие) | "cheap" (яйца подешевле) | "random"
-	EggMode   = "chance", -- какое яйцо выбирать для пета: "chance" (максимальный шанс) | "cheap" (самое дешёвое) | "value" (дешевле всего в сумме)
-	MaxChance = 100,      -- не брать яйца, где шанс этого пета больше N % (100 = любые; ниже = только редкие дропы)
-	MaxPricePct = 100,    -- не покупать яйца дороже N % от твоей валюты этого мира (100 = любые, на которые хватает)
-	allowed   = nil,      -- nil = любые редкости; иначе { [редкость] = true } - только эти петы становятся целями
+	Priority  = "easy",
+	EggMode   = "chance",
+	MaxChance = 100,
+	MaxPricePct = 100,
+	allowed   = nil,
 	lastV     = nil,
-	RELAX     = true,    -- если целей нет, пробуем цели ТЯЖЕЛЕЕ лимита Max eggs per pet (вместо ожидания Dark Matter)
-	RELAX_OPENS = 1000000, -- потолок для такого запасного режима (среднее число яиц на пета)
+	RELAX     = true,
+	RELAX_OPENS = 1000000,
 	relax     = false,
 }
 _G.IndexCfg = _G.IndexCfg or {}
 
--- вызов с таймаутом: если сервер не ответил, не висим вечно. Возвращает то же, что table.pack(pcall(...))
+-- вызов с таймаутом: возвращает table.pack(pcall(...)); если сервер не ответил - { false, "timeout" }
 function X.timed(sec, fn, ...)
 	local args, res = table.pack(...), nil
 	task.spawn(function()
@@ -134,22 +117,25 @@ function X.timed(sec, fn, ...)
 	local t0 = os.clock()
 	while not res and os.clock() - t0 < sec do task.wait(0.05) end
 	if not res then
-		warn("[IndexFarm] сервер не ответил за " .. sec .. " сек")
 		return table.pack(false, "timeout")
 	end
 	return res
 end
 
--- выключаем старую копию, но сохраняем пойманные Remote
 local prev = env[KEY]
 local prevWasRunning = prev and prev.running
 if prev then
-	prev.active, prev.running = false, false
-	-- прошлая копия перестаёт работать: оба её потока (управляющий и основной) останавливаются
-	if prev.thread then pcall(task.cancel, prev.thread) end
-	if prev.mainThread then pcall(task.cancel, prev.mainThread) end
-	for _, c in ipairs(prev.connections) do pcall(function() c:Disconnect() end) end
+	if prev.Destroy then
+		pcall(prev.Destroy)
+	else
+		prev.active, prev.running = false, false
+		if prev.thread then pcall(task.cancel, prev.thread) end
+		if prev.mainThread then pcall(task.cancel, prev.mainThread) end
+		for _, c in ipairs(prev.connections) do pcall(function() c:Disconnect() end) end
+	end
 end
+local RUN_ID = (env.__IndexFarm2Run or 0) + 1
+env.__IndexFarm2Run = RUN_ID
 
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
@@ -413,28 +399,33 @@ do
 		end
 	end)
 	_G[gk] = { c1, c2 }
+	SafeTP.conns = { c1, c2 }
 end
-
 
 local Library = require(RS:WaitForChild("Framework"):WaitForChild("Library"))
 while not Library.Loaded do RunService.Heartbeat:Wait() end
+if env.__IndexFarm2Run ~= RUN_ID then
+	for _, c in ipairs(SafeTP.conns or {}) do pcall(function() c:Disconnect() end) end
+	SafeTP.clear()
+	return
+end
 
 local Dir = Library.Directory
 local HC = Library.Shared.IsHardcore
 
--- если прошлую копию оборвали посреди работы - снимаем флаги, которые она могла оставить включёнными
 if prevWasRunning then
 	Library.Variables.UsingMachine = false
 	Library.Variables.Teleporting = false
 end
 
--- переменная управления: выключена изначально
 _G.AutoIndexFarm = false
 
 local function remoteOk(r)
 	return typeof(r) == "Instance" and r.Parent ~= nil
 end
 
+-- state: active / running - жизнь скрипта и основной цикл; eggRemote, goldRemote, ... - пойманные Remote (переносятся из прошлой копии); log - журнал для GUI;
+-- dmOurs - слоты Dark Matter машины, в которые положил петов этот скрипт (остальное твоё); skippedKeys - цели, скипнутые кнопкой/клавишей (до перезапуска Auto Index).
 local state = {
 	active = true, running = false, connections = {},
 	eggRemote = prev and remoteOk(prev.eggRemote) and prev.eggRemote or nil,
@@ -447,19 +438,18 @@ local state = {
 	deleteRemote = prev and remoteOk(prev.deleteRemote) and prev.deleteRemote or nil,
 	coinRF = prev and remoteOk(prev.coinRF) and prev.coinRF or nil,
 	coinRE = prev and remoteOk(prev.coinRE) and prev.coinRE or nil,
-	log = prev and prev.log or {}, -- журнал действий для GUI (последние ~30)
-	dmOurs = prev and prev.dmOurs or {}, -- подписи слотов Dark Matter машины, в которые положил петов этот скрипт (всё остальное в машине - твоё)
+	log = prev and prev.log or {},
+	dmOurs = prev and prev.dmOurs or {},
 	deleteDirectFailed = false,
 	deleteHintAt = 0,
 	skipRequested = false,
-	skippedKeys = {}, -- цели, скипнутые кнопкой / клавишей: не берутся до перезапуска Auto Index
+	skippedKeys = {},
 	tpBusy = false,
 	pinned = nil,
 	lastEgg = nil,
 }
 env[KEY] = state
 
--- ===== статус для GUI (da1.lua читает env.__IndexFarm2: status, needs, indexProgress, Remote-ы) =====
 local function setStatus(text, isPrompt)
 	state.status = text
 	state.promptActive = isPrompt and true or false
@@ -479,37 +469,28 @@ local function logEvent(text)
 	end
 end
 
--- снять "ACTION NEEDED" после того, как ожидание ручного действия закончилось
 local function clearPrompt(text)
 	if state.promptActive then setStatus(text or "Continuing...") end
 end
 
--- on-screen notification (English only)
 local function notify(text, dur)
 	pcall(function()
 		game:GetService("StarterGui"):SetCore("SendNotification", { Title = "IndexFarm", Text = text, Duration = dur or 12 })
 	end)
 end
 
--- подсказки про ручное действие для поимки Remote: при QUIET = true молчат
 local function helpNotify(text, dur)
 	if QUIET then return end
 	notify(text, dur)
 end
 
--- notification + GUI status: the script is waiting for a manual action
 local function prompt(text)
 	helpNotify(text, 12)
 	setStatus("ACTION NEEDED: " .. text, true)
 end
 
--- ===== АВТОПОИСК REMOTE (без телепортов, без ручных действий) =====
--- Игра переименовывает ремоуты, а настоящие имена хранит в кэше Library.Network. У Network.Invoke / Network.Fire
--- среди upvalue есть помощники _remoteFunction(name) / _remoteEvent(name): они возвращают настоящий ремоут по имени
--- и не проходят античит-проверку. Известные имена пробуем напрямую, Golden/Rainbow ещё ищем по константам в GC.
--- Сам Library.Network.Invoke для этого НЕ вызывается.
 local autoRemotes
-do -- отдельный блок, чтобы не раздувать число локальных переменных файла (лимит 200)
+do
 local function dbgName(f)
 	local n
 	local okN, r = pcall(function() return debug.info(f, "n") end)
@@ -531,7 +512,6 @@ local function findHelper(carrier, wantName)
 	return nil
 end
 
--- вызов помощника с таймаутом: неизвестное имя может не вернуть nil, а зависнуть
 local function safeResolve(helper, name)
 	local result, done = nil, false
 	local th = task.spawn(function()
@@ -562,7 +542,6 @@ local function badName(name)
 	return false
 end
 
--- константы-строки всех функций GC, подходящих под фильтр
 local function scanStrings(funcFilter, strFilter)
 	if not getgc or not debug.getconstants then return {} end
 	local okG, funcs = pcall(getgc, false)
@@ -585,7 +564,6 @@ local function scanStrings(funcFilter, strFilter)
 	return out
 end
 
--- Golden/Rainbow: функция, которая ставит Variables.UsingMachine и вызывает Network.Invoke("<имя>", ...)
 local function scanMachine(helper, word)
 	local names = scanStrings(function(cons)
 		for _, c in pairs(cons) do
@@ -632,7 +610,6 @@ autoRemotes = function()
 	local rfHelper = findHelper(net.Invoke, "_remoteFunction")
 	local reHelper = findHelper(net.Fire, "_remoteEvent")
 	if not (rfHelper or reHelper) then
-		warn("[IndexFarm] автопоиск Remote: помощник _remoteFunction/_remoteEvent не найден (нужен debug.getupvalues/debug.info)")
 		return
 	end
 
@@ -646,20 +623,17 @@ autoRemotes = function()
 		end
 	end
 
-	-- яйца
 	if not remoteOk(state.eggRemote) then
 		local r, n = nil, nil
 		if rfHelper then r, n = resolveFirst(rfHelper, { "Buy Egg" }, "RemoteFunction") end
 		mark("eggRemote", r, n)
 		if r then state.eggMethod = "InvokeServer" end
 	end
-	-- удаление петов
 	if state.needs.delete and not remoteOk(state.deleteRemote) then
 		local r, n = nil, nil
 		if rfHelper then r, n = resolveFirst(rfHelper, { "Delete Several Pets" }, "RemoteFunction") end
 		mark("deleteRemote", r, n)
 	end
-	-- машины
 	if state.needs.golden and not remoteOk(state.goldRemote) then
 		local r, n = nil, nil
 		if rfHelper then
@@ -676,7 +650,6 @@ autoRemotes = function()
 		end
 		mark("rainbowRemote", r, n)
 	end
-	-- Dark Matter машина: Convert To Dark Matter / Redeem All Dark Matter Pets / Redeem Dark Matter Pet
 	if state.needs.darkmatter and rfHelper then
 		for _, d in ipairs({
 			{ "dmConvRemote", "Convert To Dark Matter" },
@@ -689,7 +662,6 @@ autoRemotes = function()
 			end
 		end
 	end
-	-- монеты
 	if state.needs.coin and not (remoteOk(state.coinRF) and remoteOk(state.coinRE)) then
 		local rf, re, rfN, reN = nil, nil, nil, nil
 		if rfHelper and not remoteOk(state.coinRF) then rf, rfN = resolveFirst(rfHelper, { "Join Coin" }, "RemoteFunction") end
@@ -704,9 +676,8 @@ autoRemotes = function()
 		if not remoteOk(state.coinRE) then mark("coinRE", re, reN) end
 	end
 
-	print("[IndexFarm] автопоиск Remote: найдено [" .. table.concat(found, ", ") .. "] не найдено [" .. table.concat(missing, ", ") .. "]")
 end
-end -- do
+end
 
 local VARIANT_EN = { "normal", "golden", "rainbow", "dark matter" }
 
@@ -715,7 +686,6 @@ function X.refreshNeeds()
 		for _, x in ipairs(VARIANTS) do if x == v then return true end end
 		return false
 	end
-	-- какие Remote-ы вообще нужны при текущих настройках (GUI показывает только их)
 	state.needs = {
 		delete  = (DELETE_JUNK and not DRY_RUN) and true or false,
 		golden  = (hasVar(2) or hasVar(3) or DM.ENABLED) and true or false,
@@ -731,7 +701,6 @@ if Library.Shared.IsTradingPlaza then
 	return
 end
 
--- ===== вспомогательное =====
 local isExec = isexecutorclosure or checkclosure or function() return false end
 local GC
 
@@ -758,14 +727,13 @@ end
 local function stop(reason)
 	setStatus("Stopped: " .. tostring(reason))
 	state.running = false
-	_G.AutoIndexFarm = false -- otherwise the control thread would immediately turn the farm back on
+	_G.AutoIndexFarm = false
 end
 
 local cooldown = {}
 local function isCooling(k) return (cooldown[k] or 0) > os.clock() end
 local function coolDown(k, sec) cooldown[k] = os.clock() + (sec or COOLDOWN) end
 
--- скип цели: больше не берём её, пока Auto Index не выключат и не включат заново
 function X.skipTarget(t)
 	if not (t and t.key) then return end
 	if not state.skippedKeys[t.key] then
@@ -777,7 +745,6 @@ function X.skipTarget(t)
 	if DM and DM.focusId == t.petId and t.variant == 4 then DM.focusId = nil end
 end
 
--- анти-АФК
 do
 	local ok, VU = pcall(function() return game:GetService("VirtualUser") end)
 	if ok and VU then
@@ -789,7 +756,6 @@ end
 
 table.insert(state.connections, player.CharacterAdded:Connect(function() state.lastEgg, state.lastArea, state.atMachine = nil, nil, nil end))
 
--- ===== телепорт =====
 local function findTeleportFn()
 	if getsenv then
 		for _, d in ipairs(player.PlayerScripts:GetDescendants()) do
@@ -812,7 +778,7 @@ local function manualTeleport(area)
 	local a = Dir.Areas[area]
 	if not a then return false, "Unknown area!" end
 	if not (WC.HasAccess(a.world) and WC.HasArea(area) and WC.HasTeleport(area)) then
-		return false, "Нет доступа к миру/области или не куплен телепорт"
+		return false, "No access to the world/area or the teleport is not bought"
 	end
 	if WC.Get() ~= a.world and not WC.Load(a.world) then
 		return false, "World failed to load!"
@@ -842,12 +808,6 @@ if not TeleportFn then
 	TeleportFn = manualTeleport
 end
 
--- ===== телепорт между мирами =====
--- Смена мира делается через WorldCmds.Load внутри функции игры. Если вызывать её из потока executor,
--- игра может отклонять внутренние сетевые вызовы (как с яйцами), и мир не меняется.
--- Поэтому пробуем по очереди 3 способа и каждый раз ПРОВЕРЯЕМ, что мир реально сменился:
---   1) функция Teleport игры;  2) нажатие кнопки области в окне Teleport (выполняется в контексте игры);
---   3) Force Teleport (локальный BindableFunction игры).
 local function curWorld()
 	local ok, w = pcall(Library.WorldCmds.Get)
 	return ok and w or nil
@@ -860,7 +820,6 @@ local function arrived(area)
 	return ok and typeof(map) == "Instance" and map.Parent ~= nil and map:FindFirstChild("Teleports") ~= nil
 end
 
--- можно ли сейчас телепортироваться (не идёт анимация яйца, игра разрешает действия)
 local function canAct()
 	local oe = Library.Variables.OpeningEgg
 	if oe and oe > 0 then return false end
@@ -869,7 +828,6 @@ local function canAct()
 	return true
 end
 
--- ждём, пока можно действовать (яйца открываются быстро, поэтому перед телепортом даём анимации закончиться)
 local function waitCanAct(sec)
 	local t0 = os.clock()
 	while state.running and not canAct() and os.clock() - t0 < sec do
@@ -877,8 +835,6 @@ local function waitCanAct(sec)
 	end
 end
 
--- ждём окончания телепорта/загрузки мира и появления персонажа
--- если телепорт даже не начался (игра отказала) - не ждём весь таймаут, а сразу возвращаем false для новой попытки
 local function waitArrived(area, sec)
 	local t0 = os.clock()
 	local started = false
@@ -902,7 +858,7 @@ local function viaGame(area)
 	local r = X.timed(40, TeleportFn, area)
 	local ok, success, msg = r[1], r[2], r[3]
 	if not ok then
-		Library.Variables.Teleporting = false -- функция игры упала и оставила флаг включённым
+		Library.Variables.Teleporting = false
 		return false, tostring(success)
 	end
 	if not success then return false, tostring(msg) end
@@ -913,7 +869,7 @@ local function viaUI(area)
 	local gui = Library.GUI and Library.GUI.Teleport
 	local holder = gui and gui.Holder
 	local btn = holder and holder:FindFirstChild(area)
-	if not btn then return false, "кнопка области «" .. area .. "» не найдена в окне телепортов" end
+	if not btn then return false, "area button '" .. area .. "' not found in the teleport window" end
 	local fired = false
 	if firesignal then fired = pcall(firesignal, btn.Activated) end
 	if not fired and getconnections then
@@ -924,7 +880,7 @@ local function viaUI(area)
 			end
 		end
 	end
-	if not fired then return false, "firesignal/getconnections недоступны в этом executor" end
+	if not fired then return false, "firesignal/getconnections are not available in this executor" end
 	task.wait(0.6)
 	return true
 end
@@ -932,7 +888,7 @@ end
 local function viaForce(area)
 	local a = Dir.Areas[area]
 	if not (a and Library.WorldCmds.HasAccess(a.world) and Library.WorldCmds.HasArea(area)) then
-		return false, "нет доступа к области"
+		return false, "no access to the area"
 	end
 	local r = X.timed(20, Library.Network.Invoke, "Force Teleport", area)
 	local ok, res, msg = r[1], r[2], r[3]
@@ -941,9 +897,10 @@ local function viaForce(area)
 	return true
 end
 
+-- способы телепорта по порядку; успех = мир реально сменился и персонаж приземлился
 local TELEPORT_STRATEGIES = {
-	{ "функция игры", viaGame },
-	{ "кнопка в окне Teleport", viaUI },
+	{ "game function", viaGame },
+	{ "Teleport window button", viaUI },
 	{ "Force Teleport", viaForce },
 }
 
@@ -953,7 +910,6 @@ local function rootPos()
 	return root and root.Position or nil
 end
 
--- позиция площадки телепорта области на текущей карте (куда игра ставит персонажа)
 local function areaPadPos(area)
 	local ok, map = pcall(Library.WorldCmds.GetMap)
 	if not (ok and typeof(map) == "Instance") then return nil end
@@ -965,9 +921,6 @@ local function areaPadPos(area)
 	return nil
 end
 
--- Ждём, пока игра РЕАЛЬНО перенесёт персонажа в новую область и он перестанет двигаться.
--- Раньше прятались сразу после arrived(), а внутри одного мира arrived() верен ещё ДО переноса:
--- персонажа опускали на старом месте, а потом игра ставила его на поверхность новой области.
 local function waitLanded(area, startPos, sec)
 	local t0 = os.clock()
 	local lastP, stableSince = nil, nil
@@ -1002,11 +955,10 @@ end
 function X.safeTeleportInner(area)
 	local lastErr = "unknown"
 	for attempt = 1, TELEPORT_RETRIES do
-		if not state.running then return false, "остановлено" end
+		if not state.running then return false, "stopped" end
 		for i, st in ipairs(TELEPORT_STRATEGIES) do
-			if not state.running then return false, "остановлено" end
-			waitCanAct(20) -- анимация яйца / запрет действий: ждём только пока это реально мешает
-			-- отпускаем из старой коробки, чтобы удержание не тянуло персонажа назад во время телепорта игры
+			if not state.running then return false, "stopped" end
+			waitCanAct(20)
 			pcall(SafeTP.release)
 			local startPos = rootPos()
 			local okS, errS = st[2](area)
@@ -1015,17 +967,16 @@ function X.safeTeleportInner(area)
 				SafeTP.ensureSunk(2)
 				return true
 			end
-			errS = tostring(errS or "телепорт не начался / мир не загрузился")
+			errS = tostring(errS or "teleport did not start / world did not load")
 			lastErr = st[1] .. ": " .. errS
 			if errS:find("do not have access", 1, true) or errS:find("do not own", 1, true)
-				or errS:find("Unknown area", 1, true) or errS:find("нет доступа", 1, true) then
+				or errS:find("Unknown area", 1, true) or errS:find("no access", 1, true) then
 				return false, lastErr
 			end
 			if errS:find("already teleporting", 1, true) then
 				if attempt >= 3 then Library.Variables.Teleporting = false end
 				break
 			end
-			-- игра сейчас не даёт действовать: другие способы не помогут, ждём и пробуем заново
 			if errS:find("Cannot perform actions", 1, true) or errS:find("right now", 1, true) then
 				break
 			end
@@ -1035,9 +986,6 @@ function X.safeTeleportInner(area)
 	return false, lastErr
 end
 
--- ===== машины Golden / Rainbow (стоят в первом мире, область Town) =====
--- Из любого другого мира скрипт сам телепортирует в область машин, находит там модель и подходит к ней.
--- Крафт без подхода к машине НЕ делается: если дойти не вышло, цель продолжает фармиться яйцами, а крафт повторяется позже.
 local machineCache, machineFail = {}, {}
 
 local function machinePos(inst)
@@ -1055,7 +1003,6 @@ local function areaUsable(an)
 	return ok and res and true or false
 end
 
--- область, где стоят машины: MACHINE_AREA -> "Town" -> авто (самая первая область первого мира)
 local function machineArea()
 	local pick
 	if MACHINE_AREA and areaUsable(MACHINE_AREA) then
@@ -1079,9 +1026,6 @@ local function machineArea()
 	return pick
 end
 
--- области, где может стоять Dark Matter машина, от самой вероятной:
---   1) области МИРА Tech (ищем по названию мира, а не области: иначе выбирается область-портал "Tech ..." в стартовом мире),
---   2) область с "tech" в названии, 3) область с Golden/Rainbow машинами. Итого не больше 4
 local function dmAreaCandidates(filter, limit)
 	local list = {}
 	for an, a in pairs(Dir.Areas) do
@@ -1116,7 +1060,6 @@ function DM.areaList()
 		local names = {}
 		for wn in pairs(Dir.Worlds) do names[#names + 1] = tostring(wn) end
 		table.sort(names)
-		warn("[IndexFarm] Dark Matter: область машины не найдена. Миры игры: " .. table.concat(names, ", ") .. ". Впиши нужную область в DM.AREA")
 	end
 	return out
 end
@@ -1129,7 +1072,6 @@ function DM.area()
 	return DM.areaList()[1]
 end
 
--- мы сейчас в том мире, где стоит машина? (kind = "darkmatter" -> мир Tech, иначе мир Golden/Rainbow машин)
 local function inMachineWorld(kind)
 	local mArea = (kind == "darkmatter") and DM.area() or machineArea()
 	local a = mArea and Dir.Areas[mArea]
@@ -1147,7 +1089,6 @@ local function findMachine(kind)
 	if cached and cached.Parent and cached:IsDescendantOf(workspace) then return cached end
 	machineCache[kind] = nil
 
-	-- точный путь из игры (Dark Matter Machine Animation.lua): <карта мира>.Interactive["Dark Matter Machine"]
 	do
 		local okE, mapE = pcall(Library.WorldCmds.GetMap)
 		local inter = okE and typeof(mapE) == "Instance" and mapE:FindFirstChild("Interactive")
@@ -1212,15 +1153,14 @@ end
 -- телепорт к машине: kind = "golden" | "rainbow". Возвращает true | false, причина
 local function goToMachineRaw(kind)
 	local mArea = (kind == "darkmatter") and DM.area() or machineArea()
-	if not mArea then return false, (kind == "darkmatter") and "не нашёл область мира Tech (впиши имя в DM.AREA)" or "не нашёл область с машинами" end
+	if not mArea then return false, (kind == "darkmatter") and "Tech world area not found (set DM.AREA)" or "no area with machines found" end
 	local mWorld = Dir.Areas[mArea].world
 
-	-- уже стоим у этой машины в нужном мире
 	if state.atMachine == kind and inMachineWorld(kind)
 		and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
 		return true
 	end
-	if (machineFail[kind] or 0) > os.clock() then return false, "машина недоступна (повторю позже)" end
+	if (machineFail[kind] or 0) > os.clock() then return false, "machine unavailable (will retry later)" end
 	setStatus("Going to the " .. (kind == "golden" and "Golden" or (kind == "darkmatter" and "Dark Matter" or "Rainbow")) .. " Machine")
 
 	local function fail(msg)
@@ -1229,23 +1169,20 @@ local function goToMachineRaw(kind)
 		return false, msg
 	end
 
-	-- 1) мы не в мире машин (яйцо в другом мире) -> сначала телепорт в Town
 	local teleported = false
 	if not inMachineWorld(kind) then
 		local ok, err = safeTeleport(mArea)
-		if not ok then return fail("телепорт в «" .. mArea .. "» не удался: " .. tostring(err)) end
+		if not ok then return fail("teleport to '" .. mArea .. "' failed: " .. tostring(err)) end
 		teleported = true
 		if not inMachineWorld(kind) then
-			return fail("после телепорта мир не сменился (сейчас: " .. tostring(curWorld()) .. ")")
+			return fail("the world did not change after the teleport (now: " .. tostring(curWorld()) .. ")")
 		end
 	end
 
-	-- 2) ищем модель машины
 	local inst = findMachine(kind)
 	if not inst and not teleported then
-		-- мы в нужном мире, но не рядом с машинами (карта могла не подгрузиться) - телепорт в область машин
 		local ok, err = safeTeleport(mArea)
-		if not ok then return fail("телепорт в «" .. mArea .. "» не удался: " .. tostring(err)) end
+		if not ok then return fail("teleport to '" .. mArea .. "' failed: " .. tostring(err)) end
 		teleported = true
 	end
 	local t0 = os.clock()
@@ -1255,11 +1192,10 @@ local function goToMachineRaw(kind)
 	end
 	if not inst then
 		local names = listMachineNames()
-		return fail("модель машины не найдена. Похожие объекты: " ..
-			(#names > 0 and table.concat(names, "; ") or "нет"))
+		return fail("machine model not found. Similar objects: " ..
+			(#names > 0 and table.concat(names, "; ") or "none"))
 	end
 
-	-- 3) подходим к машине
 	local char = player.Character or player.CharacterAdded:Wait()
 	local root = char:WaitForChild("HumanoidRootPart")
 	local pos = machinePos(inst)
@@ -1269,7 +1205,7 @@ local function goToMachineRaw(kind)
 	task.wait(0.5)
 
 	state.atMachine = kind
-	state.lastEgg = nil          -- чтобы после крафта скрипт вернулся к яйцу
+	state.lastEgg = nil
 	state.lastArea = mArea
 	state.lastWorld = mWorld
 	return true
@@ -1278,7 +1214,7 @@ end
 local function goToMachine(kind)
 	local ok, err
 	if kind == "darkmatter" and not (DM.AREA and areaUsable(DM.AREA)) then
-		if (machineFail[kind] or 0) > os.clock() then return false, "машина недоступна (повторю позже)" end
+		if (machineFail[kind] or 0) > os.clock() then return false, "machine unavailable (will retry later)" end
 		local errs, seen = {}, {}
 		local function try(an)
 			if seen[an] or not state.running then return false end
@@ -1301,7 +1237,6 @@ local function goToMachine(kind)
 				if try(an) then found = true break end
 			end
 		end
-		-- не нашлось в вероятных областях: один раз за запуск обходим первую доступную область каждого мира
 		if not found and not DM.scanAllDone and state.running then
 			DM.scanAllDone = true
 			local byWorld = {}
@@ -1321,7 +1256,7 @@ local function goToMachine(kind)
 			end
 		end
 		if found then return true end
-		err = #errs > 0 and table.concat(errs, " | ") or "нет подходящих областей"
+		err = #errs > 0 and table.concat(errs, " | ") or "no suitable areas"
 		machineFail[kind] = os.clock() + MACHINE_FAIL_COOLDOWN
 		ok = false
 	else
@@ -1329,15 +1264,10 @@ local function goToMachine(kind)
 	end
 	if not ok then
 		state.machineErr = tostring(err)
-		if not tostring(err):find("повторю позже", 1, true) then
-			warn("[IndexFarm] машина " .. tostring(kind) .. ": " .. tostring(err))
-		end
 	end
 	return ok, err
 end
 
--- режим открытия
--- как в оригинальном Eggs.lua: 3 = геймпасс "Triple Egg Open", 8 = save.OwnsOctupleEggs
 local MAX_MODE = 1
 function X.applyOpenMode()
 	local save = Library.Save.Get()
@@ -1356,8 +1286,6 @@ function X.applyOpenMode()
 end
 X.applyOpenMode()
 
--- сколько яиц открыть за раз: максимум из доступных, на который хватает валюты
--- сколько у игрока валюты (как в Currency.lua: в хардкоре отдельные валюты лежат в HardcoreCurrency)
 local function getCurrency(name)
 	local save = Library.Save.Get()
 	if not save then return 0 end
@@ -1376,7 +1304,6 @@ local function modeFor(cost, currency)
 	return nil
 end
 
--- ===== доступность яйца =====
 local function eggUnlocked(name, save, depth)
 	depth = depth or 0
 	if depth > 6 then return false end
@@ -1419,10 +1346,9 @@ local function resolveDrops(egg)
 	return type(d) == "table" and d or nil
 end
 
--- ===== инвентарь и крафт =====
 local used = {}
-local farmed = {}                 -- uid -> true: пет выпал из яйца, которое открыл скрипт (объявлен ЗДЕСЬ, до bestGroup/countOf, иначе они видят глобальную nil)
-local craftSnap, craftLast = nil, 0 -- снимок инвентаря перед крафтом (чтобы найти скрафченных петов и потом удалить их, когда они засчитаны в индекс)
+local farmed = {}
+local craftSnap, craftLast = nil, 0
 
 local CRAFT = {
 	golden = {
@@ -1487,18 +1413,16 @@ function X.base(c)
 	if c.need == 0 then return -1e18 end
 	local p, b = X.Priority, nil
 	if p == "order" then b = X.eggOrder(c.egg) * 1e7 + math.min(c.score, 9e6)
-	elseif p == "rare" then b = -(1 / c.chance) -- чем реже дроп, тем раньше
+	elseif p == "rare" then b = -(1 / c.chance)
 	elseif p == "cheap" then b = c.cost
 	elseif p == "random" then
 		c.rnd = c.rnd or (math.random() * 1000)
 		b = c.rnd
 	else b = c.score end
-	-- Dark Matter: машина варит петов в фоне, поэтому её цели берём раньше всех остальных (внутри них - самые лёгкие первыми)
 	if c.variant == 4 and DM.FIRST then b -= 1e15 end
 	return b
 end
 
--- список редкостей из Directory (для выпадающих списков в GUI)
 do
 	local okR = pcall(function()
 		local order = { Basic = 1, Common = 1, Rare = 2, Epic = 3, Legendary = 4, Mythical = 5, Mythic = 5, Secret = 6, Event = 7, Exclusive = 8 }
@@ -1521,10 +1445,9 @@ do
 		table.sort(worlds, function(a, b) return (Dir.Worlds[a].worldOrder or 99) < (Dir.Worlds[b].worldOrder or 99) end)
 		state.worlds = worlds
 	end)
-	state.hasCfg = true -- GUI по этому флагу понимает, что AutoIndex.lua новой версии
+	state.hasCfg = true
 end
 
--- имя пета подходит под один из введённых кусков (без учёта регистра)
 function X.nameHit(list, name)
 	name = tostring(name or ""):lower()
 	for _, part in ipairs(list or {}) do
@@ -1533,7 +1456,6 @@ function X.nameHit(list, name)
 	return false
 end
 
--- "cat, dog" -> { "cat", "dog" }
 function X.parseNames(text)
 	local list = {}
 	for part in tostring(text or ""):lower():gmatch("[^,;]+") do
@@ -1543,7 +1465,6 @@ function X.parseNames(text)
 	return list
 end
 
--- можно ли делать этого пета Dark Matter (пустые фильтры = любого)
 function X.dmAllowed(petId)
 	local d = Dir.Pets[petId]
 	if not d then return false end
@@ -1571,14 +1492,12 @@ function X.sync()
 		for _, v in ipairs(src) do dst[#dst + 1] = v end
 	end
 
-	-- варианты: таблица меняется на месте, поэтому весь остальной код сразу видит новые значения
 	if type(c.Variants) == "table" then
 		local want = {}
 		for v = 1, 3 do if c.Variants[v] then want[#want + 1] = v end end
 		if #want > 0 then fill(VARIANTS, want) end
 	end
 
-	-- редкости: только эти петы становятся целями / эти редкости не крафтим
 	if type(c.OnlyRarities) == "table" then
 		if #c.OnlyRarities > 0 then
 			X.allowed = {}
@@ -1599,7 +1518,7 @@ function X.sync()
 	local st = tonumber(c.StuckTime)
 	if st then X.STUCK_TIME = math.max(90, math.min(600, st)) end
 	X.minFree = tonumber(c.MinFreeSlots) or X.minFree
-	fill(KEEP_RARITIES, c.KeepRarities) -- редкости, которые не удаляем (пусто = удалять всех, кроме защищённых)
+	fill(KEEP_RARITIES, c.KeepRarities)
 
 	if c.Priority == "order" or c.Priority == "easy" or c.Priority == "rare" or c.Priority == "cheap" or c.Priority == "random" then X.Priority = c.Priority end
 	if c.EggMode == "order" or c.EggMode == "chance" or c.EggMode == "cheap" or c.EggMode == "value" then X.EggMode = c.EggMode end
@@ -1608,7 +1527,7 @@ function X.sync()
 	v = num(c.MinChance, 0, 100);          if v then MIN_CHANCE = v end
 	v = num(c.MaxChance, 0, 100);          if v then X.MaxChance = v end
 	v = num(c.MaxPricePct, 0, 100);        if v then X.MaxPricePct = v end
-	v = num(c.MaxExpectedOpens, 1, 1e12);  if v then MAX_EXPECTED_OPENS = (v >= 100000) and 1e12 or v end -- 100000 и выше = без лимита
+	v = num(c.MaxExpectedOpens, 1, 1e12);  if v then MAX_EXPECTED_OPENS = (v >= 100000) and 1e12 or v end
 	v = num(c.Delay, 0, 10);               if v then DELAY = v end
 	v = num(c.TravelArea, 0, 100000);      if v then TRAVEL_COST_AREA = v end
 	v = num(c.TravelWorld, 0, 100000);     if v then TRAVEL_COST_WORLD = v end
@@ -1619,7 +1538,7 @@ function X.sync()
 	CRAFT.golden.n = math.max(5, GOLDEN_PETS)
 	CRAFT.rainbow.n = math.max(5, RAINBOW_PETS)
 
-	MIXED_VARIANTS      = bool(c.Mixed, MIXED_VARIANTS)        -- применяется при следующем запуске
+	MIXED_VARIANTS      = bool(c.Mixed, MIXED_VARIANTS)
 	USE_GOLDEN_EGGS     = bool(c.UseGoldenEggs, USE_GOLDEN_EGGS)
 	CONTINUE_AFTER      = bool(c.ContinueAfter, CONTINUE_AFTER)
 	WAIT_EGG_ANIMATION  = bool(c.WaitAnimation, WAIT_EGG_ANIMATION)
@@ -1648,13 +1567,11 @@ local function inList(list, v)
 	return false
 end
 
--- обычный/golden пет (rainbow, dark matter и прочие мутации в крафте не участвуют)
 local function kindOf(pet)
 	if pet.r or pet.dm or pet.l then return nil end
 	return pet.g and "golden" or "normal"
 end
 
--- то же + "rainbow" (rainbow петы нужны только для Dark Matter машины; в Golden/Rainbow крафте они по-прежнему не участвуют)
 function DM.kind(pet)
 	local k = kindOf(pet)
 	if k then return k end
@@ -1662,7 +1579,6 @@ function DM.kind(pet)
 	return nil
 end
 
--- можно ли вообще крафтить этого пета в машинах
 local function craftable(petId)
 	local d = Dir.Pets[petId]
 	if not d then return false end
@@ -1672,7 +1588,6 @@ local function craftable(petId)
 	return true
 end
 
--- надетых петов в крафт не берём
 local function isEquipped(save, pet)
 	local ok, eq = pcall(Library.Shared.HasPetEquipped, save, pet)
 	return ok and eq
@@ -1726,7 +1641,6 @@ local function needFor(petId, variant, direct)
 	if variant == 1 or (variant == 2 and direct) then return 1 end
 	local GP, RP = CRAFT.golden.n, CRAFT.rainbow.n
 	if variant == 4 then
-		-- Dark Matter: нужно DM.count() rainbow петов; каждый rainbow = RP golden, каждый golden = GP обычных
 		local own = not DM.USE_OWN
 		local rbNeed = math.max(0, DM.count(HC) - countOf(petId, "rainbow", own))
 		local goldNeed4 = math.max(0, rbNeed * RP - countOf(petId, "golden", own))
@@ -1764,7 +1678,6 @@ local function craft(petId, what, ownOnly)
 	end
 	if #chosen < c.n or not keepsAPet(chosen) then return "wait" end
 
-	-- машины стоят в первом мире: сначала подходим к машине (если не вышло - пробуем крафт и так)
 	local okM, errM = goToMachine(c.machine)
 	if not okM then
 		return "nomachine", c
@@ -1782,7 +1695,6 @@ local function craft(petId, what, ownOnly)
 
 	setStatus(string.format("Crafting %s: %s x%d", c.label, dirPet and dirPet.name or petId, #chosen))
 
-	-- снимок инвентаря до крафта: петы, которые появятся после него, считаем нашими (для авто-удаления)
 	if not craftSnap then
 		local snapNow, sv = {}, Library.Save.Get()
 		if sv then
@@ -1797,8 +1709,6 @@ local function craft(petId, what, ownOnly)
 	task.wait(0.5)
 	Library.Variables.UsingMachine = false
 
-	-- сейв обновляется не сразу: ждём, пока отданные в машину петы пропадут из инвентаря,
-	-- иначе следующий шаг посчитает петов по старому сейву (лишний поход к яйцу / ложный "failed")
 	local function gone()
 		local sv = Library.Save.Get()
 		if not sv then return false end
@@ -1826,8 +1736,6 @@ local function tryCraft(t)
 	if t.variant == 1 then return "wait" end
 	local GP, RP = CRAFT.golden.n, CRAFT.rainbow.n
 	if t.variant == 4 then
-		-- Dark Matter: 1) хватает rainbow -> кладём в машину  2) хватает golden на все недостающие rainbow -> крафтим их подряд
-		-- 3) хватает обычных на все недостающие golden -> крафтим их подряд
 		local s0 = DM.convert(t.petId)
 		if s0 ~= "wait" then return s0 end
 		local own = not DM.USE_OWN
@@ -1846,7 +1754,6 @@ local function tryCraft(t)
 		if t.direct then return "wait" end
 		return craft(t.petId, "golden")
 	end
-	-- rainbow: golden хватает -> rainbow, иначе копим обычных на все недостающие golden и крафтим их подряд
 	local goldNeed = math.max(0, RP - countOf(t.petId, "golden"))
 	if goldNeed == 0 then
 		return craft(t.petId, "rainbow")
@@ -1857,13 +1764,12 @@ local function tryCraft(t)
 	return "wait"
 end
 
--- ===== удаление ненужных петов (только выпавших из яиц в этом запуске) =====
-farmed = {}                       -- (объявлена выше, у local used)
+farmed = {}
 local snapUids, snapEgg, snapTries = nil, nil, 0
 local deletedTotal = 0
 local lastFlushAt = 0
 
-local collectableAll = {}         -- "id-вариант" -> true для всех петов индекса
+local collectableAll = {}
 for _, p in ipairs(Library.Shared.GetAllCollectablePets()) do
 	local v = p.isGolden and 2 or (p.isRainbow and 3 or (p.isDarkMatter and 4 or 1))
 	collectableAll[tostring(p.petId) .. "-" .. v] = true
@@ -1918,12 +1824,6 @@ local function harvestCrafts()
 	if os.clock() - craftLast > 15 then craftSnap = nil end
 end
 
--- ===== Dark Matter =====
--- Машина стоит в мире Tech. В неё кладутся N одинаковых RAINBOW петов (N = DM.count(): ползунок в GUI, максимум = сколько
--- разрешает игра). Пока они "варятся" (1 пет ~ неделя, максимум петов ~ 30 минут) скрипт фармит дальше; когда таймер вышел -
--- возвращается в Tech и забирает петов (Redeem All). Remote-ы: "Convert To Dark Matter", "Redeem All Dark Matter Pets",
--- "Redeem Dark Matter Pet" - ищутся автоматически, если не нашлись - вызываются через Library.Network.
-
 -- сколько петов максимум можно положить (строки в настройках машины)
 function DM.maxPets(hc)
 	local key = hc and "hc" or "n"
@@ -1936,7 +1836,6 @@ function DM.maxPets(hc)
 	return n
 end
 
--- сколько петов кладём в этот раз: DM.PETS (из GUI), но не больше максимума игры; 0 = максимум
 function DM.count(hc)
 	local mx = DM.maxPets(hc)
 	local n = tonumber(DM.PETS) or 0
@@ -1951,19 +1850,16 @@ function DM.fmt(sec)
 	return string.format("%d:%02d:%02d", sec // 3600, sec % 3600 // 60, sec % 60)
 end
 
--- ----- очередь машины (save.DarkMatterQueue: слот -> { petId, readyTime, hardcore }) -----
 function DM.queue()
 	local save = Library.Save.Get()
 	local q = save and save.DarkMatterQueue
 	return type(q) == "table" and q or {}
 end
 
--- подпись слота очереди: пет + время готовности. Не зависит от номера слота (он может сдвинуться после выдачи соседнего)
 function DM.sig(q)
 	return tostring(q.petId) .. "|" .. tostring(q.readyTime)
 end
 
--- слот положил этот скрипт? (всё, что лежало в машине до запуска или положено руками - ТВОЁ: забираем, но не удаляем)
 function DM.mine(q)
 	return state.dmOurs[DM.sig(q)] == true
 end
@@ -1982,7 +1878,6 @@ function DM.queuedIds()
 	return ids
 end
 
--- все слоты заняты (если игра не говорит, сколько слотов, считаем что свободно - сервер сам откажет)
 function DM.full()
 	if (DM.fullUntil or 0) > os.clock() then return true end
 	local save = Library.Save.Get()
@@ -1993,7 +1888,6 @@ function DM.full()
 	return false
 end
 
--- есть куда положить петов: свободный слот ИЛИ готовый слот (его заберём, когда придём к машине класть новых)
 function DM.hasRoom()
 	if (DM.fullUntil or 0) > os.clock() then return false end
 	local save = Library.Save.Get()
@@ -2004,10 +1898,8 @@ function DM.hasRoom()
 	return true
 end
 
--- серверное время (как в игре: Get OSTime + прошедшее время клиента)
 function DM.now()
 	if not DM.t0 then
-		-- сразу берём локальное время, а серверное запрашиваем в фоне, чтобы GUI не зависал на запросе
 		DM.t0, DM.c0 = os.time(), os.clock()
 		task.spawn(function()
 			local ok, t = pcall(Library.Network.Invoke, "Get OSTime")
@@ -2027,7 +1919,6 @@ function DM.readySlots()
 	return list
 end
 
--- сколько секунд до ближайшего готового пета (nil = очередь пуста)
 function DM.nextLeft()
 	local best, now = nil, DM.now()
 	for _, q in pairs(DM.queue()) do
@@ -2043,15 +1934,12 @@ function DM.ready()
 	return (DM.collectFailUntil or 0) < os.clock() and #DM.readySlots() > 0
 end
 
--- то же, но не чаще раза в 5 сек (для проверки внутри цикла фарма)
--- (больше не используется: раньше скрипт бросал яйца и бежал в Tech, как только пет доварился.
--- Теперь готовых петов забираем только когда и так стоим у машины - пришли класть новых rainbow)
 function DM.due() return false end
 
 -- сколько rainbow нужно держать для Dark Matter этого пета (0 = не нужно)
 function DM.wanted(id, owned)
 	if not DM.ENABLED then return 0 end
-	if DM.focusId ~= id and DM.parkedId ~= id then return 0 end -- копим запас только для пета, которого сейчас делаем (остальные не копим)
+	if DM.focusId ~= id and DM.parkedId ~= id then return 0 end
 	local k = id .. "-4"
 	if not collectableAll[k] or owned[k] then return 0 end
 	if DM.queuedIds()[id] then return 0 end
@@ -2059,7 +1947,6 @@ function DM.wanted(id, owned)
 	return DM.count(HC)
 end
 
--- ----- вызовы сервера -----
 function DM.ensureRemotes()
 	if remoteOk(state.dmConvRemote) and remoteOk(state.dmRedeemAllRemote) then return end
 	if os.clock() - (DM.lastResolve or -1e9) < 60 then return end
@@ -2100,10 +1987,8 @@ function DM.convert(petId)
 	DM.ensureRemotes()
 	local okM, errM = goToMachine("darkmatter")
 	if not okM then
-		warn("[IndexFarm] Dark Matter: не дошёл до машины: " .. tostring(errM))
 		return "nomachine"
 	end
-	-- мы у машины: сначала забираем готовых (освобождаем слоты), потом кладём новых
 	if DM.ready() then
 		DM.collect()
 		task.wait(0.5)
@@ -2127,12 +2012,11 @@ function DM.convert(petId)
 	end
 	local res = DM.invoke("Convert To Dark Matter", "dmConvRemote", chosen)
 	local okC = res[1] and res[2] and true or false
-	-- сейв обновляется не сразу: смотрим, появился ли слот в очереди
 	local t0 = os.clock()
 	while DM.queueCount() <= before and os.clock() - t0 < 3 do task.wait(0.25) end
 	if DM.queueCount() > before then
 		for _, q in pairs(DM.queue()) do
-			if type(q) == "table" and not beforeSigs[DM.sig(q)] then state.dmOurs[DM.sig(q)] = true end -- новый слот = наш
+			if type(q) == "table" and not beforeSigs[DM.sig(q)] then state.dmOurs[DM.sig(q)] = true end
 		end
 		DM.convertFails = 0
 		if DM.parkedId == petId then DM.parkedId = nil end
@@ -2143,7 +2027,6 @@ function DM.convert(petId)
 	DM.convertFails = (DM.convertFails or 0) + 1
 	DM.convertFailUntil = os.clock() + DM.FAIL_COOLDOWN
 	if not okC and tostring(res[3] or ""):lower():find("slot", 1, true) then DM.fullUntil = os.clock() + 300 end
-	warn("[IndexFarm] Dark Matter: машина отказала: " .. tostring(res[1] and res[3] or res[2]))
 	return "refused"
 end
 
@@ -2158,15 +2041,13 @@ function DM.collect()
 	local function fail(msg)
 		DM.collectFails = (DM.collectFails or 0) + 1
 		DM.collectFailUntil = os.clock() + DM.FAIL_COOLDOWN
-		warn("[IndexFarm] Dark Matter: " .. msg)
 		return false
 	end
 
 	local okM, errM = goToMachine("darkmatter")
-	if not okM then return fail("не дошёл до машины: " .. tostring(errM)) end
+	if not okM then return fail("could not reach the machine: " .. tostring(errM)) end
 	DM.ensureRemotes()
 
-	-- готовые слоты: чьи они (подписи, а не номера слотов)
 	local queue = DM.queue()
 	local todo, ourIds, foreignIds, foreignN = {}, {}, {}, 0
 	for _, slot in ipairs(ready) do
@@ -2201,7 +2082,6 @@ function DM.collect()
 	end
 
 	if foreignN == 0 then
-		-- всё готовое положил скрипт: Redeem All, новые Dark Matter петы потом пойдут в список на удаление
 		local snap = snapshotPets()
 		DM.invoke("Redeem All Dark Matter Pets", "dmRedeemAllRemote")
 		local done = shrunk(3, before)
@@ -2212,10 +2092,9 @@ function DM.collect()
 			end
 			done = shrunk(3, before)
 		end
-		if not done then return fail("сервер не отдал петов (возможно, ещё не готовы)") end
+		if not done then return fail("the server did not give the pets (maybe they are not ready yet)") end
 		DM.claims[#DM.claims + 1] = { snap = snap, at = os.clock() }
 	else
-		-- есть твои петы: по одному слоту, с точным учётом, откуда какой пет
 		local okAny = false
 		for _, item in ipairs(todo) do
 			local slot
@@ -2228,7 +2107,6 @@ function DM.collect()
 				if shrunk(3, nb) then
 					okAny = true
 					if item.mine then
-						-- ждём, пока пет появится в инвентаре (сейв обновляется не сразу), и помечаем только его
 						local list, t0 = {}, os.clock()
 						repeat
 							list = newDM(snap)
@@ -2245,10 +2123,9 @@ function DM.collect()
 			end
 		end
 		if not okAny then
-			-- по одному не вышло: Redeem All, но в список на удаление идут только те, чей id НЕ совпадает ни с одним твоим готовым петом
 			local snap = snapshotPets()
 			DM.invoke("Redeem All Dark Matter Pets", "dmRedeemAllRemote")
-			if not shrunk(3, before) then return fail("сервер не отдал петов (возможно, ещё не готовы)") end
+			if not shrunk(3, before) then return fail("the server did not give the pets (maybe they are not ready yet)") end
 			local ids = {}
 			for id in pairs(ourIds) do
 				if not foreignIds[id] then ids[id] = true end
@@ -2302,7 +2179,6 @@ function DM.harvest()
 	end
 end
 
--- строка статуса для GUI
 state.dmInfo = function()
 	local n = DM.queueCount()
 	local save = Library.Save.Get()
@@ -2318,7 +2194,6 @@ state.dmInfo = function()
 	end
 	return txt
 end
--- список петов в машине для GUI: { name, left (сек), text (время строкой), mine (положил скрипт), ready }
 state.dmList = function()
 	local out, now = {}, DM.now()
 	for _, q in pairs(DM.queue()) do
@@ -2334,7 +2209,6 @@ state.dmList = function()
 	table.sort(out, function(a, b) return a.left < b.left end)
 	return out
 end
--- план для GUI: что делаем сейчас (с шагами), кого собираем дальше, последние события
 state.plan = function()
 	local out = { queue = state.planQueue or {}, log = {} }
 	local t = state.curTarget
@@ -2370,7 +2244,7 @@ state.plan = function()
 	end
 	return out
 end
-pcall(function() state.dmMax = DM.maxPets(false) end) -- GUI берёт отсюда максимум для ползунка
+pcall(function() state.dmMax = DM.maxPets(false) end)
 
 local function pendingVariant(id, v, owned)
 	return inList(VARIANTS, v) and collectableAll[id .. "-" .. v] and not owned[id .. "-" .. v]
@@ -2378,7 +2252,7 @@ end
 
 -- сколько копий нужно держать для крафта (nil = пет для крафта не нужен)
 local function capFor(id, kind, owned)
-	local dmN = DM.wanted(id, owned) -- сколько rainbow нужно для Dark Matter этого пета (0 = не нужно)
+	local dmN = DM.wanted(id, owned)
 	local GP, RP = CRAFT.golden.n, CRAFT.rainbow.n
 	if kind == "normal" then
 		if dmN > 0 then return RP * GP * dmN + KEEP_EXTRA_COPIES end
@@ -2397,25 +2271,24 @@ end
 local function keepReason(pet, save, owned)
 	local id = tostring(pet.id)
 	local d = Dir.Pets[id]
-	if not d then return "нет в Directory" end
+	if not d then return "not in Directory" end
 	if pet.l then return "locked" end
 	if d.huge or d.titanic then return "huge/titanic" end
-	if d.isPremium or d.isGift or pet.merchData or d.rarity == "Event" or d.rarity == "Exclusive" then return "ценный" end
-	if tostring(d.rarity or ""):lower():find("mythic", 1, true) then return "Mythic (всегда оставляем)" end
-	if inList(KEEP_RARITIES, d.rarity) then return "редкость " .. tostring(d.rarity) end
+	if d.isPremium or d.isGift or pet.merchData or d.rarity == "Event" or d.rarity == "Exclusive" then return "valuable" end
+	if tostring(d.rarity or ""):lower():find("mythic", 1, true) then return "Mythic (always kept)" end
+	if inList(KEEP_RARITIES, d.rarity) then return "rarity " .. tostring(d.rarity) end
 	local petType = pet.dm and "Dark Matter" or pet.r and "Rainbow" or pet.g and "Golden" or "Normal"
-	if X.keepTypes and X.keepTypes[petType] then return "тип " .. petType end
-	if X.nameHit(X.keepNames, d.name) then return "в списке по имени" end
-	if pet.dm and not (DM.DELETE and farmed[pet.uid]) then return "мутация" end
+	if X.keepTypes and X.keepTypes[petType] then return "type " .. petType end
+	if X.nameHit(X.keepNames, d.name) then return "in the keep-by-name list" end
+	if pet.dm and not (DM.DELETE and farmed[pet.uid]) then return "mutation" end
 	if KEEP_SHINY and pet.sh then return "shiny" end
 	local okEq, eq = pcall(Library.Shared.HasPetEquipped, save, pet)
-	if okEq and eq then return "надет" end
+	if okEq and eq then return "equipped" end
 	if inBooth(pet.uid) then return "trading booth" end
 
 	if pet.dm then
-		-- Dark Matter, который скрипт забрал из машины: можно удалять, когда он уже засчитан в индекс
 		if owned[id .. "-4"] or not collectableAll[id .. "-4"] then return nil end
-		return "ещё нет в индексе"
+		return "not in the index yet"
 	end
 
 	local kind = kindOf(pet)
@@ -2427,18 +2300,16 @@ local function keepReason(pet, save, owned)
 	elseif kind == "normal" then
 		variant = 1
 	else
-		return "мутация"
+		return "mutation"
 	end
-	-- пет ещё не засчитан в индекс - оставляем; как только засчитан (и не нужен для крафта) - можно удалять
 	if collectableAll[id .. "-" .. variant] and not owned[id .. "-" .. variant] then
-		return "ещё нет в индексе"
+		return "not in the index yet"
 	end
-	local pk = DM.kind(pet) -- в том числе "rainbow": такие петы нужны для Dark Matter
+	local pk = DM.kind(pet)
 	if pk and craftable(id) and capFor(id, pk, owned) then return "need" end
 	return nil
 end
 
--- сколько uid из chunk реально исчезло из инвентаря (ждём обновления сейва до 3 сек)
 local function removedCount(chunk)
 	local n = 0
 	local t0 = os.clock()
@@ -2477,7 +2348,6 @@ local function flushDeletes(force)
 	local save = Library.Save.Get()
 	if not (save and next(farmed)) then return end
 
-	-- Remote удаления не пойман и прямой вызов уже не сработал: ждём ручное удаление, фарм не блокируем
 	if not remoteOk(state.deleteRemote) and state.deleteDirectFailed and not DRY_RUN then
 		if os.clock() - state.deleteHintAt > 60 then
 			state.deleteHintAt = os.clock()
@@ -2515,7 +2385,6 @@ local function flushDeletes(force)
 			end
 		end
 	end
-	-- излишек сверх нужного для крафта (из выбитых скриптом)
 	for k, list in pairs(needGroups) do
 		local id, kind = k:match("^(.-)|(.+)$")
 		local cap = capFor(id, kind, owned)
@@ -2526,7 +2395,6 @@ local function flushDeletes(force)
 
 	if #del == 0 or (#del < DELETE_BATCH and not force) then return end
 
-	-- защиты
 	if #del > DELETE_MAX then
 		for i = #del, DELETE_MAX + 1, -1 do del[i] = nil end
 	end
@@ -2548,7 +2416,6 @@ local function flushDeletes(force)
 		local n = sendDelete(chunk)
 
 		if n == 0 and not remoteOk(state.deleteRemote) then
-			-- прямой вызов не сработал: ждём ручное удаление (хук поймает Remote), uid остаются в списке
 			state.deleteDirectFailed = true
 			state.deleteHintAt = os.clock()
 			helpNotify("Auto-delete needs the delete remote: manually delete ONE unneeded pet (Inventory > Trash > select > Delete > confirm). The farm keeps running.", 10)
@@ -2556,7 +2423,6 @@ local function flushDeletes(force)
 		end
 
 		if n == 0 then
-			-- Remote есть, но ничего не удалилось: не долбим его, пока не поймаем заново
 			state.deleteRemote = nil
 			state.deleteDirectFailed = true
 			state.deleteHintAt = os.clock()
@@ -2593,16 +2459,14 @@ function X.hasRoom(mode)
 		flushDeletes(true)
 		free = X.freeSlots()
 		if not free or free >= need then return true end
-		if free <= before then break end -- удалять больше нечего
+		if free <= before then break end
 	end
-	return free >= mode -- запаса нет, но само открытие ещё влезает только если мест >= mode
+	return free >= mode
 end
 
--- ===== поиск целей =====
 local function buildCandidates(variant, wantBroke)
 	local save = Library.Save.Get()
 	if not (save and save.Collection) then return {} end
-	-- Dark Matter цели: только если функция включена и в очереди машины есть свободный слот
 	if variant == 4 and not (DM.ENABLED and DM.hasRoom()) then return {} end
 	local dmQ = (variant == 4) and DM.queuedIds() or {}
 
@@ -2639,7 +2503,6 @@ local function buildCandidates(variant, wantBroke)
 			local drops = resolveDrops(egg)
 			local have = getCurrency(egg.currency)
 			local afford = have >= cost
-			-- фильтр "не покупать дорогие яйца": цена яйца не больше N % от монет этого мира
 			local priceOk = X.MaxPricePct >= 100 or cost <= have * X.MaxPricePct / 100
 			if drops then
 				local total = 0
@@ -2689,7 +2552,6 @@ local function buildCandidates(variant, wantBroke)
 	return list
 end
 
--- все варианты сразу: выбираем самую выгодную цель среди обычных / Golden / Rainbow
 local function buildAllCandidates(wantBroke)
 	local all = {}
 	local vs = table.clone(VARIANTS)
@@ -2699,7 +2561,7 @@ local function buildAllCandidates(wantBroke)
 	end
 	table.sort(all, function(a, b)
 		if a.score ~= b.score then return a.score < b.score end
-		if a.variant ~= b.variant then return a.variant > b.variant end -- при равенстве: сначала rainbow/golden
+		if a.variant ~= b.variant then return a.variant > b.variant end
 		if a.cost ~= b.cost then return a.cost < b.cost end
 		return a.key < b.key
 	end)
@@ -2736,11 +2598,9 @@ local function applyTravel(list)
 	end)
 end
 
--- ===== телепорт к яйцу =====
 local function goTo(t)
 	state.atMachine = nil
 	setStatus("Teleporting to " .. tostring(t.area) .. " (egg: " .. tostring(t.egg) .. ")")
-	-- уже стоим в этой области (соседнее яйцо) - заново в область не телепортируемся, просто подходим к яйцу
 	local sameSpot = state.lastArea == t.area and Library.WorldCmds.GetMap() ~= nil and player.Character ~= nil
 	if not sameSpot then
 		local okT, errT = safeTeleport(t.area)
@@ -2752,7 +2612,6 @@ local function goTo(t)
 	local char = player.Character or player.CharacterAdded:Wait()
 	local root = char:WaitForChild("HumanoidRootPart")
 
-	-- все яйца карты: у модели яйца атрибут ID, внутри Center (как в оригинальном Eggs.lua)
 	local function scanEggs()
 		local map = Library.WorldCmds.GetMap()
 		local found = {}
@@ -2777,17 +2636,14 @@ local function goTo(t)
 	end
 
 	if not center then
-		-- не открываем «с любой точки»: там стоит соседнее яйцо
-		return false, "модель яйца «" .. t.egg .. "» не найдена на карте (возможно, не подгрузилась)"
+		return false, "egg model '" .. t.egg .. "' not found on the map (maybe not loaded yet)"
 	end
 
-	-- встаём в 4 студах от нужного яйца, со стороны точки телепорта (соседние яйца близко, поэтому без больших смещений)
 	local away = (root.Position - center.Position) * Vector3.new(1, 0, 1)
 	away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
 	char:PivotTo(SafeTP.dest(CFrame.new(center.Position + away * 4 + Vector3.new(0, 3, 0))))
 	task.wait(0.5)
 
-	-- проверка: ближайшее яйцо должно быть нужным
 	local nearestId, nearestDist = nil, math.huge
 	for id, c in pairs(eggs) do
 		local dist = (c.Position - SafeTP.real(root.Position)).Magnitude
@@ -2800,13 +2656,11 @@ local function goTo(t)
 	return true
 end
 
--- ===== открытие яйца =====
 local openCount = 0
 table.insert(state.connections, Library.Signal.Fired("Opening Egg"):Connect(function()
 	openCount += 1
 end))
 
--- ждать окончания анимации открытия (только если WAIT_EGG_ANIMATION = true)
 local function waitEggAnim()
 	if not WAIT_EGG_ANIMATION then return end
 	local t0 = os.clock()
@@ -2842,17 +2696,15 @@ local function farm(t)
 		flushDeletes(false)
 
 		if hasPet(t.key) then return "owned" end
-		-- фильтр поменяли на ходу: бросаем цель, которая теперь не нужна
 		if X.skipped(t.petId, t.area) then return "replan" end
 		if state.skipRequested then
 			state.skipRequested = false
 			return "skipped"
 		end
 
-		-- 1) крафт, если в инвентаре уже хватает петов
 		local status, info = tryCraft(t)
 		if status == "queued" then
-			return "queued" -- пет положен в Dark Matter машину, ждём таймер, фармим дальше
+			return "queued"
 		elseif status == "crafted" then
 			craftFails = 0
 			task.wait(CRAFT_DELAY)
@@ -2876,7 +2728,6 @@ local function farm(t)
 			if not remoteOk(state[info.remote]) then stop(info.label .. " remote was not learned") return "stopped" end
 			continue
 		elseif status == "nomachine" then
-			-- до машины не дошли: цель не бросаем и к другим петам не прыгаем, ждём и пробуем ещё (3 раза)
 			machineTries += 1
 			local err = tostring(state.machineErr or "?")
 			setStatus(string.format("Machine unreachable (%d/3): %s", machineTries, err))
@@ -2894,12 +2745,10 @@ local function farm(t)
 			continue
 		end
 
-		-- 2) дальше нужны яйца
 		local need = needFor(t.petId, t.variant, t.direct)
 		if need == 0 then
-			-- Dark Matter: rainbow уже хватает, но машина занята/отказала - бросаем ненадолго, петов не трогаем
 			if t.variant == 4 then
-				DM.parkedId = t.petId -- его rainbow не удаляем, пока не положим в машину
+				DM.parkedId = t.petId
 				coolDown(t.key, 60)
 				return "replan"
 			end
@@ -2907,7 +2756,6 @@ local function farm(t)
 		end
 		if not t.here then return "replan" end
 
-		-- после крафта мы стоим у машины: возвращаемся к яйцу
 		if state.lastEgg ~= t.egg then
 			local okG, errG = goTo(t)
 			if not okG then
@@ -2926,7 +2774,6 @@ local function farm(t)
 			return CURRENCY_FARM.ENABLED and "broke" or "failed"
 		end
 
-		-- мало места: сначала уменьшаем пачку (8 -> 3 -> 1), останавливаемся только если не влезает даже одно яйцо
 		while mode > 1 and not X.hasRoom(mode) do
 			mode = (mode == 8) and 3 or 1
 		end
@@ -2939,7 +2786,6 @@ local function farm(t)
 		end
 
 		local before = openCount
-		-- снимок инвентаря до покупки (если прошлый снимок ещё не обработан и яйцо то же - оставляем его)
 		if not snapUids or snapEgg ~= t.egg then
 			snapUids, snapEgg, snapTries = snapshotPets(), t.egg, 0
 		end
@@ -2974,8 +2820,7 @@ local function farm(t)
 	return "stopped"
 end
 
-local CF -- модуль фарма валюты объявлен ниже, перед главным циклом
--- ===== подготовка: поймать Remote-ы (яйца / удаление / Golden / Rainbow) =====
+local CF
 local function waitFor(getter, seconds)
 	local t0 = os.clock()
 	while state.running and not getter() and os.clock() - t0 < seconds do task.wait(0.5) end
@@ -2990,7 +2835,6 @@ local function worldOrderOf(areaName)
 	return w and w.worldOrder or math.huge
 end
 
--- самое простое дешёвое яйцо (обычное или golden), которое сейчас доступно и по карману
 local function cheapestEgg(golden)
 	local save = Library.Save.Get()
 	if not save then return nil end
@@ -3023,7 +2867,6 @@ local function cheapestEgg(golden)
 	return best
 end
 
--- есть ли в инвентаре пет нужного вида для крафта (и ещё хотя бы один, чтобы один пет остался)
 local function haveCraftable(kind)
 	local save = Library.Save.Get()
 	if not save or #save.Pets < 2 then return false end
@@ -3067,13 +2910,12 @@ local function openUntil(e, cond, limit)
 	return cond() and true or false
 end
 
+-- подготовка при старте (старый вариант): ловит недостающие Remote ручными действиями; в режиме QUIET не используется
 local function bootstrap()
-	-- 0. Remote-ы монет (клик по монете + тест фарма)
 	if CURRENCY_FARM.ENABLED and not CF.ready() and state.running then
 		CF.learnCoins(nil)
 	end
 
-	-- A. Remote яиц
 	if not remoteOk(state.eggRemote) and state.running then
 		local e = cheapestEgg(false)
 		if e then
@@ -3098,7 +2940,6 @@ local function bootstrap()
 		end
 	end
 
-	-- B. Remote удаления
 	if DELETE_JUNK and not DRY_RUN and not remoteOk(state.deleteRemote) and state.running then
 		prompt("Delete ONE unneeded pet manually (Inventory > Trash > select > Delete > confirm) so I can catch the delete remote")
 		waitFor(function() return remoteOk(state.deleteRemote) end, BOOTSTRAP_WAIT)
@@ -3107,7 +2948,6 @@ local function bootstrap()
 	local needGold = inList(VARIANTS, 2) or inList(VARIANTS, 3)
 	local needRainbow = inList(VARIANTS, 3)
 
-	-- C. Remote Golden Machine
 	if needGold and not remoteOk(state.goldRemote) and state.running then
 		if not haveCraftable("normal") then
 			local e = cheapestEgg(false)
@@ -3124,7 +2964,6 @@ local function bootstrap()
 		waitFor(function() return remoteOk(state.goldRemote) end, BOOTSTRAP_WAIT)
 	end
 
-	-- D. Remote Rainbow Machine
 	if needRainbow and not remoteOk(state.rainbowRemote) and state.running then
 		if not haveCraftable("golden") then
 			local e = cheapestEgg(true)
@@ -3145,10 +2984,6 @@ local function bootstrap()
 
 end
 
--- ===== пошаговая подготовка (GUIDED_SETUP) =====
--- Порядок: 1) ты открываешь обычное яйцо вручную (ловим Remote яиц)  2) скрипт сам открывает ещё одно - этого пета ты удалишь
--- 3) скрипт идёт к golden-версии яйца и выбивает golden пета для Rainbow  4) просит удалить пета (ловим Remote удаления)
--- 5) Golden Machine: крафтишь обычного пета  6) Rainbow Machine: крафтишь golden пета
 local function header(n, total, text)
 	setStatus(string.format("Setup %d/%d: %s", n, total, text))
 end
@@ -3170,7 +3005,6 @@ end
 local function isNormal(pet) return kindOf(pet) == "normal" end
 local function isGoldenPet(pet) return kindOf(pet) == "golden" end
 
--- первый пет, которого не было в снимке и который подходит под accept
 local function newPetSince(snap, accept)
 	local save = Library.Save.Get()
 	if not save then return nil end
@@ -3179,7 +3013,6 @@ local function newPetSince(snap, accept)
 	end
 end
 
--- золотая версия этого же яйца (та же область), иначе самое дешёвое golden-яйцо
 local function goldenCounterpart(e)
 	local save = Library.Save.Get()
 	if not save then return nil end
@@ -3201,8 +3034,6 @@ local function goldenCounterpart(e)
 	return best or cheapestEgg(true)
 end
 
--- открывать яйцо по 1, пока не выпадет пет, подходящий под accept (не удаляет и не трогает старых петов)
--- если напрямую открыть не вышло - просит открыть вручную
 local function openForPet(e, accept, limit)
 	local snap = snapshotPets()
 	local opens, fails = 0, 0
@@ -3257,6 +3088,7 @@ local function standAt(e)
 	return false
 end
 
+-- пошаговая подготовка: ведёт по шагам и подсказывает, что нажать (в режиме QUIET не используется)
 local function bootstrapGuided()
 	local needEgg = not remoteOk(state.eggRemote)
 	local needDelete = DELETE_JUNK and not DRY_RUN and not remoteOk(state.deleteRemote)
@@ -3277,14 +3109,12 @@ local function bootstrapGuided()
 	local n = 0
 	local setup = {}
 
-	-- Шаг: Remote-ы монет (кликаешь по монете сам, заодно тест фарма)
 	if needCoin and state.running then
 		n += 1
 		header(n, total, "Learning coin remotes")
 		CF.learnCoins(e1 and e1.currency or nil)
 	end
 
-	-- Шаг: Remote яиц (открываешь яйцо сам)
 	if needEgg and e1 and state.running then
 		n += 1
 		header(n, total, "Learning egg remote")
@@ -3292,7 +3122,6 @@ local function bootstrapGuided()
 		local snap = snapshotPets()
 		prompt("Open egg [" .. e1.egg .. "] manually ONCE so I can catch the remote")
 		if waitFor(function() return remoteOk(state.eggRemote) end, BOOTSTRAP_WAIT) then
-			-- пет из этого яйца пригодится для Golden-крафта
 			waitFor(function()
 				setup.manualPet = setup.manualPet or newPetSince(snap, isNormal)
 				return setup.manualPet
@@ -3300,7 +3129,6 @@ local function bootstrapGuided()
 		end
 	end
 
-	-- Шаг: скрипт сам открывает яйцо - этого пета ты потом удалишь
 	if needDelete and e1 and state.running then
 		n += 1
 		header(n, total, "Getting a pet to delete")
@@ -3313,7 +3141,6 @@ local function bootstrapGuided()
 		end
 	end
 
-	-- Шаг: golden-версия яйца -> golden пет для Rainbow-крафта
 	if needRainbow and state.running then
 		n += 1
 		header(n, total, "Getting a golden pet for Rainbow")
@@ -3329,7 +3156,6 @@ local function bootstrapGuided()
 		end
 	end
 
-	-- Шаг: Remote удаления
 	if needDelete and state.running then
 		n += 1
 		header(n, total, "Learning delete remote")
@@ -3342,7 +3168,6 @@ local function bootstrapGuided()
 		waitFor(function() return remoteOk(state.deleteRemote) end, BOOTSTRAP_WAIT)
 	end
 
-	-- Шаг: Golden Machine (обычный -> golden)
 	if needGold and state.running then
 		n += 1
 		header(n, total, "Learning Golden Machine")
@@ -3355,7 +3180,6 @@ local function bootstrapGuided()
 		waitFor(function() return remoteOk(state.goldRemote) end, BOOTSTRAP_WAIT)
 	end
 
-	-- Шаг: Rainbow Machine (golden -> rainbow)
 	if needRainbow and state.running then
 		n += 1
 		header(n, total, "Learning Rainbow Machine")
@@ -3374,7 +3198,6 @@ local function bootstrapGuided()
 	setStatus("Setup complete, starting the farm")
 end
 
--- ===== уведомления: пет добавился в индекс =====
 local VARIANT_PREFIX = { [1] = "", [2] = "Golden ", [3] = "Rainbow ", [4] = "Dark Matter " }
 
 local indexTotal = 0
@@ -3397,11 +3220,9 @@ local function indexCount(save)
 	return n
 end
 
--- сколько петов уже в индексе (для GUI)
 state.indexProgress = function()
 	local save = Library.Save.Get()
 	if save and save.Collection then
-		-- #Collection = ровно то, что показывает нижняя панель игры; indexCount = сколько из этого реально фармится скриптом
 		return #save.Collection, indexTotal, indexCount(save)
 	end
 end
@@ -3462,7 +3283,6 @@ function CF.ready()
 	return remoteOk(state.coinRF) and remoteOk(state.coinRE)
 end
 
--- ----- выбор области -----
 function CF.areaOk(name, a)
 	if not a or a.hidden or a.isShop then return false end
 	if isCooling("farmarea:" .. name) then return false end
@@ -3488,7 +3308,6 @@ function CF.better(x, y)
 	return false
 end
 
--- миры, где падает валюта: сначала те, где она основная, потом те, где она дополнительная
 function CF.worldsFor(currency)
 	local main, extra = {}, {}
 	for wname, w in pairs(Dir.Worlds) do
@@ -3501,7 +3320,6 @@ function CF.worldsFor(currency)
 	return main, extra
 end
 
--- области от лучшей к худшей для данной валюты
 function CF.rankAreas(currency)
 	local restrict
 	if currency ~= nil and not CURRENCY_FARM.ANY_WORLD[currency] then
@@ -3526,7 +3344,6 @@ function CF.rankAreas(currency)
 	return out
 end
 
--- ----- монеты и петы (логика из Farm.lua) -----
 function CF.folders()
 	local things = workspace:FindFirstChild("__THINGS")
 	if not things then return nil, nil end
@@ -3559,7 +3376,6 @@ function CF.coinCount()
 	return n
 end
 
--- монету можно бить: приземлилась, не падает, жива, не в закрытой области (у закрытых на части Coin стоит PreventClick)
 function CF.eligible(coin, now)
 	local rej = CF.rejected[coin]
 	if rej then
@@ -3623,7 +3439,7 @@ function CF.assignGroup(coin, a)
 		end
 		if (not ok or accepted == 0) and CF.assign[coin] == a then
 			CF.assign[coin] = nil
-			CF.rejected[coin] = os.clock() + CURRENCY_FARM.REJECT_COOLDOWN -- сервер не принял: пока не трогаем
+			CF.rejected[coin] = os.clock() + CURRENCY_FARM.REJECT_COOLDOWN
 		end
 	end)
 	return true
@@ -3643,7 +3459,6 @@ function CF.hitAll()
 	end
 end
 
--- снять «зависшие» назначения, замерить урон петов, вернуть занятых петов
 function CF.review(now)
 	local cfg, busy = CURRENCY_FARM, {}
 	for coin, a in pairs(CF.assign) do
@@ -3662,9 +3477,8 @@ function CF.review(now)
 				if now - a.lastProgress > limit then
 					release, penalty = true, cfg.REJECT_COOLDOWN
 				elseif a.focus and now - a.assignedAt > cfg.MAX_COIN_TIME then
-					release, penalty = true, cfg.TOUGH_COOLDOWN -- слишком крепкая: не трогаем надолго
+					release, penalty = true, cfg.TOUGH_COOLDOWN
 				end
-				-- замер урона: падение здоровья за окно >= 3 сек, в пересчёте на одного пета
 				if not release and a.started and a.hpFirst and now - a.tFirst >= 3 then
 					local dmg = a.hpFirst - hp
 					if dmg > 0 and #a.pets > 0 then
@@ -3695,7 +3509,6 @@ function CF.newAssign(coin, pets, now, focus)
 	}
 end
 
--- режим «разброс» (как в Farm.lua): по PETS_PER_COIN петов на ближайшие монеты. Нужен, пока не замерен урон петов
 function CF.assignSpread(coinsF, origin, free, now)
 	local cfg, targets = CURRENCY_FARM, {}
 	for _, coin in ipairs(CF.coins(coinsF, origin)) do
@@ -3712,8 +3525,6 @@ function CF.assignSpread(coinsF, origin, free, now)
 	end
 end
 
--- лучшая монета: самая «толстая» (по максимальному наблюдавшемуся Health), которую все петы сломают за MAX_BREAK_TIME сек.
--- Если таких нет - самая лёгкая. Берём монеты области фарма (атрибут Area), а если их нет - любые доступные.
 function CF.pickBest(coinsF, origin, nPets)
 	local cfg, now = CURRENCY_FARM, os.clock()
 	local pool, inArea = {}, {}
@@ -3740,7 +3551,6 @@ function CF.pickBest(coinsF, origin, nPets)
 	return best or easiest, rate
 end
 
--- встать рядом с монетой (с учётом её размера), чтобы петы долетели, а сервер принял назначение
 function CF.goNear(coin)
 	local cfg = CURRENCY_FARM
 	local char = player.Character
@@ -3759,10 +3569,9 @@ function CF.goNear(coin)
 	return true
 end
 
--- режим «лучшая монета»: все свободные петы на одну самую выгодную монету, игрок телепортируется к ней
 function CF.assignBest(coinsF, origin, free, now)
 	local cfg = CURRENCY_FARM
-	if CF.focus and CF.assign[CF.focus] then return end -- уже бьём
+	if CF.focus and CF.assign[CF.focus] then return end
 	local coin, rate = CF.pickBest(coinsF, origin, #free)
 	if not coin then return end
 	if cfg.TP_TO_COIN then
@@ -3806,7 +3615,6 @@ function CF.distribute()
 	end
 end
 
--- ----- подготовка Remote-ов -----
 function CF.ensureRemotes()
 	if CF.ready() then return true end
 	prompt("Click any coin ONCE and wait until your pets start hitting it, so I can catch the coin remotes")
@@ -3822,9 +3630,6 @@ function CF.ensureRemotes()
 	return CF.ready()
 end
 
--- ----- центр области -----
--- Монеты создаются на клиенте для всего мира (атрибут Area = область), поэтому центр считаем по ним:
--- центр масс монет области, а встаём у монеты, ближайшей к этому центру (чтобы оказаться на настоящей земле).
 function CF.areaCenter(area)
 	local coinsF = CF.folders()
 	if not coinsF then return nil end
@@ -3858,7 +3663,6 @@ function CF.toCenter(area)
 	return true
 end
 
--- монеты подгружаются клиентом постепенно (до ~10 сек после смены мира): ждём, пока их число перестанет расти
 function CF.settleCoins(maxSec)
 	local t0, last, stable = os.clock(), -1, 0
 	while state.active and state.running and os.clock() - t0 < maxSec do
@@ -3874,7 +3678,6 @@ function CF.settleCoins(maxSec)
 	end
 end
 
--- короткая проверка: петы реально бьют монеты (заодно замеряет урон для режима «лучшая монета»)
 function CF.selfTest(sec)
 	local cfg = CURRENCY_FARM
 	CF.reset()
@@ -4031,14 +3834,13 @@ end
 function CF.runFor(t)
 	local r = CF.run(t)
 	if r == "failed" then
-		coolDown(t.key, CURRENCY_FARM.AREA_BAD_COOLDOWN) -- недостижимую цель не крутим по кругу
+		coolDown(t.key, CURRENCY_FARM.AREA_BAD_COOLDOWN)
 	elseif r == "skip" then
 		X.skipTarget(t)
 	end
 	return r
 end
 
--- самая «дешёвая» недоступная цель: минимум валюты, которую надо потратить (цена яйца * ожидаемое число открытий)
 function CF.pickBroke(variant)
 	local all = (variant == 0) and buildAllCandidates(true) or buildCandidates(variant, true)
 	local best, bestTotal, farmable = nil, nil, {}
@@ -4054,13 +3856,12 @@ function CF.pickBroke(variant)
 	return best
 end
 
--- ===== главный цикл =====
+-- главный цикл: выбор цели -> телепорт к яйцу -> открытие, крафт, удаление, фарм валюты; пока _G.AutoIndexFarm = true и state.running
 local function main()
 	pcall(X.sync)
 	state.running = true
 	setStatus("Starting...")
 	autoRemotes()
-	-- Dark Matter: что уже лежит в машине до нас. Готовое заберёт главный цикл (без удаления), остальное ждёт своего таймера
 	if DM.ENABLED then
 		local total, foreign = 0, 0
 		for _, q in pairs(DM.queue()) do
@@ -4068,9 +3869,6 @@ local function main()
 				total += 1
 				if not DM.mine(q) then foreign += 1 end
 			end
-		end
-		if total > 0 then
-			print(string.format("[IndexFarm] Dark Matter: в машине уже %d (твоих: %d). Готовых заберу, удалять их не буду; остальные дождутся таймера", total, foreign))
 		end
 	end
 	if CURRENCY_FARM.ENABLED and not BOOTSTRAP and not CF.ready() then
@@ -4092,13 +3890,10 @@ local function main()
 
 		while state.active and state.running do
 			used = {}
-			-- Dark Matter готова: забираем ТОЛЬКО если уже стоим у машины (специально в Tech не идём -
-			-- готовых петов заберём, когда придём класть новых rainbow, или когда целей не останется)
 			if DM.ENABLED and DM.ready() and state.atMachine == "darkmatter" then
 				if DM.collect() then harvest() flushDeletes(true) end
 			end
 			local list = (variant == 0) and buildAllCandidates() or buildCandidates(variant)
-			-- обычных целей нет: не ждём Dark Matter, а берём самых лёгких из тех, что отсеял лимит Max eggs per pet
 			if #list == 0 and X.RELAX then
 				X.relax = true
 				local okR, resR = pcall(function() return (variant == 0) and buildAllCandidates() or buildCandidates(variant) end)
@@ -4131,7 +3926,6 @@ local function main()
 					task.wait(1)
 					continue
 				end
-				-- целей больше нет, но в Dark Matter машине ещё варятся петы: ждём таймер, забираем, проверяем индекс заново
 				if DM.ENABLED and DM.queueCount() > 0 then
 					local r = DM.waitAndCollect()
 					if r == "stopped" then
@@ -4154,7 +3948,6 @@ local function main()
 				end
 				if found then t = found else state.pinned = nil end
 			end
-			-- Dark Matter: берём ОДНОГО пета и ведём до конца (яйца -> golden -> rainbow -> машина), только потом следующего
 			if t.variant == 4 then
 				state.pinned = t.key
 				DM.focusId = t.petId
@@ -4167,8 +3960,6 @@ local function main()
 			end
 			setStatus(string.format("Target: %s (%s) from %s | chance %s%%", t.name, VARIANT_EN[t.variant] or "?", t.egg, string.format("%.4g", t.chance * 100)))
 
-			-- к яйцу НЕ телепортируемся заранее: farm() сначала крафтит/кладёт в машину то, на что уже хватает петов,
-			-- и идёт к яйцу только если яйца реально нужны (раньше было: яйцо -> машина -> яйцо -> машина)
 			local proceed = true
 			t.here = true
 
@@ -4194,7 +3985,6 @@ local function main()
 						state.pinned = pick.key
 					end
 				elseif result == "broke" then
-					-- валюта кончилась прямо во время фарма яиц: докапливаем и возвращаемся к этой же цели
 					local r = CF.runFor(t)
 					if r == "stopped" then
 						finished = true
@@ -4209,7 +3999,6 @@ local function main()
 		end
 	end
 
-	-- если фарм дошёл до конца сам (никто не останавливал) - снимаем переменную
 	local natural = state.running
 	state.running = false
 	if natural then
@@ -4231,7 +4020,6 @@ env[HANDLER_KEY] = function(self, method, ...)
 		return
 	end
 
-	-- Remote-ы фарма монет: RF:InvokeServer("<id монеты>", { "id...", ... }) и RE:FireServer("<id монеты>", "id...")
 	if typeof(self) == "Instance" and type(first) == "string" and tonumber(first) then
 		if method == "InvokeServer" and type(second) == "table" and type(second[1]) == "string"
 			and string.sub(second[1], 1, 2) == "id" then
@@ -4248,7 +4036,6 @@ env[HANDLER_KEY] = function(self, method, ...)
 		return
 	end
 
-	-- машины Golden / Rainbow
 	if Library.Variables.UsingMachine then
 		local remote, uids = self, first
 		task.defer(function()
@@ -4261,10 +4048,6 @@ env[HANDLER_KEY] = function(self, method, ...)
 		return
 	end
 
-	-- возможное удаление петов (массив uid).
-	-- 1) в инвентаре должен быть включён режим удаления (кнопка Delete/Cancel видна),
-	-- 2) пет должен реально существовать до вызова,
-	-- 3) все эти петы должны реально пропасть из инвентаря. Иначе Remote не запоминаем.
 	local okV, vis = pcall(function() return Library.GUI.Inventory.Bottom.VerifyDelete.Visible end)
 	if okV and vis ~= true then return end
 
@@ -4324,10 +4107,10 @@ local function resetRunState()
 	pcall(CF.reset)
 end
 
-startIndexWatcher() -- один раз за запуск скрипта (раньше стартовал внутри main)
+startIndexWatcher()
 
 -- ===== сторож: нет реального прогресса слишком долго -> перезапуск основного цикла =====
-X.STUCK_TIME = X.STUCK_TIME or 120 -- сек без открытий / изменения петов, индекса, валюты, очереди Dark Matter
+X.STUCK_TIME = X.STUCK_TIME or 120
 
 function X.progressSig()
 	local save = Library.Save.Get()
@@ -4343,7 +4126,6 @@ function X.progressSig()
 end
 
 function X.restart(reason)
-	warn("[IndexFarm] перезапуск: " .. reason)
 	logEvent("Auto-restart: " .. reason)
 	if state.mainThread then pcall(task.cancel, state.mainThread) end
 	state.running, state.mainActive, state.promptActive = false, false, false
@@ -4352,13 +4134,12 @@ function X.restart(reason)
 	table.clear(machineCache)
 	table.clear(machineFail)
 	DM.forceArea = nil
-	pcall(harvest) -- не теряем учёт выбитых петов
+	pcall(harvest)
 end
 
 function X.watch()
 	local now = os.clock()
 	local status = tostring(state.status)
-	-- законное ожидание: таймер Dark Matter или твоё ручное действие
 	local waiting = state.promptActive or status:find("Waiting for Dark Matter", 1, true)
 		or status:find("retrying to collect", 1, true)
 	local ok, sig = pcall(X.progressSig)
@@ -4369,7 +4150,6 @@ function X.watch()
 	if now - (X.lastProgress or now) < X.STUCK_TIME then return end
 	X.lastProgress = now
 
-	-- второй раз подряд завис на той же цели -> откладываем её
 	local key = state.curTarget and state.curTarget.key
 	if key and key == X.stuckKey then
 		coolDown(key)
@@ -4377,7 +4157,7 @@ function X.watch()
 	else
 		X.stuckKey = key
 	end
-	X.restart("нет прогресса " .. X.STUCK_TIME .. " сек (" .. status .. ")")
+	X.restart("no progress for " .. X.STUCK_TIME .. " s (" .. status .. ")")
 end
 
 -- страховка: пока фарм идёт, персонаж не должен стоять на поверхности дольше ~1.5 сек
@@ -4415,10 +4195,10 @@ function X.liftUp()
 			task.wait(0.1)
 		end
 		X.lifting = false
-		if _G.AutoIndexFarm then return end -- за это время включили снова
+		if _G.AutoIndexFarm then return end
 		local ch = player.Character
 		local root = ch and ch:FindFirstChild("HumanoidRootPart")
-		if not root or not SafeTP.standing(root.Position) then return end -- мы и так не под картой
+		if not root or not SafeTP.standing(root.Position) then return end
 		SafeTP.release()
 		root.CFrame = root.CFrame + Vector3.new(0, SafeTP.DEPTH, 0)
 		pcall(function()
@@ -4434,15 +4214,12 @@ state.thread = task.spawn(function()
 		pcall(X.sync)
 		local on = _G.AutoIndexFarm and true or false
 		if state.wasOn and not on then pcall(X.liftUp) end
-		-- Auto Index включили заново (было выключено) -> скипнутые цели снова доступны
-		-- (авто-перезапуск сторожем сюда не попадает: переменная при нём не выключается)
 		if on and not state.wasOn then table.clear(state.skippedKeys) end
 		state.wasOn = on
 		if on and state.running then pcall(X.keepSunk) end
 
 		if on then
-			local okW, errW = pcall(X.watch)
-			if not okW then warn("[IndexFarm] сторож: " .. tostring(errW)) end
+			pcall(X.watch)
 		end
 
 		if on and not state.mainActive then
@@ -4452,13 +4229,11 @@ state.thread = task.spawn(function()
 			state.mainThread = task.spawn(function()
 				local ok, err = pcall(main)
 				if not ok then
-					warn("[IndexFarm] ошибка: " .. tostring(err))
 					logEvent("Error: " .. tostring(err))
 					setStatus("Error: " .. tostring(err))
 					state.running = false
 					Library.Variables.UsingMachine = false
 					Library.Variables.Teleporting = false
-					-- до 5 перезапусков за 10 минут, потом выключаемся
 					if os.clock() - (X.errSince or -1e9) > 600 then X.errSince, X.errCount = os.clock(), 0 end
 					X.errCount += 1
 					if X.errCount > 5 then
@@ -4477,3 +4252,40 @@ state.thread = task.spawn(function()
 		task.wait(0.2)
 	end
 end)
+
+local sigConn
+function state.Destroy()
+	if state.destroyed then return end
+	state.destroyed = true
+	local wasRunning = state.running
+	state.active, state.running = false, false
+	if sigConn then pcall(function() sigConn:Disconnect() end) end
+	if state.thread then pcall(task.cancel, state.thread) end
+	if state.mainThread then pcall(task.cancel, state.mainThread) end
+	for _, c in ipairs(state.connections) do pcall(function() c:Disconnect() end) end
+	for _, c in ipairs(SafeTP.conns or {}) do pcall(function() c:Disconnect() end) end
+	if env.__IndexFarm2Run == RUN_ID then
+		_G.AutoIndexFarm = false
+		if wasRunning then
+			Library.Variables.UsingMachine = false
+			Library.Variables.Teleporting = false
+		end
+	end
+	local ch = player.Character
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	if root and SafeTP.standing(root.Position) then
+		SafeTP.release()
+		root.CFrame = root.CFrame + Vector3.new(0, SafeTP.DEPTH, 0)
+		pcall(function()
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+		end)
+	end
+	SafeTP.clear()
+	if env[KEY] == state then env[KEY] = nil end
+end
+
+local sig = env.PetsSignal
+if sig and sig.OnClose then
+	sigConn = sig.OnClose(function() state.Destroy() end)
+end
