@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ggwwwwww
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ww
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -386,11 +386,25 @@ end
 
 -------------------------Event-----------------------
 
-local AutoFarmCat = Window:Category("Event")
+local EventCat = Window:Category("Event")
+local MainCat = Window:Category("Main")
+
+-- создаётся первой, поэтому открыта при запуске
 local EventPage = Window:Page({
 		Name = "Auto Farm",
 		Icon = "https://files.catbox.moe/45tmdr.png",
-		Category = AutoFarmCat
+		Category = MainCat
+})
+
+local NoEventPage = Window:Page({
+	Name = "Event",
+	Icon = "https://files.catbox.moe/omancx.png",
+	Category = EventCat
+})
+
+NoEventPage:Section({ Name = "Event", Side = 1, Icon = "https://files.catbox.moe/omancx.png" }):Paragraph({
+	Name = "No event right now",
+	Text = "There is no active event at the moment. Check back later."
 })
 
 --AutoFarm--
@@ -986,9 +1000,8 @@ FarmSettings:Slider({
 
 -------------------------Main-----------------------
 
-local MainCat = Window:Category("Main")
 local MainPage = Window:Page({
-	Name = "Main",
+	Name = "General",
 	Icon = "https://files.catbox.moe/ibf7ki.png",
 	Category = MainCat
 })
