@@ -58,8 +58,7 @@ do
 			entry.fn = nil
 			if fn then
 				task.spawn(function()
-					local ok, err = pcall(fn)
-					if not ok then warn("[PetsSignal] ошибка в обработчике закрытия: " .. tostring(err)) end
+					pcall(fn)
 				end)
 			end
 		end
@@ -76,11 +75,6 @@ end
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local DEBUG = false -- печатает в F9 что приходит из дропдауна lol
-
-local function dprint(...)
-	if DEBUG then print("[GUI]", ...) end
-end
 
 local scripts = {
   'AutoFarm/AutoCollectOrbsLootBags.lua',
@@ -111,11 +105,10 @@ do
 		task.spawn(function()
 			local ok, err = pcall(function()
 				local code = game:HttpGet(baseUrl .. scriptName)
-				if not code then error("пустой ответ") end
+				if not code then error("empty response") end
 				loadstring(code)()
 			end)
 			if not ok then
-				warn("Ошибка при загрузке " .. scriptName .. ": " .. tostring(err))
 				table.insert(failedScripts, scriptName)
 			end
 			pending -= 1
@@ -445,12 +438,10 @@ local function pushItems(dropdown, items)
 	for _, method in ipairs({ "Refresh", "SetItems", "SetOptions", "SetValues" }) do
 		if type(dropdown[method]) == "function" then
 			if pcall(dropdown[method], dropdown, items) then
-				dprint("список обновлён методом", method)
 				return true
 			end
 		end
 	end
-	dprint("у дропдауна нет метода обновления списка")
 	return false
 end
 
@@ -542,7 +533,6 @@ local function getTypeItems()
 	return {}
 end
 
-dprint("локаций на старте:", #getLocationItems(), "| типов монет:", #getTypeItems())
 
 local LocationDropdown = AutoFarmSection:Dropdown({
 	Name = "Farm Locations",
@@ -551,17 +541,9 @@ local LocationDropdown = AutoFarmSection:Dropdown({
 	Items = getLocationItems(),
 	Multi = true,
 	Callback = function(Value)
-		if DEBUG then
-			dprint("callback:", typeof(Value), Value)
-			if type(Value) == "table" then
-				for k, v in pairs(Value) do dprint("   ", k, v) end
-			end
-		end
-
 		local list = normalize(Value)
 		if sameList(list, selectedLocations) then return end -- тот же выбор (например, возврат после обновления списка)
 		selectedLocations = list
-		dprint("выбрано:", table.concat(selectedLocations, ", "))
 
 		local tools = _G.PetTools
 		if tools and tools.AutoFarm.Enabled then -- пустой выбор тоже применяем, иначе фарм молча продолжал бы старые локации
@@ -574,10 +556,6 @@ local LocationDropdown = AutoFarmSection:Dropdown({
 local locStable = newStableList(getLocationItems)
 locStable.add(getLocationItems())
 
-if DEBUG then
-	for k, v in pairs(LocationDropdown) do dprint("dropdown:", k, typeof(v)) end
-end
-
 -- ===== ВЫБОР ТИПОВ МОНЕТ =====
 -- Группы монет: Coins, Chests, Safes, Vaults + найденные на карте (Diamonds, Presents, ...).
 -- Локации выбираются отдельным списком выше: фарм = выбранные группы в выбранных локациях.
@@ -585,7 +563,6 @@ end
 do
 	local tools = _G.PetTools
 	if not (tools and tools.CoinManager and tools.CoinManager.GetCoinTypes) then
-		warn("[GUI] В загруженном AutoFarm.lua нет GetCoinTypes: на GitHub лежит старая версия, залей новую")
 		Library:Notification({
 			Title = "Pets Farm",
 			Description = "AutoFarm.lua is outdated (no coin types). Update it on GitHub",
@@ -606,7 +583,6 @@ local CoinTypeDropdown = AutoFarmSection:Dropdown({
 		local list = normalize(Value)
 		if sameList(list, selectedTypes) then return end
 		selectedTypes = list
-		dprint("типы монет:", table.concat(list, ", "))
 		local tools = _G.PetTools
 		if tools and tools.AutoFarm and tools.AutoFarm.SetCoinTypes then
 			tools.AutoFarm.SetCoinTypes(list)
@@ -615,7 +591,6 @@ local CoinTypeDropdown = AutoFarmSection:Dropdown({
 	end
 })
 
-dprint("Coin Types items:", table.concat(getTypeItems(), ", "))
 local typeStable = newStableList(getTypeItems)
 typeStable.add(getTypeItems())
 
@@ -853,7 +828,6 @@ end
 -- максимум слайдера = число петов на старте, но не меньше уже выбранного значения
 -- (во время смены мира петы могут быть ещё не прогружены)
 local PetCountAtStart = math.max(getPetCount(), math.floor(tonumber(cfgDefault("PetsPerCoin", 1)) or 1), 2)
-dprint("петов экипировано:", getPetCount())
 
 local FarmSettings = EventPage:Section({
 	Name = "Farm Settings",
@@ -945,7 +919,6 @@ task.spawn(function()
 				appliedPetMax = n
 			elseif not sliderMaxWarned then
 				sliderMaxWarned = true
-				warn("[GUI] библиотека не умеет менять Max слайдера на лету: пэтов " .. n .. ", слайдер остался на " .. appliedPetMax)
 			end
 		end
 	end
@@ -1123,7 +1096,6 @@ local function getEggItems()
 	return tools and tools.GetEggNames() or {}
 end
 
-dprint("яиц на старте:", #getEggItems())
 
 local EggSection = EggsPage:Section({ Name = "Egg Opener", Side = 1, Icon = "https://files.catbox.moe/5ew30s.png" })
 
@@ -1142,7 +1114,6 @@ local EggDropdown = EggSection:Dropdown({
 	Multi = false,
 	Callback = function(Value)
 		selectedEgg = normalize(Value)[1]
-		dprint("яйцо:", tostring(selectedEgg))
 		local tools = _G.EggTools
 		if tools then tools.AutoOpen.Egg = selectedEgg end
 	end
@@ -1838,7 +1809,6 @@ task.spawn(function()
 		pcall(function() planLog:SetText(logT) end)
 		end)
 		if not okU then
-			warn("[AutoIndex GUI] " .. tostring(errU))
 			pcall(function() dmInfo:SetText("GUI error: " .. tostring(errU)) end)
 			pcall(function() planNow:SetText("GUI error: " .. tostring(errU)) end)
 		end
@@ -1903,7 +1873,6 @@ task.spawn(function()
 
 		end)
 		if not okS then
-			warn("[AutoIndex GUI] " .. tostring(errS))
 			lines[#lines + 1] = "GUI error: " .. tostring(errS)
 		end
 		pcall(function() IndexInfo:SetText(table.concat(lines, "\n")) end)
@@ -1978,7 +1947,6 @@ do
 	local genv = (getgenv and getgenv()) or _G
 	local s = genv.__IndexFarm2
 	if s and not s.hasCfg then
-		warn("[GUI] AutoIndex.lua на GitHub старой версии: настройки индекса работать не будут, залей новую")
 		pcall(function()
 			Library:Notification({
 				Title = "Auto Index",
