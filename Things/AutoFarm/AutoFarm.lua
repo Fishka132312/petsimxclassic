@@ -1,29 +1,21 @@
---------------------------------------------------------------------------------цйййй
--- AUTOFARM v2 + выбор типов монет (AutoFarm.SetCoinTypes)
--- Changes compared to the old version (based on the game's Coins/Pets/Select Pets scripts):
---  1. Remotes are called through the game's own Library.Network ("Join Coin" / "Farm Coin"),
---     the same way the game does it -> no need to click a coin manually anymore,
---     extra arguments/tokens are filled in by the game itself. The old remote hook is kept as a fallback.
---  2. Coins the server would reject anyway are skipped:
---     - locked zones (some "Coin" models have a PreventClick attribute),
---     - coins that are still falling (HasLanded is required),
---     - coins with Health <= 0 (dying).
---  3. The search radius adapts automatically to the game's CoinGrabDistance, and every
---     ProbeInterval seconds the script checks whether the server accepts coins farther away.
---  4. The pet closest to the coin is picked (like GetClosestPet in the game), not in list order.
---  5. If there are fewer free coins than pets, the extra pets join the "fattest" coins
---     (before, they just stood idle).
---  6. Hits: while no damage is being dealt - send them often; once Health starts dropping -
---     stop spamming (the game itself sends "Farm Coin" once on arrival). If damage stalls -
---     resume; if that happens 3 times, the script switches to constant hits
---     (like the old version).
---  7. Only pets that the server actually accepted (from the Join Coin response) are used to hit.
---  8. Coins with Health <= 0 are released immediately, TravelGrace is shortened.
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).
+-- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
+--   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
+--   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
+--   CoinManager.GetCoinTypes()  -- список групп: Coins, Chests, Safes, Vaults + найденные на карте
+--   PetTools.Config             -- CONFIG ниже; интервалы читаются каждый цикл, поэтому меняются на лету
+-- Повторный запуск: PetTools.Destroy() гасит прошлую копию (RUN_ID отсекает наложение запусков).
+-- Закрытие GUI: env.PetsSignal вызывает Destroy (циклы, коннекты, коробка Safe Farm, хуки становятся пассивными).
 --
--- Usage: AutoFarm.Start(locations) / AutoFarm.Stop() / AutoFarm.SetLocation(...)
---        AutoFarm.SetCoinTypes({ "Small Chests", "Large Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
---        CoinManager.GetCoinTypes()              -- список групп: Coins, Chests, Safes, Vaults + найденные (Diamonds, Presents...)
---        CoinManager.PrintTypes()                -- напечатать в консоль группы, какие монеты в них попали и сколько их на карте
+-- Как работает:
+--  1. Ремоуты "Join Coin" / "Farm Coin" вызываются через helper-ы Library.Network (как это делает игра).
+--     Старый хук __namecall остаётся запасным вариантом, если ремоуты найти не удалось.
+--  2. Пропускаются монеты, которые сервер всё равно отклонит: закрытые зоны (PreventClick),
+--     ещё падающие монеты (HasLanded), монеты с Health <= 0.
+--  3. Радиус поиска подстраивается под CoinGrabDistance игры, раз в ProbeInterval сек проверяется дальность.
+--  4. К монете берётся ближайший пет; если монет меньше, чем петов, лишние петы идут на самые толстые монеты.
+--  5. Удары: пока урона нет - шлём часто; когда Health падает - не спамим; если урон встал - возобновляем,
+--     после 3 таких случаев бьём постоянно (как в старой версии). Бьют только петы, принятые сервером.
 --------------------------------------------------------------------------------
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
@@ -75,7 +67,6 @@ local CONFIG = {
 	SafeHeight = 12, -- высота коробки
 	SafeThick  = 4,  -- толщина стенок
 	SafeCheck  = 0.5, -- как часто проверять, что игрок всё ещё в коробке (респавн, смена мира, смена локации)
-	Debug = false, -- true = печатать в консоль отказы сервера (PetTools.Config.Debug = true)
 }
 
 --------------------------------------------------------------------------------
@@ -93,6 +84,11 @@ if _G.PetTools then
 	if _G.PetTools.AutoFarm then _G.PetTools.AutoFarm.Stop() end
 	if _G.PetTools.Destroy then _G.PetTools.Destroy() end
 end
+
+local env = (getgenv and getgenv()) or _G
+local RUN_ID = (env.__PetToolsRun or 0) + 1
+env.__PetToolsRun = RUN_ID
+env.__PetToolsOff = false
 
 local learnNotified = false
 
@@ -204,6 +200,7 @@ local function installHook()
 			local method = getnamecallmethod()
 			if (method == "InvokeServer" or method == "FireServer")
 				and (needRF() or needRE())
+				and not env.__PetToolsOff
 				and not checkcaller()
 			then
 				local a, b = ...
@@ -282,11 +279,9 @@ end
 if Library then
 	Net.useLibrary = false -- never go through Library.Network.Invoke/Fire (blocked by _check)
 	if not resolveFarmRemotes() then
-		print("[Pets] ремоуты не найдены автоматически -> хук + автоклик")
 		installHook()
 	end
 else
-	print("[Pets] Library не загрузился -> хук + автоклик")
 	installHook()
 end
 
@@ -320,7 +315,6 @@ local function remotesReady()
 	if not autoFindTried then
 		autoFindTried = true
 		if autoFindRemotes() then
-			print("[Pets] ремоуты найдены автоматически: " .. _G.PetRF:GetFullName() .. " / " .. _G.PetRE:GetFullName())
 			return true
 		end
 		-- имена ремоутов в игре случайные и меняются каждый заход - по имени их не найти
@@ -663,37 +657,6 @@ function CoinManager.GetCoinTypes()
 	return labels
 end
 
--- в консоль: какие монеты в какую группу попали (удобно, если что-то оказалось не в той группе)
-function CoinManager.PrintTypes()
-	local groups, order = {}, {}
-	for coin in pairs(CoinManager.AllCoins) do
-		local tn = coinTypeName(coin)
-		local g = classify(tn, coin).name
-		local e = groups[g]
-		if not e then
-			e = { n = 0, names = {} }
-			groups[g] = e
-			order[#order + 1] = g
-		end
-		e.n += 1
-		local label = coinLocation(coin) .. " / " .. coinBaseName(coin) .. " <" .. coinCategory(tn) .. ">"
-		if g:find("Chests", 1, true) then
-			local hp = chestHp[coinLocation(coin)] and chestHp[coinLocation(coin)][coinBaseName(coin)]
-			label = label .. (hp and (" hp~" .. math.floor(hp)) or " (размер по слову/правке)")
-		end
-		e.names[label] = (e.names[label] or 0) + 1
-	end
-	table.sort(order)
-	for _, g in ipairs(order) do
-		local e = groups[g]
-		print(string.format("[Pets] %s x%d", g, e.n))
-		local lines = {}
-		for label, n in pairs(e.names) do lines[#lines + 1] = label .. " x" .. n end
-		table.sort(lines)
-		for _, line in ipairs(lines) do print("[Pets]    " .. line) end
-	end
-end
-
 -- is the coin suitable for farming (what the server will surely accept)
 local coinUsable
 coinUsable = function(coin)
@@ -822,17 +785,6 @@ local function sendPets(coin, a, pets, isExtra)
 		if not isExtra and assignments[coin] == a then assignments[coin] = nil end
 		return
 	end
-	if CONFIG.Debug then -- детектор: пет уже числится на другой монете
-		for _, a2 in pairs(assignments) do
-			if a2 ~= a then
-				for _, id in ipairs(pets) do
-					if table.find(a2.pets, id) or a2.pending[id] then
-						print("[Pets] ДУБЛЬ: пет " .. id .. " уже на другой монете")
-					end
-				end
-			end
-		end
-	end
 	for _, id in ipairs(pets) do a.pending[id] = true end
 
 	task.spawn(function()
@@ -891,12 +843,6 @@ local function sendPets(coin, a, pets, isExtra)
 			if isExtra then
 				a.noExtraUntil = os.clock() + 10
 			elseif assignments[coin] == a and #a.pets == 0 and next(a.pending) == nil then
-				if CONFIG.Debug then
-					local pos, origin = getPos(coin), getRootPos()
-					print(string.format("[Pets] отказ: %s | причина: %s | дистанция: %s",
-						coinTypeName(coin), tostring(reason or (ok and "пустой ответ" or "ошибка вызова")),
-						(pos and origin) and tostring(math.floor((pos - origin).Magnitude)) or "?"))
-				end
 				assignments[coin] = nil
 				CoinManager.Reject(coin, reason and CONFIG.RejectMsgCooldown or CONFIG.RejectCooldown)
 			end
@@ -1310,13 +1256,8 @@ end
 -- key = имя поля в CONFIG: интервал читается каждый цикл, поэтому слайдеры в GUI работают на лету
 local function loop(id, key, fn)
 	task.spawn(function()
-		local lastErr
 		while AutoFarm.Enabled and runId == id do
-			local ok, err = pcall(fn)
-			if not ok and err ~= lastErr then
-				lastErr = err
-				warn("[Pets] ошибка в цикле " .. key .. ": " .. tostring(err))
-			end
+			pcall(fn)
 			task.wait(math.max(0.01, tonumber(CONFIG[key]) or 0.2))
 		end
 	end)
@@ -1349,14 +1290,9 @@ function AutoFarm.Start(locations)
 		end)
 	end
 	-- Hop: ротация по таймеру HopTime (каждый кадр проверяем, не пора ли)
-	local lastHopErr
 	table.insert(farmConnections, RunService.Heartbeat:Connect(function()
 		if CONFIG.Mode ~= "Hop" then return end
-		local ok, err = pcall(PetController.HopStep, AutoFarm.Location)
-		if not ok and err ~= lastHopErr then
-			lastHopErr = err
-			warn("[Pets] ошибка Hop: " .. tostring(err))
-		end
+		pcall(PetController.HopStep, AutoFarm.Location)
 	end))
 	table.insert(farmConnections, CoinsFolder.ChildRemoved:Connect(function(c)
 		if assignments[c] then assignments[c] = nil end
@@ -1424,9 +1360,8 @@ function AutoFarm.Restart()
 	AutoFarm.Stop()
 	table.clear(CoinManager.Rejected)
 	-- если Start упал с ошибкой, пробуем ещё раз: фарм не должен остаться выключенным из-за одной ошибки
-	local ok, err = pcall(AutoFarm.Start, loc)
+	local ok = pcall(AutoFarm.Start, loc)
 	if not ok then
-		warn("[Pets] ошибка при перезапуске (пробую ещё раз): " .. tostring(err))
 		AutoFarm.Enabled = false
 		task.wait(0.5)
 		pcall(AutoFarm.Start, loc)
@@ -1737,8 +1672,7 @@ function AutoFarm.SafeStart(locations)
 
 	table.insert(Safe.Conns, RunService.Stepped:Connect(safeNoclip))
 	table.insert(Safe.Conns, RunService.Heartbeat:Connect(function()
-		local ok, err = pcall(safeHold)
-		if not ok then warn("[Pets] SafeFarm hold: " .. tostring(err)) end
+		pcall(safeHold)
 	end))
 
 	task.spawn(function()
@@ -1784,16 +1718,33 @@ function AutoFarm.SafeStop()
 	Safe.Anchor, Safe.Loc = nil, nil
 end
 
-_G.PetTools = {
+local destroyed, sigConn, tools = false, nil, nil
+
+local function destroy()
+	if destroyed then return end
+	destroyed = true
+	if sigConn then pcall(function() sigConn:Disconnect() end) end
+	local current = env.__PetToolsRun == RUN_ID
+	if current then env.__PetToolsOff = true end
+	pcall(AutoFarm.SafeStop)
+	pcall(AutoFarm.Stop)
+	for _, c in ipairs(CoinManager.Connections) do pcall(function() c:Disconnect() end) end
+	table.clear(CoinManager.Connections)
+	if current then _G.PetsManualJoin = nil end
+	if _G.PetTools == tools then _G.PetTools = nil end
+end
+
+tools = {
 	GetPetCount = function() return #GetEquippedPets() end, -- сколько петов сейчас экипировано
 	CoinManager = CoinManager,
 	PetController = PetController,
 	AutoFarm = AutoFarm,
 	Config = CONFIG,
-	Destroy = function()
-		AutoFarm.SafeStop()
-		AutoFarm.Stop()
-		for _, c in ipairs(CoinManager.Connections) do c:Disconnect() end
-		table.clear(CoinManager.Connections)
-	end,
+	Destroy = destroy,
 }
+_G.PetTools = tools
+
+local sig = env.PetsSignal
+if sig and sig.OnClose then
+	sigConn = sig.OnClose(destroy)
+end
