@@ -1232,6 +1232,7 @@ end
 
 EggTools.AutoOpen = AutoOpen
 EggTools.Config = CONFIG
+EggTools.SafeTP = SafeTP -- used by AutoRankRewards.lua
 _G.EggTools = EggTools
 
 --------------------------------------------------------------------------------
