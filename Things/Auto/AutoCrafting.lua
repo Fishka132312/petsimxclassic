@@ -1,20 +1,20 @@
--- LocalScript: AutoMachines = AutoGolden + AutoRainbow + AutoDarkMatter в одном файле
---
--- Совместимо с GUI из petsimx.lua: сохранены те же глобальные переменные и те же объекты состояния.
---   _G.AutoGoldenCraft   / _G.AutoGoldenPets   (1-6)   -> getgenv().__AutoGolden.goToMachine()
---   _G.AutoRainbowCraft  / _G.AutoRainbowPets  (1-6)   -> getgenv().__AutoRainbow.goToMachine()
---   _G.AutoDarkMatter                                   -> getgenv().__AutoDarkMatter.goToMachine() / GetStatus() / collectNow()
---
--- Что объединено (общий код один раз вместо трёх):
---   * телепорт между мирами (3 способа + проверка, что мир реально сменился)
---   * поиск модели машины в карте мира
---   * поиск Remote через помощник _remoteFunction
---   * ОДИН хук __namecall вместо двух (сам определяет, golden это крафт или rainbow)
---   * общий замок телепорта: кнопки TP и поездка Dark Matter не мешают друг другу
--- Повторный запуск скрипта отключает прошлую копию.
-
+-- AutoMachines: Golden + Rainbow + Dark Matter + Fuse + Auto Craft по числу петов в одном файле.
+-- Управляется GUI (petsimx.lua) через глобальные переменные и объекты состояния в getgenv():
+--   _G.AutoGoldenCraft / AutoGoldenPets(1-6)    -> env.__AutoGolden.goToMachine()
+--   _G.AutoRainbowCraft / AutoRainbowPets(1-6)  -> env.__AutoRainbow.goToMachine()
+--   _G.AutoDarkMatter / AutoDarkMatterPets(1-6) -> env.__AutoDarkMatter.goToMachine() / GetStatus() / GetAutoCraftStatus() / collectNow()
+--   _G.AutoFuse / AutoFusePets(3-12), _G.AutoCraftByInventory / AutoCraftPetCount(100-1000), _G.SafeTeleport
+-- Повторный запуск: env.__AutoMachines.Destroy() гасит прошлую копию (RUN_ID отсекает наложение запусков).
+-- Закрытие GUI: env.PetsSignal вызывает Destroy (потоки, коннекты, коробки Safe Teleport, флаги).
 local env = (getgenv and getgenv()) or _G
 local UMB_KEY, HOOK_KEY = "__AutoMachines", "__AutoMachinesHook"
+
+if env[UMB_KEY] and env[UMB_KEY].Destroy then
+	pcall(env[UMB_KEY].Destroy)
+end
+local RUN_ID = (env.__AutoMachinesRun or 0) + 1
+env.__AutoMachinesRun = RUN_ID
+env.__AutoMachinesOff = false
 
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
@@ -23,17 +23,15 @@ local player = Players.LocalPlayer
 
 local Library = require(RS:WaitForChild("Framework"):WaitForChild("Library"))
 while not Library.Loaded do RunService.Heartbeat:Wait() end
+if env.__AutoMachinesRun ~= RUN_ID then return end
 
 local Dir = Library.Directory
 local WC = Library.WorldCmds
 
---------------------------------------------------------------------------------
--- Отключаем прошлую копию (и этого скрипта, и отдельных AutoGolden/AutoRainbow/AutoDarkMatter)
---------------------------------------------------------------------------------
 local function stopCrafterState(s)
 	if type(s) ~= "table" then return end
 	local wasRunning = s.running
-	s.active, s.running = false, false
+	s.active, s.running, s.tping, s.batch = false, false, false, false
 	if s.thread then pcall(task.cancel, s.thread) end
 	if type(s.connections) == "table" then
 		for _, c in ipairs(s.connections) do pcall(function() c:Disconnect() end) end
@@ -41,23 +39,15 @@ local function stopCrafterState(s)
 	if wasRunning then pcall(function() Library.Variables.UsingMachine = false end) end
 end
 
-if env[UMB_KEY] and env[UMB_KEY].Destroy then
-	pcall(env[UMB_KEY].Destroy)
-end
-
--- глобальный замок телепорта: одновременно возит игрока только один модуль
+-- замок телепорта: одновременно возит игрока только один модуль
 local tpBusy = false
 
---------------------------------------------------------------------------------
--- ОБЩИЕ УТИЛИТЫ
---------------------------------------------------------------------------------
 local function timed(sec, fn, ...)
 	local args, res = table.pack(...), nil
 	task.spawn(function() res = table.pack(pcall(fn, table.unpack(args, 1, args.n))) end)
 	local t0 = os.clock()
 	while not res and os.clock() - t0 < sec do task.wait(0.05) end
 	if not res then
-		warn("[AutoMachines] сервер не ответил за " .. sec .. " сек")
 		return table.pack(false, "timeout")
 	end
 	return res
@@ -85,15 +75,9 @@ local function stopVelocity(root)
 	end)
 end
 
-
---------------------------------------------------------------------------------
--- SAFE TELEPORT (как в EggsOpen.lua): если в GUI включён Safe Teleport (_G.SafeTeleport),
--- каждый телепорт к машине опускает игрока на SAFE_DEPTH студов НИЖЕ неё, внутрь невидимой
--- закрытой коробки с ноуклипом. Крафт и сбор идут оттуда.
--- Если машина не принимает действия на такой глубине - уменьши SAFE_DEPTH (например, 8).
--- Коробки называются "MachineSafeBox" (не "SafeTPBox_..."), чтобы Auto Dark Matter и автокрафт
--- не принимали наше собственное укрытие за укрытие от яиц и не вставали на паузу.
---------------------------------------------------------------------------------
+-- Safe Teleport (_G.SafeTeleport): телепорт к машине опускает игрока на SAFE_DEPTH студов ниже неё,
+-- в невидимую закрытую коробку с ноуклипом. Коробки называются MachineSafeBox, чтобы другие скрипты
+-- не принимали их за укрытие от яиц. Если машина не принимает действия на такой глубине - уменьшить SAFE_DEPTH.
 local SAFE_DEPTH = 15
 local SafeTP = {
 	DEPTH = SAFE_DEPTH, SIZE = 16, HEIGHT = 12, THICK = 4, MAXBOXES = 6,
@@ -129,7 +113,6 @@ local function safeFootOffset()
 	return off
 end
 
--- снимает ноуклип и отпускает игрока из коробки
 function SafeTP.release()
 	SafeTP.CURRENT = nil
 	for d, was in pairs(SafeTP.SAVED) do
@@ -207,7 +190,7 @@ function SafeTP.box(pos)
 	return floor
 end
 
--- cf (настоящая цель) -> cf на DEPTH студов ниже + коробка + ноуклип. Safe Teleport выключен -> cf как есть
+-- настоящая цель -> CFrame на DEPTH ниже + коробка. Safe Teleport выключен -> cf как есть
 function SafeTP.dest(cf)
 	if not SafeTP.on() then
 		if next(SafeTP.PARTS) then SafeTP.clear() end
@@ -232,7 +215,19 @@ function SafeTP.standing(pos)
 	return false
 end
 
--- "настоящая" позиция над землёй (для расстояния до машины): если мы в коробке - поднимаем на DEPTH
+-- при остановке: если игрок в коробке, поднимает его обратно, чтобы не упал под карту
+function SafeTP.shutdown()
+	local ch = player.Character
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	if root and SafeTP.standing(root.Position) then
+		SafeTP.release()
+		root.CFrame = root.CFrame + Vector3.new(0, SafeTP.DEPTH, 0)
+		stopVelocity(root)
+	end
+	SafeTP.clear()
+end
+
+-- позиция над землёй (для расстояния до машины): внутри коробки добавляем DEPTH
 function SafeTP.real(pos)
 	if SafeTP.standing(pos) then return pos + Vector3.new(0, SafeTP.DEPTH, 0) end
 	return pos
@@ -260,7 +255,6 @@ do
 	local c2 = RunService.Heartbeat:Connect(function()
 		local f = SafeTP.CURRENT
 		if f and not SafeTP.on() then
-			-- Safe Teleport выключили, пока мы под картой: поднимаем обратно и убираем коробки
 			local ch = player.Character
 			local root = ch and ch:FindFirstChild("HumanoidRootPart")
 			if root and SafeTP.standing(root.Position) then
@@ -281,7 +275,6 @@ do
 		local half = SafeTP.SIZE / 2
 		local dx, dz = p.X - i.cx, p.Z - i.cz
 		local ceilY = i.floorTop + SafeTP.HEIGHT
-		-- далеко за пределами коробки = унесло чужим телепортом (респавн, смена мира): отпускаем
 		if math.abs(dx) > half + 8 or math.abs(dz) > half + 8 or p.Y < i.floorTop - 8 or p.Y > ceilY + 8 then
 			SafeTP.release()
 			return
@@ -324,7 +317,6 @@ local function areaUsable(an)
 	return ok and res and true or false
 end
 
--- "Town", а если её нет - самая первая область первого мира
 local function townArea()
 	if areaUsable("Town") then return "Town" end
 	local firstWorld, order
@@ -352,7 +344,7 @@ local function machinePos(inst)
 	return inst.Position
 end
 
--- Поиск модели машины. ctx = { exact = "Имя", match = function(lowerName) -> bool, cache = nil }
+-- ctx = { exact = имя в map.Interactive, match = function(lowerName) -> bool, cache }
 local function findModel(ctx, area)
 	if not inMachineWorld(area) then ctx.cache = nil; return nil end
 	local c = ctx.cache
@@ -400,9 +392,6 @@ local function listMachineNames()
 	return names
 end
 
---------------------------------------------------------------------------------
--- ОБЩИЙ ТЕЛЕПОРТ МЕЖДУ МИРАМИ (3 способа, каждый раз проверяем, что мир сменился)
---------------------------------------------------------------------------------
 local isExec = isexecutorclosure or checkclosure or function() return false end
 local GC
 local function findFn(name, marker)
@@ -473,7 +462,6 @@ local function canAct()
 	return true
 end
 
--- keepGoing() -> false = прервать ожидание/телепорт
 local function waitCanAct(sec, keepGoing)
 	local t0 = os.clock()
 	while keepGoing() and not canAct() and os.clock() - t0 < sec do task.wait(0.1) end
@@ -506,7 +494,6 @@ local function areaPadPos(area)
 	return nil
 end
 
--- ждём, пока игра РЕАЛЬНО перенесёт персонажа на площадку области и он перестанет двигаться
 local function waitLanded(area, startPos, sec)
 	local t0 = os.clock()
 	local lastP, stableSince = nil, nil
@@ -532,6 +519,7 @@ local function waitLanded(area, startPos, sec)
 	return false
 end
 
+-- способы телепорта по порядку; успех = мир реально сменился и персонаж приземлился
 local TELEPORT_STRATEGIES = {
 	{ "game function", function(area)
 		local r = timed(40, TeleportFn, area)
@@ -595,10 +583,6 @@ local function safeTeleport(area, keepGoing, retries)
 	return false, lastErr
 end
 
---------------------------------------------------------------------------------
--- ОБЩИЙ ПОИСК REMOTE (через помощник _remoteFunction у Network.Invoke)
--- Сам Library.Network.Invoke отсюда вызывать нельзя для поиска: _check блокирует и логирует.
---------------------------------------------------------------------------------
 local function dbgName(f)
 	local n
 	local okN, r = pcall(function() return debug.info(f, "n") end)
@@ -610,6 +594,7 @@ local function dbgName(f)
 	return n
 end
 
+-- достаёт из upvalue-ов Network.Invoke помощник _remoteFunction(name) -> RemoteFunction (Network.Invoke для поиска вызывать нельзя: блокирует и логирует)
 local function getResolver(carrier, wantName)
 	if type(carrier) ~= "function" or not debug.getupvalues then return nil end
 	local okU, ups = pcall(debug.getupvalues, carrier)
@@ -620,22 +605,19 @@ local function getResolver(carrier, wantName)
 	return type(ups[2]) == "function" and ups[2] or nil
 end
 
---------------------------------------------------------------------------------
--- ОДИН ХУК __namecall для Golden и Rainbow
--- Ловит InvokeServer(таблица uid) внутри Convert() и по пету понимает, чей это ремоут:
---   пет НЕ golden -> Golden Machine; пет golden (не rainbow/dm) -> Rainbow Machine
---------------------------------------------------------------------------------
--- держатель remote Dark Matter машины (общий для хука и автокрафта)
+-- remote крафта Dark Matter машины, общий для хука и автокрафта
 local dmHolder = env.__AutoMachinesDMHolder or {}
 env.__AutoMachinesDMHolder = dmHolder
 
+-- Один хук __namecall: ловит InvokeServer(uids) при Library.Variables.UsingMachine и по первому пету определяет remote:
+-- обычный -> Golden, golden -> Rainbow, rainbow -> Dark Matter. Ставится один раз за сессию; env.__AutoMachinesOff делает его пассивным.
 if not env[HOOK_KEY] then
 	env[HOOK_KEY] = true
 	env.__AutoMachinesPending = false
 	if hookmetamethod and newcclosure and getnamecallmethod then
 		local old
 		old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-			if getnamecallmethod() == "InvokeServer" then
+			if getnamecallmethod() == "InvokeServer" and not env.__AutoMachinesOff then
 				local g, r, dh = env.__AutoGolden, env.__AutoRainbow, env.__AutoMachinesDMHolder
 				local needG = g and g.active and not g.remote
 				local needR = r and r.active and not r.remote
@@ -651,7 +633,6 @@ if not env[HOOK_KEY] then
 							if okP and pet and not pet.dm then
 								local gg, rr, dd = env.__AutoGolden, env.__AutoRainbow, env.__AutoMachinesDMHolder
 								if pet.r then
-									-- rainbow пет -> Dark Matter машина
 									if dd and not dd.remote then dd.remote = remote end
 								elseif pet.g then
 									if rr and rr.active and not rr.remote then rr.remote = remote end
@@ -666,31 +647,28 @@ if not env[HOOK_KEY] then
 			end
 			return old(self, ...)
 		end))
-	else
-		warn("[AutoMachines] hookmetamethod недоступен: remote-ы ищутся только через getgc")
 	end
 end
 
---------------------------------------------------------------------------------
--- КРАФТ-МАШИНЫ: Golden и Rainbow (одна фабрика, разные настройки)
---------------------------------------------------------------------------------
-local NEAR_DISTANCE = 40   -- ближе этого (студы) считаем, что мы рядом с машиной
-local FAR_DISTANCE  = 60   -- дальше этого крафт не проходит
+-- NEAR_DISTANCE: ближе - стоим у машины; FAR_DISTANCE: дальше - крафт не проходит; DELAY: пауза между крафтами (сек)
+local NEAR_DISTANCE = 40
+local FAR_DISTANCE  = 60
 local TELEPORT_RETRIES = 5
 local MACHINE_FAIL_COOLDOWN = 8
-local DELAY = 0.5          -- пауза между крафтами (сек)
+local DELAY = 0.5
 
+-- Фабрика Golden/Rainbow. Состояние лежит в env[cfg.key]. Крафтит при _G[cfg.flagCraft] и только у машины (или в пакетном режиме state.runBatch).
+-- Машины делят замок env.__MachineCraftUntil: к ним обращаются по очереди.
 local function createCrafter(cfg)
-	local KEY, TAG = cfg.key, "[" .. cfg.title .. "]"
+	local KEY = cfg.key
 
-	-- выключаем прошлую копию, но уже пойманный Remote запоминаем
 	local prev = env[KEY]
 	local knownRemote = prev and prev.remote
 	local prevWasCrafting = prev and prev.running
 	if prev then stopCrafterState(prev) end
 	if prevWasCrafting then Library.Variables.UsingMachine = false end
 
-	_G[cfg.flagCraft] = false -- выключено изначально
+	_G[cfg.flagCraft] = false
 
 	local state = { active = true, running = false, remote = knownRemote, thread = nil, connections = {} }
 	env[KEY] = state
@@ -765,7 +743,6 @@ local function createCrafter(cfg)
 		return nil
 	end
 
-	-- ----- машина -----
 	local mctx = {
 		exact = cfg.machineName,
 		match = function(n)
@@ -776,7 +753,7 @@ local function createCrafter(cfg)
 			return false
 		end,
 	}
-	local machineFailUntil, noInstUntil, lastFarNote = 0, 0, 0
+	local machineFailUntil, noInstUntil = 0, 0
 
 	local function machineArea()
 		if areaUsable(cfg.machineArea) then return cfg.machineArea end
@@ -791,7 +768,6 @@ local function createCrafter(cfg)
 		return (SafeTP.real(root.Position) - machinePos(inst)).Magnitude <= NEAR_DISTANCE
 	end
 
-	-- точка РЯДОМ с машиной (сбоку, на земле): пробуем 8 направлений
 	local function standPoint(inst, fromPos)
 		local cf, size
 		if inst:IsA("Model") then cf, size = inst:GetBoundingBox() else cf, size = inst.CFrame, inst.Size end
@@ -815,7 +791,6 @@ local function createCrafter(cfg)
 		return Vector3.new(p.X, baseY + 4, p.Z), center
 	end
 
-	-- гарантирует, что мы стоим у машины. true = можно крафтить
 	local function ensureAtMachine(force)
 		local area = machineArea()
 		if not area then return false, "не нашёл область с машинами" end
@@ -824,7 +799,6 @@ local function createCrafter(cfg)
 
 		local function fail(msg)
 			machineFailUntil = os.clock() + MACHINE_FAIL_COOLDOWN
-			warn("[" .. cfg.machineName .. "] " .. tostring(msg))
 			return false, msg
 		end
 
@@ -867,12 +841,10 @@ local function createCrafter(cfg)
 		local stand, look = standPoint(inst, SafeTP.real(root.Position))
 		char:PivotTo(SafeTP.dest(CFrame.lookAt(stand, Vector3.new(look.X, stand.Y, look.Z))))
 		stopVelocity(root)
-		print(TAG .. (SafeTP.on() and " встал под машиной (Safe Teleport)" or " встал рядом с машиной"))
 		task.wait(0.5)
 		return true
 	end
 
-	-- крафт идёт ТОЛЬКО когда мы рядом с машиной (в её мире и ближе FAR_DISTANCE)
 	local function nearMachine()
 		local area = machineArea()
 		if not area or not inMachineWorld(area) then return false end
@@ -883,8 +855,7 @@ local function createCrafter(cfg)
 		return (SafeTP.real(root.Position) - machinePos(inst)).Magnitude <= FAR_DISTANCE
 	end
 
-	-- кнопка TP в GUI. Возвращает true | false, причина
-	-- без замка (его держит вызывающий, например автокрафт)
+	-- телепорт к машине без замка tpBusy (замок держит вызывающий). Возвращает true | false, причина
 	function state._go()
 		if state.tping then return false, "уже телепортирует" end
 		state.tping = true
@@ -905,15 +876,10 @@ local function createCrafter(cfg)
 
 	function state.stop() stopCrafterState(state) end
 
-	-- ----- крафт -----
 	local crafts, fails = 0, 0
 
 	local function craftStep()
 		if not nearMachine() then
-			if os.clock() - lastFarNote > 30 then
-				lastFarNote = os.clock()
-				print(TAG .. " ты не у машины - крафт ждёт (нажми кнопку TP to ... Machine)")
-			end
 			if not state.batch then task.wait(1) end
 			return "far"
 		end
@@ -925,7 +891,6 @@ local function createCrafter(cfg)
 			return "idle"
 		end
 
-		-- пропускаем петов из trading booth
 		local blocked = false
 		for _, uid in ipairs(chosen) do
 			if inBooth(uid) then used[uid] = true; blocked = true end
@@ -942,9 +907,8 @@ local function createCrafter(cfg)
 		end
 		for _, uid in ipairs(chosen) do used[uid] = true end
 
-		-- общий замок: Golden и Rainbow к машинам обращаются по очереди
 		while (env.__MachineCraftUntil or 0) > os.clock() do task.wait(0.05) end
-		env.__MachineCraftUntil = os.clock() + 20 -- страховка на случай обрыва посреди крафта
+		env.__MachineCraftUntil = os.clock() + 20
 		Library.Variables.UsingMachine = true
 		local res = table.pack(pcall(function() return state.remote:InvokeServer(chosen) end))
 		if cfg.postWait > 0 then task.wait(cfg.postWait) end
@@ -967,7 +931,6 @@ local function createCrafter(cfg)
 		return (res[1] and res[2]) and "ok" or "fail"
 	end
 
-	-- пакетный крафт для автокрафта по числу петов: крафтит всё, что можно. Возвращает число крафтов
 	function state.runBatch(maxSec)
 		if not state.remote then state.batch = false; return 0, "remote не найден (сделай один крафт руками)" end
 		state.batch = true
@@ -993,7 +956,6 @@ local function createCrafter(cfg)
 		return total
 	end
 
-	-- ----- автопоиск Remote (без ручного крафта) -----
 	local function nameScore(name)
 		local l = name:lower()
 		for _, bad in ipairs({ "get ", "odds", "info", "data", "cost", "check", "remaining", "^is ", "unlock", "claim" }) do
@@ -1043,26 +1005,20 @@ local function createCrafter(cfg)
 	end
 
 	task.spawn(function()
-		local tries, lastErr = 0, nil
+		local tries = 0
 		while state.active and not state.remote and tries < 12 do
-			local r, info = findRemote()
+			local r = findRemote()
 			if r then
 				if not state.remote then
 					state.remote = r
-					print(TAG .. " remote найден автоматически: " .. tostring(info))
 				end
 				return
 			end
-			lastErr = info
 			tries += 1
 			task.wait(5)
 		end
-		if state.active and not state.remote then
-			warn(TAG .. " remote не найден автоматически (" .. tostring(lastErr) .. "): сделай один крафт руками")
-		end
 	end)
 
-	-- главный цикл: работает всегда, но крафтит только при _G[flagCraft] = true
 	state.thread = task.spawn(function()
 		local wasOn = false
 		while state.active do
@@ -1074,8 +1030,6 @@ local function createCrafter(cfg)
 			wasOn = on
 
 			if state.batch or _G.AutoCraftByInventory then
-				-- автокрафт по числу петов включён: сам возит к машинам, поэтому постоянный крафт
-				-- "только у машины" (и сообщение "ты не у машины") не нужен. Тогглы работают как выбор машин
 				state.running = false
 				task.wait(0.2)
 			elseif not on then
@@ -1104,8 +1058,8 @@ local goldenState = createCrafter({
 	flagCraft = "AutoGoldenCraft", flagPets = "AutoGoldenPets", petsPerCraft = 6,
 	machineName = "Golden Machine", machineWords = { "golden", "gold" }, machineArea = "Town",
 	searchWord = "gold", oddsKey = "GoldMachineOdds",
-	wantGolden = false,      -- Golden крафтит из обычных петов
-	randomGroup = false, skipRarities = {}, -- например { "Secret", "Mythical" } — этих не трогать
+	wantGolden = false,
+	randomGroup = false, skipRarities = {},
 	postWait = 0.5, blockedDelay = 0.1,
 })
 
@@ -1114,29 +1068,23 @@ local rainbowState = createCrafter({
 	flagCraft = "AutoRainbowCraft", flagPets = "AutoRainbowPets", petsPerCraft = 6,
 	machineName = "Rainbow Machine", machineWords = { "rainbow" }, machineArea = "Town",
 	searchWord = "rainbow", oddsKey = "RainbowMachineOdds",
-	wantGolden = true,       -- Rainbow крафтит из golden петов
+	wantGolden = true,
 	randomGroup = true, skipRarities = {},
 	postWait = 0, blockedDelay = 0.05,
 })
 
---------------------------------------------------------------------------------
--- DARK MATTER
--- Когда в очереди машины есть готовый пет: запоминает место -> телепорт к машине в мир Tech ->
--- Redeem All -> обратно в прошлый мир и на то же место.
--- _G.AutoDarkMatter = true/false; область можно задать вручную: _G.DarkMatterArea = "Tech Spawn"
---------------------------------------------------------------------------------
+-- Dark Matter: когда в save.DarkMatterQueue есть готовый пет: запомнить место -> к машине (мир Tech) -> Redeem All -> вернуться на то же место.
+-- Область можно задать вручную: _G.DarkMatterArea.
 local darkMatterApi
 do
-	-- ===== НАСТРОЙКИ =====
-	local CHECK_INTERVAL    = 5      -- как часто смотреть очередь машины (сек)
-	local MACHINE_OFFSET    = 8      -- на каком расстоянии от машины встаём (студы)
+	local CHECK_INTERVAL    = 5
+	local MACHINE_OFFSET    = 8
 	local DM_TELEPORT_RETRIES = 6
-	local FAIL_COOLDOWN     = 60     -- после неудачной поездки не пытаться снова столько секунд
-	local PAUSE_WHEN_INDEX  = true   -- ждать, пока включён Auto Index
-	local PAUSE_WHEN_EGGS   = true   -- ждать, пока идёт авто-открытие яиц
-	local PAUSE_WHEN_HIDDEN = true   -- ждать, пока ты спрятан Safe Teleport-ом под картой
-	local RETURN_TOLERANCE  = 12     -- если после возврата дальше этого от запомненного места - ставим на него ещё раз
-	-- ======================
+	local FAIL_COOLDOWN     = 60
+	local PAUSE_WHEN_INDEX  = true
+	local PAUSE_WHEN_EGGS   = true
+	local PAUSE_WHEN_HIDDEN = true
+	local RETURN_TOLERANCE  = 12
 
 	local KEY = "__AutoDarkMatter"
 	if env[KEY] and env[KEY].Destroy then pcall(env[KEY].Destroy) end
@@ -1159,7 +1107,6 @@ do
 		end,
 	}
 
-	-- области, где может стоять Dark Matter машина, от самой вероятной
 	local function areaCandidates(filter, limit)
 		local list = {}
 		for an, a in pairs(Dir.Areas) do
@@ -1194,7 +1141,6 @@ do
 		return out
 	end
 
-	-- телепорт к машине в конкретной области. true | false, причина
 	local function goToMachineIn(area, ctx)
 		ctx = ctx or mctx
 		local a = Dir.Areas[area]
@@ -1234,7 +1180,6 @@ do
 		return true
 	end
 
-	-- к Dark Matter машине: перебираем вероятные области; если не нашлось - один раз обходим первую область каждого мира
 	local function goToMachine()
 		local errs, seen = {}, {}
 		local function try(an)
@@ -1276,7 +1221,7 @@ do
 		return false, #errs > 0 and table.concat(errs, " | ") or "no suitable areas (set _G.DarkMatterArea = \"<area name>\")"
 	end
 
-	-- очередь машины: save.DarkMatterQueue = { слот -> { petId, readyTime, hardcore } }
+	-- save.DarkMatterQueue = { слот -> { petId, readyTime, hardcore } }
 	local function queue()
 		local save = Library.Save.Get()
 		local q = save and save.DarkMatterQueue
@@ -1289,7 +1234,6 @@ do
 		return n
 	end
 
-	-- серверное время (как в игре: Get OSTime + прошедшее время клиента)
 	local t0s, c0s
 	local function serverNow()
 		if not t0s then
@@ -1330,7 +1274,6 @@ do
 		return string.format("%d:%02d:%02d", sec // 3600, sec % 3600 // 60, sec % 60)
 	end
 
-	-- какие pad-ы (слоты) заняты, какой пет и через сколько минут будет готов
 	local function leftText(left)
 		if left <= 1 then return "ready" end
 		local m = math.ceil(left / 60)
@@ -1363,7 +1306,6 @@ do
 		return table.concat(lines, "\n")
 	end
 
-	-- remote-ы по имени через _remoteFunction; запасной вариант - Library.Network.Invoke
 	local function safeResolve(helper, name)
 		local result, done = nil, false
 		local th = task.spawn(function()
@@ -1403,7 +1345,6 @@ do
 		return timed(15, Library.Network.Invoke, name, table.unpack(args, 1, args.n))
 	end
 
-	-- забрать готовых петов (Redeem All; если не вышло - по слотам). true = очередь уменьшилась
 	local function collectReady()
 		local ready = readySlots()
 		if #ready == 0 then return false, "nothing is ready" end
@@ -1425,7 +1366,6 @@ do
 		return false, "the server did not give the pets (maybe they are not ready yet)"
 	end
 
-	-- запомнить место и вернуться
 	local function nearestArea()
 		local root = getRoot()
 		if not root then return nil end
@@ -1493,13 +1433,13 @@ do
 	end
 
 	local function returnToPlace(origin)
-		SafeTP.release() -- сначала снимаем ноуклип, потом двигаем
+		SafeTP.release()
 		local a, b = returnToPlaceRaw(origin)
 		if a then SafeTP.clear() end
 		return a, b
 	end
 
-	-- поездка: запомнить место -> к машине -> забрать -> обратно -> на место
+	-- поездка: запомнить место -> к машине -> забрать -> вернуться; возврат выполняется в любом случае
 	local function runTrip()
 		local origin = rememberPlace()
 		if not origin then return false, "character is not ready" end
@@ -1516,10 +1456,8 @@ do
 			errC = errM
 		end
 
-		-- возвращаемся В ЛЮБОМ СЛУЧАЕ, даже если забрать не вышло
 		setStatus("Dark Matter: returning...")
 		local okR, errR = returnToPlace(origin)
-		if not okR then warn("[AutoDarkMatter] " .. tostring(errR)) end
 
 		if collected then
 			setStatus("Dark Matter: collected" .. (okR and "" or " (could not return: " .. tostring(errR) .. ")"))
@@ -1557,13 +1495,11 @@ do
 		return nil
 	end
 
-	-- ----- API (его читает GUI) -----
 	local api = {}
 
 	function api.IsBusy() return S.busy end
 	function api.GetStatus() return S.status end
 
-	-- кнопка в GUI: в мир машины и к ней (без возврата). true | false, причина
 	function api.goToMachine()
 		if S.busy then return false, "busy" end
 		if tpBusy then return false, "другой телепорт уже идёт" end
@@ -1583,7 +1519,6 @@ do
 		return a, b
 	end
 
-	-- забрать готовых прямо сейчас (с запоминанием места и возвратом), независимо от тоггла
 	function api.collectNow()
 		if S.busy then return false, "busy" end
 		if tpBusy then return false, "другой телепорт уже идёт" end
@@ -1600,13 +1535,8 @@ do
 		if env[KEY] == api then env[KEY] = nil end
 	end
 
-	--------------------------------------------------------------------------
-	-- АВТОКРАФТ, КОГДА НАБРАЛОСЬ ВЫБРАННОЕ НА СЛАЙДЕРЕ ЧИСЛО ПЕТОВ
-	-- _G.AutoCraftByInventory = true, _G.AutoCraftPetCount = 100..1000
-	-- Когда петов >= порога: запомнить место -> по очереди включённые машины
-	-- (Golden -> Fuse -> Rainbow -> Dark Matter) -> вернуться в тот же мир и на то же место.
-	-- Какие машины использовать, решают тогглы _G.AutoGoldenCraft / AutoRainbowCraft / AutoDarkMatter.
-	--------------------------------------------------------------------------
+	-- Auto Craft по числу петов: при петов >= _G.AutoCraftPetCount объезжает машины в порядке Golden -> Fuse -> Rainbow -> Dark Matter
+	-- и возвращает игрока в тот же мир и на то же место. Тогглы Golden/Rainbow/Dark Matter/Fuse только выбирают машины.
 	local DM_PETS_PER_CRAFT = 6
 	local ORCH_CHECK, ORCH_COOLDOWN = 3, 60
 	local orch = { status = "Auto Craft: off", failUntil = 0 }
@@ -1656,22 +1586,17 @@ do
 	end
 
 	task.spawn(function()
-		local tries, lastErr = 0, nil
+		local tries = 0
 		while S.alive and not dmHolder.remote and tries < 12 do
-			local r, info = findDMRemote()
+			local r = findDMRemote()
 			if r then
 				if not dmHolder.remote then
 					dmHolder.remote = r
-					print("[AutoDarkMatter] remote крафта найден автоматически: " .. tostring(info))
 				end
 				return
 			end
-			lastErr = info
 			tries += 1
 			task.wait(5)
-		end
-		if S.alive and not dmHolder.remote then
-			warn("[AutoDarkMatter] remote крафта не найден (" .. tostring(lastErr) .. "): положи 6 rainbow петов в машину руками один раз")
 		end
 	end)
 
@@ -1713,7 +1638,6 @@ do
 		return nil
 	end
 
-	-- кладёт группы по 6 одинаковых rainbow петов в Dark Matter машину. Возвращает число крафтов
 	local function dmCraftAll()
 		local remote = dmHolder.remote
 		if not remote then return 0, "remote Dark Matter машины не найден" end
@@ -1743,7 +1667,7 @@ do
 				else
 					fails += 1
 					bad[key] = true
-					if fails >= 2 then break end -- очередь машины, скорее всего, заполнена
+					if fails >= 2 then break end
 				end
 				task.wait(DELAY)
 			end
@@ -1751,12 +1675,6 @@ do
 		return total
 	end
 
-	--------------------------------------------------------------------------
-	-- AUTO FUSE: сливает N одинаковых петов (один и тот же пет, одна и та же версия)
-	-- в одного через remote "Fuse Pets" (находится тем же способом через _remoteFunction).
-	-- _G.AutoFuse = true/false, _G.AutoFusePets = сколько петов за один Fuse (от FuseMinPets до FuseMaxPets).
-	-- Если одинаковых петов меньше выбранного числа - эту группу не трогаем.
-	--------------------------------------------------------------------------
 	local FUSE_DELAY = 1.5
 	local fuseStatus = ""
 	local fuseCtx = {
@@ -1764,12 +1682,13 @@ do
 		match = function(n) return n:find("fuse", 1, true) ~= nil and (n:find("machine", 1, true) ~= nil or n:find("pets", 1, true) ~= nil) end,
 	}
 
-	local FUSE_SKIP_RARITIES = { Event = true, Exclusive = true, Secret = true, Mythical = true } -- как в окне Fuse
+	-- Fuse: N одинаковых петов (id + версия, сила не важна) -> один через remote "Fuse Pets". Эти редкости не сливаются
+	local FUSE_SKIP_RARITIES = { Event = true, Exclusive = true, Secret = true, Mythical = true }
 
 	local function fuseEligible(pet)
 		local d = Dir.Pets[pet.id]
 		if not d or d.isPremium or d.isGift or FUSE_SKIP_RARITIES[d.rarity] then return false end
-		if pet.l then return false end -- залоченных не трогаем
+		if pet.l then return false end
 		if Library.Shared.IsHardcore and not pet.hc then return false end
 		return true
 	end
@@ -1781,7 +1700,6 @@ do
 		for _, pet in ipairs(save.Pets) do
 			local skipped = skip and ((skip.g and pet.g and not pet.r and not pet.dm) or (skip.r and pet.r and not pet.dm))
 			if not used[pet.uid] and not skipped and fuseEligible(pet) then
-				-- один и тот же пет: id + hardcore + версия (golden / rainbow / dark matter / shiny). Сила не важна
 				local key = pet.id .. "|" .. (pet.hc and "hc" or "") .. "|" .. (pet.g and "g" or "") .. (pet.r and "r" or "")
 					.. (pet.dm and "dm" or "") .. (pet.sh and "sh" or "")
 				if not bad[key] then
@@ -1802,8 +1720,7 @@ do
 		return nil
 	end
 
-	-- сливает всё, что можно. Возвращает число Fuse-ов, текст ошибки
-	-- skip = { g = true } не трогать golden (их ждёт Rainbow), { r = true } не трогать rainbow (их ждёт Dark Matter)
+	-- skip = { g = true } не трогать golden (ждёт Rainbow), { r = true } не трогать rainbow (ждёт Dark Matter). Возвращает число Fuse-ов, текст ошибки
 	local function fuseAll(maxSec, skip)
 		local nMin = math.floor(tonumber(Library.Shared.FuseMinPets) or 3)
 		local nMax = math.floor(tonumber(Library.Shared.FuseMaxPets) or 12)
@@ -1856,7 +1773,7 @@ do
 
 		local function crafter(label, st)
 			orch.status = "Auto Craft: " .. label .. "..."
-			st.batch = true -- главный цикл крафтера на это время не мешает
+			st.batch = true
 			local ok, why = st._go()
 			if not ok then
 				st.batch = false
@@ -1869,14 +1786,11 @@ do
 
 		if useG and S.alive then crafter("Golden", goldenState) end
 
-		-- Fuse идёт ВТОРЫМ (после Golden, до Rainbow и Dark Matter).
-		-- Golden петов он не сливает, если дальше Rainbow; rainbow петов - если дальше Dark Matter
 		if useF and S.alive then
 			orch.status = "Auto Craft: Fuse..."
 			local area = townArea()
 			if area then
-				local okF, whyF = goToMachineIn(area, fuseCtx)
-				if not okF then warn("[AutoFuse] к машине не дошёл (" .. tostring(whyF) .. "), пробую слить на месте") end
+				goToMachineIn(area, fuseCtx)
 			end
 			local n, err = fuseAll(300, { g = useR and true or false, r = useD and true or false })
 			summary[#summary + 1] = "Fuse x" .. tostring(n) .. (err and (" (" .. err .. ")") or "")
@@ -1888,7 +1802,7 @@ do
 			orch.status = "Auto Craft: Dark Matter..."
 			local ok, why = goToMachine()
 			if ok then
-				if #readySlots() > 0 then pcall(collectReady) end -- освобождаем место в очереди
+				if #readySlots() > 0 then pcall(collectReady) end
 				local n, err = dmCraftAll()
 				summary[#summary + 1] = "Dark Matter x" .. tostring(n) .. (err and (" (" .. err .. ")") or "")
 			else
@@ -1896,10 +1810,8 @@ do
 			end
 		end
 
-		-- возвращаемся В ЛЮБОМ СЛУЧАЕ: тот же мир, то же место
 		orch.status = "Auto Craft: returning..."
 		local okR, errR = returnToPlace(origin)
-		if not okR then warn("[AutoMachines] " .. tostring(errR)) end
 		return true, table.concat(summary, ", ") .. (okR and "" or (" | could not return: " .. tostring(errR)))
 	end
 
@@ -1910,8 +1822,6 @@ do
 		return orch.status
 	end
 
-	-- Auto Fuse сам по себе (без автокрафта по числу петов): сливает, пока есть группы нужного размера.
-	-- При включённом автокрафте Fuse выполняет он сам (последним шагом, после машин).
 	task.spawn(function()
 		local failUntil = 0
 		while S.alive do
@@ -1953,20 +1863,16 @@ do
 				end
 				if Library.Shared.IsTradingPlaza then orch.status = "Auto Craft: teleports are disabled in the Trading Plaza"; return end
 				if _G.AutoIndexFarm then orch.status = "Auto Craft: waiting, Auto Index is running"; return end
-				-- Safe Teleport НЕ ждём: набралось нужное число петов - сразу едем крафтить
-				-- (место под картой запоминается, после крафта вернёт обратно туда же)
 				if S.busy or tpBusy or Library.Variables.Teleporting then return end
 
 				S.busy, tpBusy = true, true
-				local okT, a, b = pcall(runAutoCraft)
+				local okT, _, b = pcall(runAutoCraft)
 				S.busy, tpBusy = false, false
 				if not okT then
-					warn("[AutoMachines] Auto Craft error: " .. tostring(a))
 					orch.status = "Auto Craft: error"
 					orch.failUntil = os.clock() + ORCH_COOLDOWN
 				else
 					orch.status = "Auto Craft: done - " .. tostring(b)
-					-- если петов всё ещё много (крафтить нечего) - не крутимся по кругу
 					if petCount() >= need then orch.failUntil = os.clock() + ORCH_COOLDOWN end
 				end
 			end)
@@ -2013,11 +1919,9 @@ do
 					local okT, a, b = pcall(runTrip)
 					S.busy, tpBusy = false, false
 					if not okT then
-						warn("[AutoDarkMatter] error: " .. tostring(a))
 						setStatus("Dark Matter: error")
 						S.failUntil = os.clock() + FAIL_COOLDOWN
 					elseif not a then
-						warn("[AutoDarkMatter] trip failed: " .. tostring(b))
 						setStatus("Dark Matter: failed: " .. tostring(b))
 						S.failUntil = os.clock() + FAIL_COOLDOWN
 					end
@@ -2027,22 +1931,33 @@ do
 	end)
 end
 
---------------------------------------------------------------------------------
--- Общий объект: повторный запуск через него отключает все три модуля
---------------------------------------------------------------------------------
-env[UMB_KEY] = {
-	Golden = goldenState,
-	Rainbow = rainbowState,
-	DarkMatter = darkMatterApi,
-	Destroy = function()
-		stopCrafterState(goldenState)
-		stopCrafterState(rainbowState)
-		if darkMatterApi then pcall(darkMatterApi.Destroy) end
-		if env.__MachineSafeConns then
-			for _, c in ipairs(env.__MachineSafeConns) do pcall(function() c:Disconnect() end) end
-		end
-		pcall(SafeTP.clear)
-	end,
-}
+local instance = { Golden = goldenState, Rainbow = rainbowState, DarkMatter = darkMatterApi }
+local destroyed, sigConn = false, nil
 
-print("[AutoMachines] Golden + Rainbow + Dark Matter загружены")
+function instance.Destroy()
+	if destroyed then return end
+	destroyed = true
+	local current = env.__AutoMachinesRun == RUN_ID
+	if current then env.__AutoMachinesOff = true end
+	if sigConn then pcall(function() sigConn:Disconnect() end) end
+	stopCrafterState(goldenState)
+	stopCrafterState(rainbowState)
+	if darkMatterApi then pcall(darkMatterApi.Destroy) end
+	if current and env.__MachineSafeConns then
+		for _, c in ipairs(env.__MachineSafeConns) do pcall(function() c:Disconnect() end) end
+		env.__MachineSafeConns = nil
+	end
+	pcall(SafeTP.shutdown)
+	if current then
+		env.__MachineCraftUntil = 0
+		pcall(function() Library.Variables.UsingMachine = false end)
+	end
+	if env[UMB_KEY] == instance then env[UMB_KEY] = nil end
+end
+
+env[UMB_KEY] = instance
+
+local sig = env.PetsSignal
+if sig and sig.OnClose then
+	sigConn = sig.OnClose(function() instance.Destroy() end)
+end
