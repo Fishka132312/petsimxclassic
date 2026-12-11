@@ -2347,6 +2347,19 @@ local AutoVipToggle = RewardsSection:Toggle({
 	end
 })
 
+RewardsSection:Button({
+	Name = "Test Rank Trip",
+	Tooltip = "Test: goes to the Rank Reward spot (follows Safe Teleport) and back, timings are printed to the console",
+	Callback = function()
+		local f = _G.TestRankTrip
+		if f then
+			pcall(f)
+		else
+			Library:Notification({ Title = "Rewards", Description = "AutoRankRewards is not loaded", Duration = 3 })
+		end
+	end
+})
+
 -- Синхронизация: если переменную поменяли из консоли, тоггл тоже переключится
 task.spawn(function()
 	local lastRank = _G.AutoRankReward and true or false
