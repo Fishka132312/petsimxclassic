@@ -1,3 +1,6 @@
+-- UnlockAllHoverboard: клик по ховерборду в окне Hoverboards экипирует его локально (без запроса на сервер).
+-- Повторный запуск: env.HoverboardUnload() выгружает прошлую копию.
+-- Закрытие GUI: env.PetsSignal вызывает ту же выгрузку (оригинальные клики игры включаются обратно).
 local env = (getgenv and getgenv()) or _G
 
 -- Повторный запуск: выгружаем прошлую копию (возвращаем оригинальные клики, отключаем свои), чтобы ничего не накладывалось
@@ -11,8 +14,10 @@ local myConns = {}      -- наши подключения
 local disabledConns = {} -- оригинальные подключения игры, которые мы отключили
 local hooked = {}
 
+local sigConn
 local function unload()
 	dead = true
+	if sigConn then pcall(function() sigConn:Disconnect() end) end
 	for _, c in ipairs(myConns) do
 		pcall(function() c:Disconnect() end)
 	end
@@ -28,6 +33,11 @@ local function unload()
 end
 -- регистрируем сразу: если скрипт запустят ещё раз, пока эта копия грузится, она тоже остановится
 env.HoverboardUnload = unload
+
+local sig = env.PetsSignal
+if sig and sig.OnClose then
+	sigConn = sig.OnClose(unload)
+end
 
 local Library = require(game.ReplicatedStorage:WaitForChild("Framework"):WaitForChild("Library"))
 while not Library.Loaded do
