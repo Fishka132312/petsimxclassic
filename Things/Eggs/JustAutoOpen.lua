@@ -3,6 +3,9 @@
 --   _G.AutoOpenLastEgg = true   -- включить
 --   _G.AutoOpenLastEgg = false  -- выключить
 -- Сначала открой яйцо вручную один раз: скрипт запомнит вызов и будет его повторять.
+-- Повторный запуск: env.__AutoEggLast.Destroy() гасит прошлую копию (RUN_ID отсекает наложение запусков).
+-- Закрытие GUI: env.PetsSignal вызывает Destroy (поток, коннекты, переменная сбрасывается в false).
+-- Хук __namecall ставится один раз за сессию и после Destroy становится пассивным.
 
 local env = (getgenv and getgenv()) or _G
 local KEY = "__AutoEggLast"            -- новое состояние (старый __AutoEggOpener не трогаем)
@@ -18,12 +21,18 @@ local STOP_ON_MOVE = false -- true = выключать при движении 
 for _, k in ipairs({ KEY, "__AutoEggOpener" }) do
 	local prev = env[k]
 	if prev then
-		prev.active = false
-		prev.running = false
-		if prev.thread then pcall(task.cancel, prev.thread) end
-		for _, c in ipairs(prev.connections or {}) do pcall(function() c:Disconnect() end) end
+		if prev.Destroy then
+			pcall(prev.Destroy)
+		else
+			prev.active = false
+			prev.running = false
+			if prev.thread then pcall(task.cancel, prev.thread) end
+			for _, c in ipairs(prev.connections or {}) do pcall(function() c:Disconnect() end) end
+		end
 	end
 end
+local RUN_ID = (env.__AutoEggLastRun or 0) + 1
+env.__AutoEggLastRun = RUN_ID
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -90,6 +99,7 @@ local Library = require(ReplicatedStorage:WaitForChild("Framework"):WaitForChild
 while not Library.Loaded do
 	RunService.Heartbeat:Wait()
 end
+if env.__AutoEggLastRun ~= RUN_ID then return end
 
 local state = {
 	active = true,
@@ -124,29 +134,19 @@ local function isMoving()
 	return hum ~= nil and hum.MoveDirection.Magnitude > 0.1
 end
 
-local function turnOff(reason)
+local function turnOff()
 	_G.AutoOpenLastEgg = false
 end
 
 -- Главный цикл: работает всегда, но покупает только когда переменная = true
 state.thread = task.spawn(function()
 	local fails, refusals = 0, 0
-	local warnedNoData = false
-	local wasOn = false
-	local seenArgs = nil
 
 	while state.active do
-		-- сообщаем, когда хук поймал вызов (после ручного открытия яйца)
-		if state.args ~= seenArgs then
-			seenArgs = state.args
-		end
-
 		local on = _G.AutoOpenLastEgg and true or false
-		wasOn = on
 
 		if not on then
 			fails, refusals = 0, 0
-			warnedNoData = false
 			task.wait(0.1)
 		else
 			local ev, method, args = state.event, state.method, state.args
@@ -155,29 +155,27 @@ state.thread = task.spawn(function()
 				tryRestore()
 				task.wait(0.25)
 			elseif STOP_ON_MOVE and isMoving() then
-				turnOff("движение")
+				turnOff()
 			else
-				warnedNoData = false
-
 				local res = table.pack(pcall(function()
 					return ev[method](ev, table.unpack(args, 1, args.n))
 				end))
 
-				local stopReason
+				local stop
 				if not res[1] then
 					fails += 1
 					refusals = 0
-					if fails >= MAX_FAILS then stopReason = "ошибки вызова: " .. tostring(res[2]) end
+					if fails >= MAX_FAILS then stop = true end
 				elseif method == "InvokeServer" and res[2] == false then
 					fails = 0
 					refusals += 1
-					if refusals >= MAX_REFUSALS then stopReason = "сервер отказывает: " .. tostring(res[3]) end
+					if refusals >= MAX_REFUSALS then stop = true end
 				else
 					fails, refusals = 0, 0
 				end
 
-				if stopReason then
-					turnOff(stopReason)
+				if stop then
+					turnOff()
 					fails, refusals = 0, 0
 				else
 					task.wait(DELAY)
@@ -215,6 +213,24 @@ end
 
 table.insert(state.connections, UserInputService.InputBegan:Connect(function(input, processed)
 	if not processed and input.KeyCode == STOP_KEY then
-		turnOff("клавиша " .. STOP_KEY.Name)
+		turnOff()
 	end
 end))
+
+local destroyed = false
+function state.Destroy()
+	if destroyed then return end
+	destroyed = true
+	state.active = false
+	state.running = false
+	if state.thread then pcall(task.cancel, state.thread) end
+	for _, c in ipairs(state.connections) do pcall(function() c:Disconnect() end) end
+	table.clear(state.connections)
+	if env.__AutoEggLastRun == RUN_ID then _G.AutoOpenLastEgg = false end
+	if env[KEY] == state then env[KEY] = nil end
+end
+
+local sig = env.PetsSignal
+if sig and sig.OnClose then
+	table.insert(state.connections, sig.OnClose(state.Destroy))
+end
