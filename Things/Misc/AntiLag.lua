@@ -1,5 +1,5 @@
 --[[
-    Optimizer.lua: one script replacing AntiLag / AntiLag2 / AntiLag3 / AntiLag4 / AntiLagDa.цц
+    Optimizer.lua: one script replacing AntiLag / AntiLag2 / AntiLag3 / AntiLag4 / AntiLagDa.
     Every part is toggled independently and is fully rolled back when switched off.
     Rollback writes the saved original only if the game did not change the property in the meantime.
 
@@ -216,6 +216,31 @@ local function detach(m, obj, valid)
 	pcall(function() obj.Parent = nil end)
 end
 
+-- Records whose parent was still detached by another part when this part rolled back (e.g. a SurfaceAppearance inside
+-- a model MapClean removed). They are put back as soon as that parent returns to the game.
+local deferred = {}
+
+local function flushDeferred()
+	local progress = true
+	while progress do
+		progress = false
+		for i = #deferred, 1, -1 do
+			local r = deferred[i]
+			local drop = r.obj.Parent ~= nil
+			if not drop and r.valid then
+				local vok, res = pcall(r.valid)
+				drop = not (vok and res)
+			end
+			if not drop and r.parent:IsDescendantOf(game) then
+				pcall(function() r.obj.Parent = r.parent end)
+				drop = true
+				progress = true
+			end
+			if drop then table.remove(deferred, i) end
+		end
+	end
+end
+
 local function stopModule(m, sync)
 	for _, c in ipairs(m.conns) do
 		pcall(function() c:Disconnect() end)
@@ -230,16 +255,21 @@ local function stopModule(m, sync)
 	m.removed = {}
 	for i = #list, 1, -1 do
 		local r = list[i]
-		local ok = r.parent and r.parent:IsDescendantOf(game)
-		if ok and r.valid then
+		local valid = true
+		if r.valid then
 			local vok, res = pcall(r.valid)
-			ok = vok and res
+			valid = vok and res
 		end
-		if ok then
-			pcall(function() r.obj.Parent = r.parent end)
+		if valid and r.parent then
+			if r.parent:IsDescendantOf(game) then
+				pcall(function() r.obj.Parent = r.parent end)
+			else
+				deferred[#deferred + 1] = r
+			end
 		end
 		if not sync and i % Cfg.Batch == 0 then RunService.Heartbeat:Wait() end
 	end
+	flushDeferred()
 end
 
 local function eachBatched(list, ok, fn)
@@ -632,12 +662,28 @@ newMod("Water", function(m, ok)
 	end)
 end)
 
-newMod("Quality", function(m)
-	local okR, rendering = pcall(function() return settings().Rendering end)
-	if okR and rendering then
-		setSaved(m.key, rendering, "QualityLevel", Enum.QualityLevel.Level01)
-		setSaved(m.key, rendering, "MeshPartDetailLevel", Enum.MeshPartDetailLevel.Level04)
+newMod("Quality", function(m, ok)
+	local k = m.key
+	local function apply()
+		local okR, rendering = pcall(function() return settings().Rendering end)
+		if okR and rendering then
+			setSaved(k, rendering, "QualityLevel", Enum.QualityLevel.Level01)
+			setSaved(k, rendering, "MeshPartDetailLevel", Enum.MeshPartDetailLevel.Level04)
+		end
+		-- the quality slider itself (applies at once; it is saved by Roblox, so it is rolled back on switch off / GUI close)
+		local okG, gs = pcall(function() return UserSettings():GetService("UserGameSettings") end)
+		if okG and gs then
+			setSaved(k, gs, "SavedQualityLevel", Enum.SavedQualitySetting.QualityLevel1)
+		end
 	end
+	apply()
+	-- the engine / Automatic quality can put the level back: write it again
+	task.spawn(function()
+		while ok() do
+			task.wait(1)
+			if ok() then pcall(apply) end
+		end
+	end)
 end)
 
 -- ================== MAP ==================
