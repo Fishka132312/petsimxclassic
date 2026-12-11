@@ -1149,17 +1149,6 @@ EggSection:Slider({
 })
 
 EggSection:Toggle({
-	Name = "Teleport to egg",
-	Tooltip = "Teleports to the egg if you are too far away",
-	Flag = "EggTeleport",
-	Default = false,
-	Callback = function(Value)
-		local tools = _G.EggTools
-		if tools then tools.AutoOpen.Teleport = Value end
-	end
-})
-
-EggSection:Toggle({
 	Name = "AFK + TP",
 	Tooltip = "Remembers where you stand when turned on; hops to the egg only to buy, then returns and waits for the cooldown",
 	Flag = "EggAfkTp",
@@ -1167,17 +1156,6 @@ EggSection:Toggle({
 	Callback = function(Value)
 		local tools = _G.EggTools
 		if tools then tools.SetAfk(Value) end
-	end
-})
-
-EggSection:Toggle({
-	Name = "Wait animation",
-	Tooltip = "Waits for the opening animation before the next purchase",
-	Flag = "EggWaitAnim",
-	Default = false,
-	Callback = function(Value)
-		local tools = _G.EggTools
-		if tools then tools.AutoOpen.WaitAnimation = Value end
 	end
 })
 
@@ -1214,9 +1192,7 @@ AutoEggToggle = EggSection:Toggle({
 			auto.Stop()
 			auto.Amount = selectedAmount
 			auto.Delay = Library.Flags["EggDelay"] or auto.Delay
-			auto.Teleport = Library.Flags["EggTeleport"] and true or false
 			auto.Afk = Library.Flags["EggAfkTp"] and true or false
-			auto.WaitAnimation = Library.Flags["EggWaitAnim"] and true or false
 			auto.Start(egg, selectedAmount)
 		else
 			auto.Stop()
@@ -1225,11 +1201,11 @@ AutoEggToggle = EggSection:Toggle({
 })
 
 EggSection:Button({
-	Name = "Open Once",
-	Tooltip = "Buys the selected egg a single time",
+	Name = "Teleport to egg",
+	Tooltip = "Teleports you next to the selected egg (once). Follows Safe Teleport",
 	Callback = function()
 		local tools = _G.EggTools
-		local egg = selectedEgg or (tools and tools.GetLearnedEgg())
+		local egg = selectedEgg or (tools and tools.GetLearnedEgg and tools.GetLearnedEgg())
 		if not tools or not egg then
 			Library:Notification({
 				Title = "Eggs",
@@ -1238,30 +1214,19 @@ EggSection:Button({
 			})
 			return
 		end
-		task.spawn(function()
-			local ok, msg = tools.OpenOnce(egg, selectedAmount)
+		if not tools.TeleportToEgg then
 			Library:Notification({
 				Title = "Eggs",
-				Description = ok and ("Opened: " .. egg) or ("Failed: " .. tostring(msg)),
-				Duration = 3
+				Description = "EggsOpen.lua is outdated (no TeleportToEgg). Update it on GitHub",
+				Duration = 4
 			})
-		end)
-	end
-})
-
-EggSection:Button({
-	Name = "Refresh egg list",
-	Tooltip = "Rescans eggs on the map",
-	Callback = function()
-		local tools = _G.EggTools
-		if not tools then return end
+			return
+		end
 		task.spawn(function()
-			tools.Refresh()
-			local items = getEggItems()
-			pushItems(EggDropdown, items)
+			local ok, why = tools.TeleportToEgg(egg)
 			Library:Notification({
 				Title = "Eggs",
-				Description = "Found eggs: " .. #items,
+				Description = ok and ("Teleported next to: " .. egg) or ("Failed: " .. tostring(why)),
 				Duration = 3
 			})
 		end)
