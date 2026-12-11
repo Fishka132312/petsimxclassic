@@ -218,6 +218,28 @@ end
 
 
 
+-- при закрытии GUI выключаем все включённые тоглы (их колбэки останавливают модули) и окна модулей
+do
+	local origUnload = Library.Unload
+	Library.Unload = function(self, ...)
+		local enabled = {}
+		for flag, value in pairs(self.Flags) do
+			if value == true and self.SetFlags[flag] then
+				table.insert(enabled, self.SetFlags[flag])
+			end
+		end
+		for _, set in ipairs(enabled) do
+			pcall(set, false)
+		end
+
+		-- окна, открытые кнопками (не тоглами)
+		if _G.AutoEnchantGui then _G.AutoEnchantGui = false end
+		if _G.PetsChancesGui then _G.PetsChancesGui = false end
+
+		return origUnload(self, ...)
+	end
+end
+
 -- Окно создалось скрытым. Если ScreenGui был выключен, а центрирование не посчиталось
 -- (размер 0) - центрируем заново, на секунду включив GUI.
 if hasPreset and Holder then
