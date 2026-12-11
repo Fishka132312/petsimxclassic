@@ -7,6 +7,7 @@
 --// Click a skin to apply it. Esc cancels. The picker opens only on the RIGHT mouse button; choosing a skin is a normal left click. Left click on a pet with a gift/egg skin opens it locally.
 
 -- one instance only: running the script again fully stops the previous run first, then starts fresh
+-- Closing the GUI: ENV.PetsSignal calls the same ENV.PetSkinsUnload (skins are rolled back in memory, hooks restored, UI removed)
 local ENV = (type(getgenv) == "function" and getgenv()) or _G
 for _, holder in ipairs({ ENV, _G }) do
 	if type(holder) == "table" and type(holder.PetSkinsUnload) == "function" then
@@ -3408,12 +3409,6 @@ local function cellUnderMouse()
 	return nil
 end
 
-local DEBUG = true -- prints why a click did not open the picker (executor console / F9)
-local function dbg(...)
-	if DEBUG then
-	end
-end
-
 connections[#connections + 1] = UserInputService.InputBegan:Connect(function(input)
 	if unloaded then
 		return
@@ -3435,10 +3430,10 @@ connections[#connections + 1] = UserInputService.InputBegan:Connect(function(inp
 		return
 	end
 	if shiftHeld() then
-		return dbg("click ignored: Shift is held (normal game click)")
+		return
 	end
 	if inSpecialMode() then
-		return dbg("click ignored: delete / lock / rename mode is on in the inventory")
+		return
 	end
 	local uid = cellUnderMouse()
 	if not uid and hoveredUid then
@@ -3446,13 +3441,11 @@ connections[#connections + 1] = UserInputService.InputBegan:Connect(function(inp
 		local item = getInventoryItem(hoveredUid)
 		if item and item.Parent and item.Visible and origGet(hoveredUid) then
 			uid = hoveredUid
-			dbg("cell found by hover fallback")
 		end
 	end
 	if not uid then
-		return dbg("click ignored: no pet cell under the mouse (hoveredUid = " .. tostring(hoveredUid) .. ")")
+		return
 	end
-	dbg("opening picker for " .. tostring(uid))
 	suppressEquipUntil = os.clock() + 0.6
 	local ok, err = pcall(openPicker, uid)
 	if not ok then
@@ -3999,9 +3992,7 @@ connections[#connections + 1] = RunService.Heartbeat:Connect(function()
 	end
 	local want = _G.PetsChanger == true
 	if want ~= changerOn then
-		local ok, err = pcall(setChanger, want)
-		if not ok then
-		end
+		pcall(setChanger, want)
 	end
 end)
 
@@ -4012,9 +4003,15 @@ ENV.PetSkinsResetAll = function()
 	resetAll()
 end
 
+local sigConn
 ENV.PetSkinsUnload = function()
 	if unloaded then
 		return
+	end
+	if sigConn then
+		pcall(function()
+			sigConn:Disconnect()
+		end)
 	end
 	pcall(closePicker)
 	unloaded = true
@@ -4052,6 +4049,13 @@ ENV.PetSkinsUnload = function()
 	destroyTip()
 	ENV.PetSkinsUnload = nil
 	ENV.PetSkinsResetAll = nil
+end
+
+local sig = ENV.PetsSignal
+if sig and sig.OnClose then
+	sigConn = sig.OnClose(function()
+		if ENV.PetSkinsUnload then ENV.PetSkinsUnload() end
+	end)
 end
 
 -- saved skins: pick up already-spawned pets and apply their skins right away
