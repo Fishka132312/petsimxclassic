@@ -93,7 +93,7 @@ local function manualTeleport(area)
 	local a = Dir.Areas[area]
 	if not a then return false, "Unknown area!" end
 	if not (WC.HasAccess(a.world) and WC.HasArea(area) and WC.HasTeleport(area)) then
-		return false, "нет доступа к миру/области"
+		return false, "no access to the world/area"
 	end
 	if WC.Get() ~= a.world and not WC.Load(a.world) then return false, "World failed to load!" end
 	local map = WC.GetMap()
@@ -174,16 +174,16 @@ end
 
 -- способы телепорта по порядку; успех = мир реально сменился
 local TELEPORT_STRATEGIES = {
-	{ "функция игры", function(area)
+	{ "game function", function(area)
 		local r = timed(40, TeleportFn, area)
 		if not r[1] then Library.Variables.Teleporting = false; return false, tostring(r[2]) end
 		if not r[2] then return false, tostring(r[3]) end
 		return true
 	end },
-	{ "кнопка в окне Teleport", function(area)
+	{ "Teleport window button", function(area)
 		local gui = Library.GUI and Library.GUI.Teleport
 		local btn = gui and gui.Holder and gui.Holder:FindFirstChild(area)
-		if not btn then return false, "кнопка области не найдена" end
+		if not btn then return false, "area button not found" end
 		local fired = false
 		if firesignal then fired = pcall(firesignal, btn.Activated) end
 		if not fired and getconnections then
@@ -192,7 +192,7 @@ local TELEPORT_STRATEGIES = {
 				for _, c in ipairs(conns) do if pcall(function() c:Fire() end) then fired = true end end
 			end
 		end
-		if not fired then return false, "firesignal/getconnections недоступны" end
+		if not fired then return false, "firesignal/getconnections are not available" end
 		task.wait(0.6)
 		return true
 	end },
@@ -208,13 +208,13 @@ local function safeTeleport(area)
 	local lastErr = "unknown"
 	for attempt = 1, TELEPORT_RETRIES do
 		for _, st in ipairs(TELEPORT_STRATEGIES) do
-			if not isBusy() then return false, "остановлено" end
+			if not isBusy() then return false, "stopped" end
 			waitCanAct(20)
 			local okS, errS = st[2](area)
 			if okS and waitArrived(area, 25) then task.wait(0.3); return true end
-			errS = tostring(errS or "телепорт не начался / мир не загрузился")
+			errS = tostring(errS or "teleport did not start / world did not load")
 			lastErr = st[1] .. ": " .. errS
-			if errS:find("do not have access", 1, true) or errS:find("Unknown area", 1, true) or errS:find("нет доступа", 1, true) then
+			if errS:find("do not have access", 1, true) or errS:find("Unknown area", 1, true) or errS:find("no access", 1, true) then
 				return false, lastErr
 			end
 			if errS:find("already teleporting", 1, true) then
@@ -346,7 +346,7 @@ end
 
 -- 1) машина в текущем мире; 2) обход миров: телепорт в первую область, ожидание модели; найденный мир пишется в cache
 local function goInner(kind)
-	if Library.Shared.IsTradingPlaza then return false, "Trading Plaza: телепорты отключены" end
+	if Library.Shared.IsTradingPlaza then return false, "Trading Plaza: teleports are disabled" end
 
 	local inst = findInMap(kind)
 	if inst then
@@ -357,7 +357,7 @@ local function goInner(kind)
 
 	local tried = {}
 	for _, w in ipairs(worldOrderList(kind)) do
-		if not state.active then return false, "остановлено" end
+		if not state.active then return false, "stopped" end
 		if w ~= curWorld() then
 			local area = firstAreaOfWorld(w)
 			if area then
@@ -377,7 +377,7 @@ local function goInner(kind)
 			if inst then cache[kind] = w; standNext(inst); return true end
 		end
 	end
-	return false, "машина не найдена. Проверены миры: " .. (#tried > 0 and table.concat(tried, ", ") or "нет доступных")
+	return false, "machine not found. Checked worlds: " .. (#tried > 0 and table.concat(tried, ", ") or "none available")
 end
 
 local api = {}
@@ -385,9 +385,9 @@ local api = {}
 function api.near(kind) return WORDS[kind] ~= nil and near(kind) end
 
 function api.go(kind)
-	if not state.active then return false, "остановлено" end
-	if not WORDS[kind] then return false, "неизвестная машина: " .. tostring(kind) end
-	if busy then return false, "уже телепортирует" end
+	if not state.active then return false, "stopped" end
+	if not WORDS[kind] then return false, "unknown machine: " .. tostring(kind) end
+	if busy then return false, "already teleporting" end
 	busy = true
 	local ok, res, why = pcall(goInner, kind)
 	busy = false
