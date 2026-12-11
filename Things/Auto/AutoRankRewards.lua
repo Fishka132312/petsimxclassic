@@ -4,6 +4,7 @@
 --   _G.AutoVipReward  = true/false  -- собирать VIP Reward каждый раз, когда откатился
 --   _G.RankTimer()    -- возвращает строку с таймерами Rank / VIP
 --   _G.SetRankSpot()  -- встать у сундука Rank Reward в первом мире и вызвать: место запомнится (true/false)
+--   _G.TestRankTrip(withRedeem) -- тестовая поездка к Rank Reward и обратно (withRedeem=true - ещё и забрать награду). Печатает тайминги в консоль
 -- Повторный запуск: env.__AutoRankRewards.Destroy() гасит прошлую копию (RUN_ID отсекает наложение запусков).
 -- Закрытие GUI: env.PetsSignal вызывает Destroy (поток останавливается, глобальные флаги сбрасываются).
 --
@@ -28,6 +29,11 @@ local SPOT_FILE      = "AutoRankSpot.json"
 local INDEX_KEY      = "__IndexFarm2" -- AutoIndex.lua: на время поездки ставится на паузу
 local VIP_COOLDOWN   = 14400  -- кулдаун VIP-реварда (сек), как в игре
 local FIND_INTERVAL  = 10     -- как часто (сек) повторять поиск Remote, пока он не найден
+local TP_START_WAIT  = 3      -- сколько ждать признака старта телепорта, прежде чем пробовать следующий способ
+local TP_DONE_WAIT   = 25     -- сколько ждать окончания уже начавшегося телепорта
+local TP_TOTAL_WAIT  = 40     -- общий лимит одного teleport() (сек)
+local REDEEM_TRIES   = 3      -- попыток забрать награду внутри одной поездки
+local DEBUG          = true   -- печатать этапы поездки в консоль
 -- ====================
 
 local prev = env[KEY]
@@ -53,6 +59,18 @@ _G.AutoVipReward = false
 
 local state = { active = true, busy = false, thread = nil }
 env[KEY] = state
+
+local t_log = os.clock()
+local function log(...)
+	if DEBUG then print(string.format("[RankTrip +%.1fs]", os.clock() - t_log), ...) end
+end
+
+-- SafeTP is owned by EggsOpen.lua (exported as EggTools.SafeTP); resolved lazily, nil when Safe Teleport is off
+local function safeTP()
+	local tools = _G.EggTools
+	local S = tools and tools.SafeTP
+	return S and S.on() and S or nil
+end
 
 --------------------------------------------------------------------------------
 -- REMOTE LOOKUP
@@ -239,36 +257,64 @@ local STRATEGIES = {
 	end,
 }
 
+local function waitFor(cond, timeout)
+	local t0 = os.clock()
+	while not cond() and os.clock() - t0 < timeout do task.wait(0.1) end
+	return cond()
+end
+
+local function arrived(a)
+	local map = getMap()
+	return not Library.Variables.Teleporting and curWorld() == a.world
+		and map and map:FindFirstChild("Teleports") and getRoot() and true or false
+end
+
+-- Success needs proof that a teleport really started (flag / map swap / big jump); otherwise
+-- "same world + not busy" is true immediately and a teleport that never happened counts as done.
+-- The next strategy fires only after the previous one is clearly dead, so teleports never stack.
 local function teleport(area)
 	local a = Library.Directory.Areas[area]
 	if not a or not areaUsable(area) then return false end
-	for _ = 1, 3 do
-		for _, try in ipairs(STRATEGIES) do
+	local deadline = os.clock() + TP_TOTAL_WAIT
+	log("teleport ->", area)
+	for _ = 1, 2 do
+		for i, try in ipairs(STRATEGIES) do
+			if os.clock() > deadline then break end
+			waitFor(function() return not Library.Variables.Teleporting end, 10)
+			local root0 = getRoot()
+			local pos0, map0 = root0 and root0.Position, getMap()
 			local ok, fired = pcall(try, area)
 			if ok and fired then
 				local t0, started = os.clock(), false
-				task.wait(0.8)
-				while os.clock() - t0 < 25 do
-					local busy = Library.Variables.Teleporting
-					if busy then started = true end
-					local map = getMap()
-					if not busy and curWorld() == a.world and map and map:FindFirstChild("Teleports") and getRoot() then
-						task.wait(0.5)
+				while os.clock() - t0 < TP_DONE_WAIT and os.clock() < deadline do
+					if not started then
+						local root = getRoot()
+						started = Library.Variables.Teleporting or getMap() ~= map0
+							or (root and pos0 and (root.Position - pos0).Magnitude > 40)
+						if started then log("started via strategy", i) end
+						if not started and os.clock() - t0 > TP_START_WAIT then break end
+					end
+					if started and arrived(a) then
+						task.wait(0.3)
+						log("arrived", area)
 						return true
 					end
-					if not started and os.clock() - t0 > 5 then break end
-					task.wait(0.2)
+					task.wait()
 				end
 			end
 		end
 	end
 	Library.Variables.Teleporting = false
+	log("teleport FAILED", area)
 	return false
 end
 
-local function moveTo(cf)
+-- hide=true: with Safe Teleport on, land DEPTH studs below cf inside a SafeTP box (noclip)
+local function moveTo(cf, hide)
 	local root, char = getRoot()
 	if not root then return false end
+	local S = hide and safeTP()
+	if S then cf = S.dest(cf) end
 	char:PivotTo(cf)
 	root.AssemblyLinearVelocity = Vector3.zero
 	return true
@@ -280,10 +326,12 @@ local function nearestArea()
 	local map = getMap()
 	local tps = map and map:FindFirstChild("Teleports")
 	if not (root and tps) then return nil end
+	local S = safeTP()
+	local pos = S and S.real(root.Position) or root.Position
 	local best, dist
 	for _, tp in ipairs(tps:GetChildren()) do
 		if tp:IsA("BasePart") and areaUsable(tp.Name) then
-			local d = (tp.Position - root.Position).Magnitude
+			local d = (tp.Position - pos).Magnitude
 			if not dist or d < dist then best, dist = tp.Name, d end
 		end
 	end
@@ -302,7 +350,9 @@ local function setRankSpot()
 	local root = getRoot()
 	local area = nearestArea()
 	if not (root and area) then return false end
-	savedSpot = { area = area, cf = { root.CFrame:GetComponents() } }
+	local cf, S = root.CFrame, safeTP()
+	if S and S.standing(root.Position) then cf = cf + Vector3.new(0, S.DEPTH, 0) end
+	savedSpot = { area = area, cf = { cf:GetComponents() } }
 	pcall(function() writefile(SPOT_FILE, Http:JSONEncode(savedSpot)) end)
 	return true
 end
@@ -325,18 +375,25 @@ end
 local function goToRankSpot()
 	local area = savedSpot and savedSpot.area or RANK_AREA
 	local a = Library.Directory.Areas[area]
-	-- телепорт нужен, даже если мир тот же: так подгружается нужная область
+	-- teleport is needed even in the same world: it loads the area
 	if not a or not teleport(area) then return false end
+	local target
 	if savedSpot then
-		moveTo(CFrame.new(table.unpack(savedSpot.cf)))
+		target = CFrame.new(table.unpack(savedSpot.cf))
 	else
 		local obj = findRankObject()
 		if obj then
 			local pos = obj:IsA("Model") and obj:GetPivot().Position or obj.Position
-			moveTo(CFrame.new(pos + Vector3.new(0, 4, 0)))
+			target = CFrame.new(pos + Vector3.new(0, 4, 0))
 		end
 	end
-	task.wait(1.5)
+	if target then
+		moveTo(target, true)
+	elseif safeTP() then
+		local root = getRoot()
+		if root then moveTo(root.CFrame, true) end
+	end
+	task.wait(1)
 	return true
 end
 
@@ -355,28 +412,39 @@ local function trip(action)
 	local wasIndex = pauseIndex()
 	local t0 = os.clock()
 	while (Library.Variables.Teleporting or (Library.Variables.OpeningEgg or 0) > 0
-		or Library.Variables.UsingMachine or env.__EggInCycle) and os.clock() - t0 < 20 do
-		task.wait(0.2)
+		or Library.Variables.UsingMachine or env.__EggInCycle) and os.clock() - t0 < 12 do
+		task.wait(0.1)
 	end
+	log("trip start, waited for idle", string.format("%.1fs", os.clock() - t0))
 
 	local root = getRoot()
-	local home = root and { world = curWorld(), area = nearestArea(), cf = root.CFrame }
+	local home
+	if root then
+		local S = safeTP()
+		local hidden = S and S.standing(root.Position) or false
+		home = {
+			world = curWorld(), area = nearestArea(), hidden = hidden,
+			cf = hidden and root.CFrame + Vector3.new(0, S.DEPTH, 0) or root.CFrame, -- always the real (above ground) point
+		}
+	end
 	local result = false
 	if home and home.world and home.area then
 		local ok, res = pcall(function() return goToRankSpot() and action() end)
 		result = ok and res
+		log("action result", tostring(result))
 
 		local back = false
-		for _ = 1, 3 do
+		for _ = 1, 2 do
 			local okB, r = pcall(teleport, home.area)
 			if okB and r then back = true break end
-			task.wait(2)
+			task.wait(1)
 		end
 		if back then
-			moveTo(home.cf)
-			task.wait(0.5)
-			moveTo(home.cf) -- повтор, если игра поправила позицию после загрузки
+			moveTo(home.cf, home.hidden)
+			task.wait(0.3)
+			moveTo(home.cf, home.hidden) -- repeat in case the game corrected the position after loading
 		end
+		log("returned", tostring(back))
 	end
 
 	if wasIndex then _G.AutoIndexFarm = true end
@@ -451,7 +519,14 @@ local function collect(kind)
 	local done
 	if kind == "rank" then
 		if Library.Shared.IsTradingPlaza then return end
-		done = trip(function() return redeem(kind) end)
+		done = trip(function()
+			for n = 1, REDEEM_TRIES do
+				if redeem(kind) then return true end
+				log("redeem attempt failed", n)
+				task.wait(1)
+			end
+			return false
+		end)
 	else
 		done = redeem(kind)
 	end
@@ -481,6 +556,21 @@ state.thread = task.spawn(function()
 	end
 end)
 
+-- test trigger: _G.TestRankTrip() = only go to the Rank Reward spot and back; TestRankTrip(true) also redeems
+_G.TestRankTrip = function(withRedeem)
+	if state.busy then return false, "trip already running" end
+	t_log = os.clock()
+	task.spawn(function()
+		local res = trip(function()
+			task.wait(2)
+			if withRedeem then return redeem("rank") end
+			return true
+		end)
+		log("TEST DONE, result", tostring(res))
+	end)
+	return true
+end
+
 local destroyed, sigConn = false, nil
 
 function state.Destroy()
@@ -495,6 +585,7 @@ function state.Destroy()
 		_G.AutoVipReward = false
 		if _G.SetRankSpot == setRankSpot then _G.SetRankSpot = nil end
 		_G.RankTimer = nil
+		_G.TestRankTrip = nil
 	end
 	if env[KEY] == state then env[KEY] = nil end
 end
