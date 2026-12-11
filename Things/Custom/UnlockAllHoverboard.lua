@@ -1,6 +1,4 @@
--- UnlockAllHoverboard: показывает ВСЕ ховерборды в окне Hoverboards как открытые, клик экипирует локально.цц
--- Повторный запуск: env.HoverboardUnload() выгружает прошлую копию.
--- Закрытие GUI: env.PetsSignal вызывает ту же выгрузку.
+-- UnlockAllHoverboard (debug): те же функции + вывод трейсбека при любой ошибке.
 local env = (getgenv and getgenv()) or _G
 
 if env.HoverboardUnload then
@@ -12,31 +10,82 @@ local dead = false
 local myConns = {}
 local disabledConns = {}
 local hooked = {}
-local addedNames = {}
 local busy = false
 local Library
+local originalList
+local fakeList
+
+local function guard(name, f)
+	return function(...)
+		local args = table.pack(...)
+		local ok, err = xpcall(function()
+			return f(table.unpack(args, 1, args.n))
+		end, function(e)
+			return tostring(e) .. "\n" .. debug.traceback()
+		end)
+		if not ok then
+			warn("[UH] ошибка в " .. name .. ": " .. err)
+		end
+	end
+end
 
 local function fireStat(stat)
 	busy = true
-	pcall(function()
-		Library.Signal.Fire("Stat Changed", stat)
-	end)
+	pcall(setthreadidentity, 8)
+	local ok, err = xpcall(Library.Signal.Fire, function(e)
+		return tostring(e) .. "\n" .. debug.traceback()
+	end, "Stat Changed", stat)
+	if not ok then
+		warn("[UH] Fire(" .. stat .. ") ошибка: " .. tostring(err))
+	end
 	busy = false
+end
+
+local function setList(save, list)
+	local ok = pcall(function()
+		save.Hoverboards = list
+	end)
+	if not ok then
+		pcall(setreadonly, save, false)
+		ok = pcall(function()
+			save.Hoverboards = list
+		end)
+	end
+	return ok
 end
 
 local function UnlockAll()
 	local save = Library.Save.Get()
-	if not save or type(save.Hoverboards) ~= "table" then return end
-	local changed = false
+	if not save then return end
+	local cur = save.Hoverboards
+	if type(cur) ~= "table" or cur == fakeList then return end
+
+	local missing = false
 	for name in pairs(Library.Directory.Hoverboards) do
-		if not table.find(save.Hoverboards, name) then
-			table.insert(save.Hoverboards, name)
-			addedNames[name] = true
-			changed = true
+		if not table.find(cur, name) then
+			missing = true
+			break
 		end
 	end
-	if changed then
+	if not missing then return end
+
+	local new = {}
+	for _, v in ipairs(cur) do
+		new[#new + 1] = v
+	end
+	for name in pairs(Library.Directory.Hoverboards) do
+		if not table.find(new, name) then
+			new[#new + 1] = name
+		end
+	end
+
+	if setList(save, new) then
+		originalList = cur
+		fakeList = new
+		print("[UH] список бордов заменён, всего:", #new)
 		fireStat("Hoverboards")
+	else
+		warn("[UH] не удалось записать save.Hoverboards")
 	end
 end
 
@@ -53,19 +102,16 @@ local function unload()
 	end
 	table.clear(disabledConns)
 	table.clear(hooked)
-	-- убираем добавленные локально борды
-	if Library then
+	if Library and originalList then
 		pcall(function()
 			local save = Library.Save.Get()
-			for i = #save.Hoverboards, 1, -1 do
-				if addedNames[save.Hoverboards[i]] then
-					table.remove(save.Hoverboards, i)
-				end
+			if save.Hoverboards == fakeList then
+				setList(save, originalList)
+				fireStat("Hoverboards")
 			end
-			table.clear(addedNames)
-			fireStat("Hoverboards")
 		end)
 	end
+	originalList, fakeList = nil, nil
 	if env.HoverboardUnload == unload then
 		env.HoverboardUnload = nil
 	end
@@ -106,26 +152,30 @@ local function HookButton(btn)
 		disabledConns[#disabledConns + 1] = conn
 	end
 
-	myConns[#myConns + 1] = btn.Activated:Connect(function()
+	myConns[#myConns + 1] = btn.Activated:Connect(guard("клик по борду", function()
 		EquipLocal(btn.Name)
-	end)
+	end))
 end
 
--- новые кнопки (их создаст Update() после разблокировки)
-myConns[#myConns + 1] = holder.ChildAdded:Connect(function(child)
+myConns[#myConns + 1] = holder.ChildAdded:Connect(guard("ChildAdded", function(child)
 	task.wait()
 	HookButton(child)
-end)
+end))
 
--- если сервер пришлёт свои данные и перезапишет список — добавляем борды снова
-myConns[#myConns + 1] = Library.Signal.Fired("Stat Changed"):Connect(function(stat)
+myConns[#myConns + 1] = Library.Signal.Fired("Stat Changed"):Connect(guard("Stat Changed", function(stat)
 	if not busy and not dead and stat == "Hoverboards" then
-		task.defer(UnlockAll)
+		task.defer(guard("UnlockAll (defer)", UnlockAll))
 	end
+end))
+
+local ok, err = xpcall(function()
+	for _, child in ipairs(holder:GetChildren()) do
+		HookButton(child)
+	end
+	UnlockAll()
+end, function(e)
+	return tostring(e) .. "\n" .. debug.traceback()
 end)
-
-for _, child in ipairs(holder:GetChildren()) do
-	HookButton(child)
+if not ok then
+	warn("[UH] ошибка при старте: " .. err)
 end
-
-UnlockAll()
