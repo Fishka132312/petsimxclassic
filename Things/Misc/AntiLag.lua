@@ -1,36 +1,38 @@
 --[[
-    Optimizer.lua — один скрипт вместо AntiLag / AntiLag2 / AntiLag3 / AntiLag4 / AntiLagDa.
-    Каждая часть включается и выключается отдельно (из GUI или из кода) и полностью откатывается.
+    Optimizer.lua: one script replacing AntiLag / AntiLag2 / AntiLag3 / AntiLag4 / AntiLagDa.
+    Every part is toggled independently and is fully rolled back when switched off.
 
-    _G.Optimizer.Set("CoinsFar", true)   -- включить часть
-    _G.Optimizer.Set("CoinsFar", false)  -- выключить и вернуть как было
-    _G.Optimizer.SetAll(false)           -- выключить всё
-    _G.Optimizer.Cfg.CoinDistance = 700  -- настройки на лету
+    API (_G.Optimizer):
+      Set(key, bool)  Get(key)  SetAll(bool)  Unload()  Cfg (settings, editable at runtime)
 
-    Части (ключи):
-      CoinsFar       далёкие монеты убираются из workspace и возвращаются, когда подходишь
-      CoinFX         частицы/свет на монетах, частицы ударов
-      CoinSounds     звуки монет, ударов, сундуков
-      HidePets       петы невидимые (фарм не трогается)
-      PetSelectionFX круг и пунктирная линия выбора монеты
-      PetEffects     PetCmds.Effects отключены (больше FPS, но внутренний модуль игры)
-      Lighting       тени, туман, Atmosphere, Clouds, пост-эффекты, Technology
-      Water          вода и декорации Terrain
-      Quality        минимальное качество рендера
-      MapClean       декорации карты (Areas) и служебные папки __MAP
-      HideOthers     модельки других игроков
-      Materials      SmoothPlastic, без текстур, Decal прозрачные, SurfaceAppearance снимается
-      WorldFX        частицы, трейлы, лучи, огонь, дым, свет в мире
-      WorldGui       Billboard/Surface GUI в мире
-      WorldSounds    звуки в workspace
+    Part keys:
+      CoinsFar        coins farther than Cfg.CoinDistance are taken out of workspace, returned when close
+      CoinFX          particles/lights on coins, hit particle templates
+      CoinSounds      coin / hit / chest / destroy sounds (wraps Library.Audio.Play)
+      HidePets        pets invisible locally (pet logic untouched)
+      PetSelectionFX  SelectionCircle and DottedLine in Library.Debris
+      PetEffects      Library.PetCmds.Effects disabled (internal game module, may break things)
+      Lighting        shadows, fog, Atmosphere, Clouds, post effects, Technology
+      Water           Terrain water and decoration
+      Quality         lowest render quality
+      MapClean        __MAP decorations (Areas) and service folders
+      HideOthers      other players' characters
+      Materials       SmoothPlastic, no textures, hidden decals, SurfaceAppearance detached
+      WorldFX         particles, trails, beams, fire, smoke, lights in workspace
+      WorldGui        Billboard/Surface GUIs in workspace
+      WorldSounds     Sounds in workspace
 
-    Ничего не уничтожается (Parent = nil, а не Destroy), поэтому всё возвращается обратно.
-    Повторный запуск сначала выгружает прошлую копию. При закрытии GUI всё откатывается само.
+    Lifecycle:
+      Re-run: the new copy calls the old Unload (rollback) and bumps _G.OptimizerGen, so old loops exit by themselves.
+      GUI close: env.PetsSignal.OnClose -> Unload() rolls everything back and removes _G.Optimizer.
+    Nothing is destroyed: removed objects get Parent = nil and are put back on rollback.
 ]]
 
 if _G.Optimizer and _G.Optimizer.Unload then
 	pcall(_G.Optimizer.Unload)
 end
+_G.OptimizerGen = (_G.OptimizerGen or 0) + 1
+local myGen = _G.OptimizerGen
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Players           = game:GetService("Players")
@@ -39,19 +41,22 @@ local RunService        = game:GetService("RunService")
 local LocalPlayer       = Players.LocalPlayer
 
 local Cfg = {
-	CoinDistance      = 999, -- монеты дальше этого (студы) убираются
-	CoinRestoreMargin = 50,  -- возвращаются, когда ближе чем (дистанция - отступ)
-	CoinCheck         = 1,   -- как часто проверять расстояние (сек)
-	Batch             = 400, -- объектов за кадр
-	Timeout           = 15,  -- сколько ждать папки игры (сек)
+	CoinDistance      = 999, -- studs
+	CoinRestoreMargin = 50,
+	CoinCheck         = 1,   -- seconds
+	Batch             = 400, -- objects per frame
+	Timeout           = 15,  -- seconds to wait for game folders
 }
 
 local alive = true
-local want  = {} -- key -> bool (что хочет пользователь)
-local mods  = {} -- key -> модуль
-local order = {} -- порядок ключей
+local want  = {} -- key -> bool
+local mods  = {} -- key -> module
+local order = {}
 
--- ================== БИБЛИОТЕКА ИГРЫ ==================
+local function live()
+	return alive and _G.OptimizerGen == myGen
+end
+
 local Library, libFailed
 local function getLibrary()
 	if Library then return Library end
@@ -62,22 +67,20 @@ local function getLibrary()
 	end)
 	if not ok or not res then
 		libFailed = true
-		warn("[Optimizer] Library игры не найдена: части с монетами и петами не работают")
 		return nil
 	end
 	local t = 0
-	while alive and not res.Loaded and t < 60 do
+	while live() and not res.Loaded and t < 60 do
 		task.wait(0.1)
 		t = t + 0.1
 	end
-	if not alive or not res.Loaded then return nil end
+	if not live() or not res.Loaded then return nil end
 	Library = res
 	return Library
 end
 
--- ================== СВОЙСТВА: запомнить / вернуть ==================
--- ov[obj][prop] = { orig, owners, n }: исходное значение хранится один раз,
--- даже если одно и то же свойство трогают несколько частей. Вернётся, когда уйдёт последняя.
+-- Property registry: ov[obj][prop] = { orig, owners, n }.
+-- The original value is stored once; it is restored when the last owner (part) releases it.
 local ov = setmetatable({}, { __mode = "k" })
 local byOwner = {} -- owner -> { [obj] = { [prop] = true } }
 
@@ -107,7 +110,7 @@ local function setSaved(owner, obj, prop, value)
 
 	if not entry then
 		if not ok then
-			rawSet(obj, prop, value) -- прочитать не вышло: ставим, откатить не сможем
+			rawSet(obj, prop, value)
 			return
 		end
 		if cur == value then return end
@@ -169,7 +172,8 @@ local function releaseOwner(owner, sync)
 	end
 end
 
--- ================== МОДУЛИ ==================
+-- Module: { key, start(m, ok), stop(m, sync), active, sid, conns, removed }.
+-- ok() is true only while this exact enable session is current; every async step must check it.
 local function newMod(key, start, stop)
 	local m = {
 		key = key, start = start, stop = stop,
@@ -185,7 +189,7 @@ local function track(m, conn)
 	return conn
 end
 
--- убрать объект с карты (Parent = nil, не Destroy), чтобы можно было вернуть
+-- Parent = nil instead of Destroy so the object can be restored.
 local function detach(m, obj, valid)
 	if not obj or not obj.Parent then return end
 	if not obj:IsDescendantOf(game) then return end
@@ -202,7 +206,7 @@ local function stopModule(m, sync)
 	if m.stop then pcall(m.stop, m, sync) end
 	releaseOwner(m.key, sync)
 
-	-- убранные объекты возвращаем в обратном порядке: родители раньше детей
+	-- reverse order: a parent is restored before its detached children
 	local list = m.removed
 	m.removed = {}
 	for i = #list, 1, -1 do
@@ -219,7 +223,6 @@ local function stopModule(m, sync)
 	end
 end
 
--- ================== ОБЩИЕ ПОМОЩНИКИ ==================
 local function eachBatched(list, ok, fn)
 	for i = 1, #list do
 		if not ok() then return end
@@ -228,7 +231,7 @@ local function eachBatched(list, ok, fn)
 	end
 end
 
--- обрабатывает уже существующие объекты workspace и все новые (порциями по кадрам)
+-- Runs handler on all existing workspace descendants and on every new one, in per-frame batches.
 local function watchWorkspace(m, ok, handler)
 	local q, qh, qt = {}, 1, 0
 	local running = false
@@ -271,13 +274,12 @@ local DISABLE_ENABLED = {
 	SurfaceLight = true, BillboardGui = true, SurfaceGui = true,
 }
 
--- скрыть один объект (ничего не удаляя)
 local function hideObj(owner, obj, transparency, sound)
 	if obj:IsA("BasePart") then
 		setSaved(owner, obj, "LocalTransparencyModifier", 1)
 		if transparency then setSaved(owner, obj, "Transparency", 1) end
 		setSaved(owner, obj, "CastShadow", false)
-	elseif obj:IsA("Decal") then -- Decal и Texture
+	elseif obj:IsA("Decal") then -- also Texture
 		setSaved(owner, obj, "Transparency", 1)
 	elseif DISABLE_ENABLED[obj.ClassName] or obj:IsA("Light") then
 		setSaved(owner, obj, "Enabled", false)
@@ -315,7 +317,7 @@ local function isOtherPlayerPart(obj)
 	return false
 end
 
--- ================== МОНЕТЫ: далёкие ==================
+-- ================== COINS ==================
 newMod("CoinsFar", function(m, ok)
 	local L = getLibrary()
 	if not L or not ok() then return end
@@ -329,7 +331,7 @@ newMod("CoinsFar", function(m, ok)
 		if not f:IsA("Folder") then return end
 		local c = info[f.Name]
 		if c and c.folder == f then
-			c.stored = false -- вернули сами
+			c.stored = false -- we put it back ourselves
 			return
 		end
 		local pos = f:FindFirstChild("POS")
@@ -342,7 +344,7 @@ newMod("CoinsFar", function(m, ok)
 	end))
 	for _, f in ipairs(folder:GetChildren()) do register(f) end
 
-	-- сервер убрал монету: убранную нами папку уничтожаем сами
+	-- A stored coin is no longer in Things.Coins, so the game cannot remove it: we destroy it.
 	track(m, L.Network.Fired("Remove Coin"):Connect(function(coinId)
 		if not ok() then return end
 		local key = tostring(coinId)
@@ -352,7 +354,6 @@ newMod("CoinsFar", function(m, ok)
 		if c.stored then c.folder:Destroy() end
 	end))
 
-	-- смена мира: игра грузит монеты заново, наши убранные чистим
 	track(m, L.Signal.Fired("World Changed"):Connect(function()
 		if not ok() then return end
 		for _, c in pairs(info) do
@@ -376,14 +377,14 @@ newMod("CoinsFar", function(m, ok)
 					local d = (c.pos - p).Magnitude
 					if c.stored then
 						if d <= restoreAt then
-							f.Parent = folder -- ChildAdded -> register сбросит stored
+							f.Parent = folder -- ChildAdded -> register resets stored
 						end
 					elseif d > far then
 						if f.Parent == folder then
 							c.stored = true
 							f.Parent = nil
 						else
-							info[cid] = nil -- папку уже убрала сама игра
+							info[cid] = nil
 						end
 					end
 				end
@@ -405,7 +406,6 @@ end, function(m, sync)
 	end
 end)
 
--- ================== МОНЕТЫ: эффекты ==================
 local COIN_FX = {
 	ParticleEmitter = true, Beam = true, Trail = true,
 	PointLight = true, SpotLight = true, SurfaceLight = true,
@@ -416,7 +416,7 @@ newMod("CoinFX", function(m, ok)
 	if not L or not ok() then return end
 	m.backup = {}
 
-	-- шаблоны частиц ударов (клонируются при каждом ударе по монете)
+	-- The game clones these templates on every hit: children are detached and restored later.
 	task.spawn(function()
 		local P = L.Assets:WaitForChild("Particles", 10)
 		if not P or not ok() then return end
@@ -459,14 +459,13 @@ end, function(m)
 	end
 end)
 
--- ================== МОНЕТЫ: звуки ==================
 local blockedSounds = {}
 for _, id in ipairs({
-	6485234572, 6485234808, 6485234993,                                       -- удары
-	6422233047, 6422233117, 12151937071, 12151936879, 12151936744,            -- монеты
-	6422233314, 6422233259, 6422233191, 12151937223,                          -- сундуки
-	6958718789, 6958718747, 7029284027, 11648888186,                          -- сейф/хранилище/особые
-	6958713639, 6958713793, 6958713747, 6958713692, 9395255388, 12970061125,  -- разрушение
+	6485234572, 6485234808, 6485234993,                                       -- hit
+	6422233047, 6422233117, 12151937071, 12151936879, 12151936744,            -- coins
+	6422233314, 6422233259, 6422233191, 12151937223,                          -- chests
+	6958718789, 6958718747, 7029284027, 11648888186,                          -- safe / vault / special
+	6958713639, 6958713793, 6958713747, 6958713692, 9395255388, 12970061125,  -- destruction
 }) do
 	blockedSounds[tostring(id)] = true
 end
@@ -490,13 +489,13 @@ newMod("CoinSounds", function(m, ok)
 end, function(m)
 	local L, orig, wrapper = m.lib, m.orig, m.wrapper
 	m.lib, m.orig, m.wrapper = nil, nil, nil
-	-- если поверх нас уже обернули — не ломаем чужую обёртку, наша сама станет прозрачной
+	-- If someone wrapped Play after us, leave it: our wrapper passes through once ok() is false.
 	if L and orig and L.Audio.Play == wrapper then
 		L.Audio.Play = orig
 	end
 end)
 
--- ================== ПЕТЫ ==================
+-- ================== PETS ==================
 newMod("HidePets", function(m, ok)
 	local L = getLibrary()
 	if not L or not ok() then return end
@@ -521,7 +520,7 @@ newMod("PetSelectionFX", function(m, ok)
 		if not ok() then return end
 		if inst.Name == "SelectionCircle" or inst.Name == "DottedLine" then
 			hideTree(m, inst, false, false, false, ok)
-			-- короткоживущие объекты: подключение уйдёт вместе с ними
+			-- short-lived objects: the connection dies with them
 			inst.DescendantAdded:Connect(function(d)
 				if ok() then pcall(hideObj, m.key, d, false, false) end
 			end)
@@ -549,7 +548,7 @@ end, function(m)
 	end
 end)
 
--- ================== ОСВЕЩЕНИЕ ==================
+-- ================== LIGHTING ==================
 local function fixLighting(key, v)
 	if v:IsA("PostEffect") or v:IsA("Clouds") then
 		setSaved(key, v, "Enabled", false)
@@ -569,7 +568,7 @@ newMod("Lighting", function(m, ok)
 	setSaved(k, Lighting, "EnvironmentDiffuseScale", 0)
 	setSaved(k, Lighting, "EnvironmentSpecularScale", 0)
 	setSaved(k, Lighting, "ShadowSoftness", 0)
-	setSaved(k, Lighting, "Technology", Enum.Technology.Compatibility)
+	setSaved(k, Lighting, "Technology", Enum.Technology.Compatibility) -- hidden property, needs sethiddenproperty
 
 	for _, v in ipairs(Lighting:GetDescendants()) do pcall(fixLighting, k, v) end
 	local cam = workspace.CurrentCamera
@@ -602,8 +601,8 @@ newMod("Quality", function(m)
 	end
 end)
 
--- ================== КАРТА ==================
--- Папки целиком: "delete" / "hide"
+-- ================== MAP ==================
+-- mode: "delete" = detach from workspace, "hide" = keep but invisible/silent
 local FOLDERS = {
 	{ path = {"__MAP", "Cannons"},            mode = "hide"   },
 	{ path = {"__MAP", "Boxes"},              mode = "delete" },
@@ -616,7 +615,7 @@ local FOLDERS = {
 	{ path = {"__MAP", "Areas", "Teleports"}, mode = "hide"   },
 }
 
--- Декорации по именам (регистр не важен, на любой глубине), всегда "delete"
+-- Decorations by name (case-insensitive, any depth inside the area folder). Always detached.
 local AREA_NAMES = {
 	Candy   = {"Chocolate Bar", "Lollipop", "Sucker", "Tree"},
 	Haunted = {"Arch", "CryptShop", "Fence", "Gravestone", "Stump", "Tree"},
@@ -684,7 +683,7 @@ end)
 newMod("HideOthers", function(m, ok)
 	local function onCharacter(plr, char)
 		if plr == LocalPlayer then return end
-		-- вернуть только если игрок ещё в игре и это его текущий персонаж
+		-- restore only if the player is still in game and this is still their character
 		detach(m, char, function()
 			return plr.Parent ~= nil and plr.Character == char
 		end)
@@ -701,7 +700,7 @@ newMod("HideOthers", function(m, ok)
 	end))
 end)
 
--- ================== МИР (весь workspace) ==================
+-- ================== WORLD (whole workspace, local character skipped) ==================
 newMod("Materials", function(m, ok)
 	local k = m.key
 	watchWorkspace(m, ok, function(obj)
@@ -717,7 +716,7 @@ newMod("Materials", function(m, ok)
 			end
 		elseif obj:IsA("FileMesh") then
 			setSaved(k, obj, "TextureId", "")
-		elseif obj:IsA("Decal") then -- Decal и Texture
+		elseif obj:IsA("Decal") then -- also Texture
 			setSaved(k, obj, "Transparency", 1)
 		elseif obj:IsA("SurfaceAppearance") then
 			detach(m, obj)
@@ -771,37 +770,9 @@ newMod("WorldSounds", function(m, ok)
 	end)
 end)
 
--- ================== ПЕРЕКЛЮЧАТЕЛЬ ==================
-task.spawn(function()
-	while alive do
-		for _, key in ipairs(order) do
-			local m = mods[key]
-			local w = want[key] and true or false
-			if w and not m.active then
-				m.active = true
-				m.sid = m.sid + 1
-				local id = m.sid
-				local function ok()
-					return alive and m.active and m.sid == id
-				end
-				task.spawn(function()
-					local good, err = pcall(m.start, m, ok)
-					if not good then
-						warn("[Optimizer] " .. key .. ": " .. tostring(err))
-					end
-				end)
-			elseif not w and m.active then
-				m.active = false
-				m.sid = m.sid + 1
-				stopModule(m, false)
-			end
-		end
-		task.wait(0.2)
-	end
-end)
-
--- ================== API ==================
+-- ================== API / LIFECYCLE ==================
 local API = { Cfg = Cfg }
+local sigConn
 
 function API.Set(key, value)
 	if mods[key] then want[key] = value and true or false end
@@ -815,9 +786,14 @@ function API.SetAll(value)
 	for key in pairs(mods) do want[key] = value and true or false end
 end
 
+-- Idempotent. Rolls back every active part synchronously.
 function API.Unload()
 	if not alive then return end
 	alive = false
+	if sigConn then
+		pcall(function() sigConn:Disconnect() end)
+		sigConn = nil
+	end
 	for _, key in ipairs(order) do
 		local m = mods[key]
 		if m.active then
@@ -829,11 +805,36 @@ function API.Unload()
 	if _G.Optimizer == API then _G.Optimizer = nil end
 end
 
+-- Reconciler: starts/stops parts to match `want`. If a newer copy took over, this one unloads itself.
+task.spawn(function()
+	while live() do
+		for _, key in ipairs(order) do
+			local m = mods[key]
+			local w = want[key] and true or false
+			if w and not m.active then
+				m.active = true
+				m.sid = m.sid + 1
+				local id = m.sid
+				local function ok()
+					return live() and m.active and m.sid == id
+				end
+				task.spawn(pcall, m.start, m, ok)
+			elseif not w and m.active then
+				m.active = false
+				m.sid = m.sid + 1
+				stopModule(m, false)
+			end
+		end
+		task.wait(0.2)
+	end
+	API.Unload()
+end)
+
 _G.Optimizer = API
 
--- GUI закрыт: всё возвращаем как было
-local genv = (getgenv and getgenv()) or _G
-local Sig = genv.PetsSignal
-if Sig and Sig.OnClose then
-	Sig.OnClose(function() API.Unload() end)
+-- GUI close: PetsSignal fires, everything is rolled back and the optimizer turns off.
+local env = (getgenv and getgenv()) or _G
+local sig = env.PetsSignal
+if sig and not sig.Closed and sig.OnClose then
+	sigConn = sig.OnClose(function() API.Unload() end)
 end
