@@ -8,8 +8,69 @@ local CheatName = "Evade"
 local genv0 = (getgenv and getgenv()) or _G
 genv0.__PetsGuiGen = (genv0.__PetsGuiGen or 0) + 1
 local GUI_GEN = genv0.__PetsGuiGen
+
+-- ===== СИГНАЛ ЗАКРЫТИЯ GUI =====
+-- Скрипты с GitHub (грузятся ниже) подключаются к нему и сами останавливаются, когда GUI закрыт.
+-- Использование в скрипте с GitHub:
+--   local Sig = (getgenv and getgenv() or _G).PetsSignal
+--   if Sig then
+--       Sig.OnClose(function() --[[ остановить циклы, отключить коннекты, убрать GUI ]] end)
+--   end
+--   -- и в циклах: while not (Sig and Sig.Closed) do ... end
+-- Сигнал создаётся ДО загрузки скриптов, поэтому он уже существует, когда они стартуют.
+do
+	-- повторный запуск GUI: гасим скрипты прошлого запуска
+	local prev = genv0.PetsSignal
+	if prev and not prev.Closed and prev.Fire then
+		pcall(prev.Fire)
+	end
+
+	local listeners = {}
+	local Sig = { Closed = false, Gen = GUI_GEN }
+
+	-- fn вызовется один раз при закрытии GUI (если GUI уже закрыт - сразу).
+	-- Возвращает объект с :Disconnect().
+	function Sig.OnClose(fn)
+		if type(fn) ~= "function" then return { Disconnect = function() end } end
+		if Sig.Closed then
+			task.spawn(fn)
+			return { Disconnect = function() end }
+		end
+		local entry = { fn = fn }
+		listeners[#listeners + 1] = entry
+		return {
+			Disconnect = function()
+				entry.fn = nil
+			end
+		}
+	end
+
+	-- блокирует поток, пока GUI не закроют
+	function Sig.Wait()
+		while not Sig.Closed do task.wait(0.1) end
+	end
+
+	function Sig.Fire()
+		if Sig.Closed then return end
+		Sig.Closed = true
+		for _, entry in ipairs(listeners) do
+			local fn = entry.fn
+			entry.fn = nil
+			if fn then
+				task.spawn(function()
+					local ok, err = pcall(fn)
+					if not ok then warn("[PetsSignal] ошибка в обработчике закрытия: " .. tostring(err)) end
+				end)
+			end
+		end
+		listeners = {}
+	end
+
+	genv0.PetsSignal = Sig
+end
+
 local function alive()
-	return genv0.__PetsGuiGen == GUI_GEN and not Library.Unloaded
+	return genv0.__PetsGuiGen == GUI_GEN and not Library.Unloaded and not (genv0.PetsSignal and genv0.PetsSignal.Closed)
 end
 
 local Players = game:GetService("Players")
@@ -235,6 +296,10 @@ do
 		-- окна, открытые кнопками (не тоглами)
 		if _G.AutoEnchantGui then _G.AutoEnchantGui = false end
 		if _G.PetsChancesGui then _G.PetsChancesGui = false end
+
+		-- сигнал всем скриптам с GitHub: GUI закрыт, заканчивайте работу
+		local sig = genv0.PetsSignal
+		if sig and sig.Fire then pcall(sig.Fire) end
 
 		return origUnload(self, ...)
 	end
