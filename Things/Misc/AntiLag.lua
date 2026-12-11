@@ -1,6 +1,7 @@
 --[[
-    Optimizer.lua: one script replacing AntiLag / AntiLag2 / AntiLag3 / AntiLag4 / AntiLagDa.
+    Optimizer.lua: one script replacing AntiLag / AntiLag2 / AntiLag3 / AntiLag4 / AntiLagDa.цц
     Every part is toggled independently and is fully rolled back when switched off.
+    Rollback writes the saved original only if the game did not change the property in the meantime.
 
     API (_G.Optimizer):
       Set(key, bool)  Get(key)  SetAll(bool)  Unload()  Cfg (settings, editable at runtime)
@@ -103,17 +104,27 @@ local function rawSet(obj, prop, value)
 	return ok
 end
 
+local function same(a, b)
+	if a == b then return true end
+	if typeof(a) == "NumberRange" and typeof(b) == "NumberRange" then
+		return a.Min == b.Min and a.Max == b.Max
+	end
+	return false
+end
+
+-- entry.applied = value read back right after our write (the engine may round it).
+-- If the game changes the property while we hold it, its value becomes the new original and we write ours again.
+-- Unreadable properties are never touched: they could not be restored.
 local function setSaved(owner, obj, prop, value)
 	local ok, cur = rawGet(obj, prop)
+	if not ok then return end
 	local props = ov[obj]
 	local entry = props and props[prop]
 
-	if not entry then
-		if not ok then
-			rawSet(obj, prop, value)
-			return
-		end
-		if cur == value then return end
+	if entry then
+		if not same(cur, entry.applied) then entry.orig = cur end
+	else
+		if same(cur, value) then return end
 		if not props then
 			props = {}
 			ov[obj] = props
@@ -138,8 +149,12 @@ local function setSaved(owner, obj, prop, value)
 		pl[prop] = true
 	end
 
-	if not ok or cur ~= value then
+	if same(cur, value) then
+		entry.applied = cur
+	else
 		rawSet(obj, prop, value)
+		local okB, back = rawGet(obj, prop)
+		entry.applied = okB and back or value
 	end
 end
 
@@ -163,7 +178,11 @@ local function releaseOwner(owner, sync)
 					entry.n = entry.n - 1
 					if entry.n <= 0 then
 						props[prop] = nil
-						rawSet(obj, prop, entry.orig)
+						-- restore only if the value is still the one we wrote; otherwise the game changed it and its value stays
+						local okC, cur = rawGet(obj, prop)
+						if okC and same(cur, entry.applied) then
+							rawSet(obj, prop, entry.orig)
+						end
 					end
 				end
 			end
@@ -561,13 +580,16 @@ end
 
 newMod("Lighting", function(m, ok)
 	local k = m.key
-	setSaved(k, Lighting, "GlobalShadows", false)
-	setSaved(k, Lighting, "FogEnd", 9e9)
-	setSaved(k, Lighting, "FogStart", 9e9)
-	setSaved(k, Lighting, "Brightness", 2)
-	setSaved(k, Lighting, "EnvironmentDiffuseScale", 0)
-	setSaved(k, Lighting, "EnvironmentSpecularScale", 0)
-	setSaved(k, Lighting, "ShadowSoftness", 0)
+	local function apply()
+		setSaved(k, Lighting, "GlobalShadows", false)
+		setSaved(k, Lighting, "FogEnd", 9e9)
+		setSaved(k, Lighting, "FogStart", 9e9)
+		setSaved(k, Lighting, "Brightness", 2)
+		setSaved(k, Lighting, "EnvironmentDiffuseScale", 0)
+		setSaved(k, Lighting, "EnvironmentSpecularScale", 0)
+		setSaved(k, Lighting, "ShadowSoftness", 0)
+	end
+	apply()
 	setSaved(k, Lighting, "Technology", Enum.Technology.Compatibility) -- hidden property, needs sethiddenproperty
 
 	for _, v in ipairs(Lighting:GetDescendants()) do pcall(fixLighting, k, v) end
@@ -581,16 +603,33 @@ newMod("Lighting", function(m, ok)
 	track(m, Lighting.DescendantAdded:Connect(function(v)
 		task.defer(function() if ok() then pcall(fixLighting, k, v) end end)
 	end))
+
+	-- the game rewrites Lighting on world change: write our values again (setSaved keeps the game's value as the new original)
+	task.spawn(function()
+		while ok() do
+			task.wait(1)
+			if ok() then pcall(apply) end
+		end
+	end)
 end)
 
-newMod("Water", function(m)
+newMod("Water", function(m, ok)
 	local k = m.key
 	local t = workspace.Terrain
-	setSaved(k, t, "Decoration", false)
-	setSaved(k, t, "WaterWaveSize", 0)
-	setSaved(k, t, "WaterWaveSpeed", 0)
-	setSaved(k, t, "WaterReflectance", 0)
-	setSaved(k, t, "WaterTransparency", 1)
+	local function apply()
+		setSaved(k, t, "Decoration", false)
+		setSaved(k, t, "WaterWaveSize", 0)
+		setSaved(k, t, "WaterWaveSpeed", 0)
+		setSaved(k, t, "WaterReflectance", 0)
+		setSaved(k, t, "WaterTransparency", 1)
+	end
+	apply()
+	task.spawn(function()
+		while ok() do
+			task.wait(1)
+			if ok() then pcall(apply) end
+		end
+	end)
 end)
 
 newMod("Quality", function(m)
