@@ -1,29 +1,30 @@
--- LocalScript: MachineTP - телепорт к машинам Enchant / Fuse (и поиск их по мирам)
--- Использование (из других скриптов / GUI):
---   local tp = (getgenv and getgenv() or _G).__MachineTP
---   tp.go("enchant")        -- телепорт к Enchant машине (в нужный мир, потом встаём РЯДОМ с машиной)
---   tp.go("fuse")           -- то же для Fuse машины
---   tp.near("enchant")      -- true, если ты уже рядом с машиной
--- Где стоит машина, скрипт не знает заранее: сначала смотрит текущий мир, потом заходит по очереди в другие миры
--- (в первую доступную область каждого) и ищет модель машины. Найденный мир запоминается.
-
+-- MachineTP: телепорт к машинам Enchant / Fuse (с поиском нужного мира). API в env.__MachineTP:
+--   tp.go("enchant" | "fuse") -> true | false, причина (в нужный мир, потом встаёт РЯДОМ с машиной); tp.near(kind) -> bool; tp.busy(); tp.Destroy()
+-- Где стоит машина, заранее неизвестно: сначала текущий мир, затем по очереди остальные (в первую доступную область каждого). Найденный мир запоминается.
+-- Повторный запуск гасит прошлую копию (RUN_ID). Закрытие GUI: env.PetsSignal вызывает Destroy (прерывает идущий телепорт).
 local env = (getgenv and getgenv()) or _G
+if env.__MachineTP and env.__MachineTP.Destroy then
+	pcall(env.__MachineTP.Destroy)
+end
+local RUN_ID = (env.__MachineTPRun or 0) + 1
+env.__MachineTPRun = RUN_ID
 local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local Library = require(RS:WaitForChild("Framework"):WaitForChild("Library"))
 while not Library.Loaded do RunService.Heartbeat:Wait() end
+if env.__MachineTPRun ~= RUN_ID then return end
 
--- ===== НАСТРОЙКИ =====
-local MACHINE_AREA      = "Town"  -- с какой области начинать поиск (если нет такой - первая область первого мира)
-local NEAR_DISTANCE     = 60      -- ближе этого (студы) считаем, что мы рядом с машиной
-local TELEPORT_RETRIES  = 5       -- кругов попыток телепорта (в каждом пробуются 3 способа)
-local WAIT_MAP_SEC      = 12      -- сколько ждать появления модели машины после телепорта в мир
+-- MACHINE_AREA: с какой области начинать (нет такой - первая область первого мира); NEAR_DISTANCE: ближе - считаем, что рядом;
+-- TELEPORT_RETRIES: кругов попыток (в каждом 3 способа); WAIT_MAP_SEC: сколько ждать модель машины после телепорта в мир
+local MACHINE_AREA      = "Town"
+local NEAR_DISTANCE     = 60
+local TELEPORT_RETRIES  = 5
+local WAIT_MAP_SEC      = 12
 local WORDS = { enchant = { "enchant" }, fuse = { "fuse" } }
--- ======================
 
 local state = { active = true }
-local function isBusy() return true end
+local function isBusy() return state.active end
 
 local Players = game:GetService("Players")
 local player = Players.LocalPlayer
@@ -44,7 +45,6 @@ local function areaUsable(an)
 	return ok and res and true or false
 end
 
--- область машин: MACHINE_AREA -> "Town" -> самая первая область первого мира
 local function machineArea()
 	if areaUsable(MACHINE_AREA) then return MACHINE_AREA end
 	if areaUsable("Town") then return "Town" end
@@ -172,6 +172,7 @@ local function waitCanAct(sec)
 	end
 end
 
+-- способы телепорта по порядку; успех = мир реально сменился
 local TELEPORT_STRATEGIES = {
 	{ "функция игры", function(area)
 		local r = timed(40, TeleportFn, area)
@@ -227,7 +228,8 @@ local function safeTeleport(area)
 	return false, lastErr
 end
 
-local FAR_DISTANCE = 60   -- дальше этого от машины и крафт не проходит -> телепортируем обратно (один раз)
+local FAR_DISTANCE = 60
+-- точка рядом с машиной на земле: пробует 8 направлений лучом вниз
 local function standPoint(inst, fromPos)
 	local cf, size
 	if inst:IsA("Model") then cf, size = inst:GetBoundingBox() else cf, size = inst.CFrame, inst.Size end
@@ -251,10 +253,8 @@ local function standPoint(inst, fromPos)
 	return Vector3.new(p.X, baseY + 4, p.Z), center
 end
 
---------------------------------------------------------------------------------
--- ПОИСК МАШИНЫ И ТЕЛЕПОРТ
---------------------------------------------------------------------------------
-local cache = env.__MachineTPCache or {}   -- kind -> имя мира, где нашли машину (живёт между перезапусками)
+-- kind -> имя мира, где нашли машину (живёт между перезапусками)
+local cache = env.__MachineTPCache or {}
 env.__MachineTPCache = cache
 local busy = false
 
@@ -266,7 +266,7 @@ local function matches(kind, name)
 	return false
 end
 
--- модель машины в карте ТЕКУЩЕГО мира: сначала Interactive, потом любая модель со словом "machine"
+-- модель машины в карте ТЕКУЩЕГО мира: сначала Interactive, потом любая модель со словом machine
 local function findInMap(kind)
 	local okMap, map = pcall(Library.WorldCmds.GetMap)
 	if not (okMap and typeof(map) == "Instance") then return nil end
@@ -295,7 +295,6 @@ local function near(kind)
 	return (root.Position - machinePos(inst)).Magnitude <= NEAR_DISTANCE
 end
 
--- самая "первая" доступная область мира (в ней загружается карта мира)
 local function firstAreaOfWorld(w)
 	local pick, bestMult
 	for an, a in pairs(Dir.Areas) do
@@ -307,7 +306,7 @@ local function firstAreaOfWorld(w)
 	return pick
 end
 
--- в каких мирах искать: запомненный, мир области MACHINE_AREA, потом остальные по порядку
+-- порядок поиска миров: запомненный, мир MACHINE_AREA, остальные по worldOrder
 local function worldOrderList(kind)
 	local list, seen = {}, {}
 	local function add(w) if w and not seen[w] then seen[w] = true; list[#list + 1] = w end end
@@ -345,10 +344,10 @@ local function standNext(inst)
 	task.wait(0.5)
 end
 
+-- 1) машина в текущем мире; 2) обход миров: телепорт в первую область, ожидание модели; найденный мир пишется в cache
 local function goInner(kind)
 	if Library.Shared.IsTradingPlaza then return false, "Trading Plaza: телепорты отключены" end
 
-	-- 1) машина в текущем мире
 	local inst = findInMap(kind)
 	if inst then
 		cache[kind] = curWorld()
@@ -356,9 +355,9 @@ local function goInner(kind)
 		return true
 	end
 
-	-- 2) обходим миры
 	local tried = {}
 	for _, w in ipairs(worldOrderList(kind)) do
+		if not state.active then return false, "остановлено" end
 		if w ~= curWorld() then
 			local area = firstAreaOfWorld(w)
 			if area then
@@ -374,7 +373,6 @@ local function goInner(kind)
 				end
 			end
 		else
-			-- мы уже в этом мире, машины тут нет: подождём подгрузки карты один раз
 			inst = waitForMachine(kind, 3)
 			if inst then cache[kind] = w; standNext(inst); return true end
 		end
@@ -386,19 +384,30 @@ local api = {}
 
 function api.near(kind) return WORDS[kind] ~= nil and near(kind) end
 
--- force не нужен: если уже рядом - просто встаём ближе (быстро), иначе ищем и телепортируем. Возвращает true | false, причина
 function api.go(kind)
+	if not state.active then return false, "остановлено" end
 	if not WORDS[kind] then return false, "неизвестная машина: " .. tostring(kind) end
 	if busy then return false, "уже телепортирует" end
 	busy = true
 	local ok, res, why = pcall(goInner, kind)
 	busy = false
 	if not ok then return false, tostring(res) end
-	if not res then warn("[MachineTP] " .. kind .. ": " .. tostring(why)) end
 	return res and true or false, why
 end
 
 function api.busy() return busy end
 
+local sigConn
+function api.Destroy()
+	if not state.active then return end
+	state.active = false
+	if sigConn then pcall(function() sigConn:Disconnect() end) end
+	if env.__MachineTP == api then env.__MachineTP = nil end
+end
+
 env.__MachineTP = api
-print("[MachineTP] готов: tp.go(\"enchant\" | \"fuse\")")
+
+local sig = env.PetsSignal
+if sig and sig.OnClose then
+	sigConn = sig.OnClose(function() api.Destroy() end)
+end
