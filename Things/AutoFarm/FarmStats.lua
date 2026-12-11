@@ -1,17 +1,19 @@
 -- PerHourCounter
--- Под каждой валютой в PlayerGui.Main.Right показывает уменьшенную копию со скоростью фарма в час (/h).
--- Скорость считается по последним 5 минутам и пересчитывается на час (получено минус потрачено).
--- Первые MIN_ELAPSED секунд после запуска показывается "...", пока не наберётся достаточно данных.
+-- Under each currency frame in PlayerGui.Main.Right shows a smaller copy with farm speed per hour (/h).
+-- Speed = change over the last WINDOW seconds, scaled to one hour (gained minus spent).
+-- First MIN_ELAPSED seconds show "..." until enough data is collected.
 --
--- Подсчёт идёт ВСЕГДА, с момента запуска скрипта. Переменная только показывает/прячет GUI:
---   _G.StatsFarm = true   -> копии с изменением за последние 5 минут на экране
---   _G.StatsFarm = false  -> копий нет, но подсчёт продолжается
--- Включишь снова: цифры сразу актуальные, счёт не сбрасывается.
+-- Counting ALWAYS runs from script start. The flag only shows/hides the GUI:
+--   _G.StatsFarm = true   -> copies visible
+--   _G.StatsFarm = false  -> copies removed, counting continues
+-- If _G.StatsFarm is nil at start, it is set to true.
 --
--- Повторный запуск: env.__FarmStats.Destroy() гасит прошлую копию (RUN_ID отсекает наложение запусков).
--- Новая копия считает с нуля, потому что это новый запуск.
--- Закрытие GUI: env.PetsSignal вызывает Destroy (подсчёт останавливается, копии удаляются).
--- Если _G.StatsFarm не задана, при запуске она ставится в true.
+-- Re-run: env.__FarmStats.Destroy() kills the previous instance (RUN_ID prevents overlapping runs).
+-- env.PetsSignal.OnClose also calls Destroy (counting stops, copies removed).
+--
+-- Copy sizing: original's AbsoluteSize * SCALE_W/SCALE_H, converted to Scale of `right`,
+-- so all copies look the same on PC and mobile. Size constraints / UIScale / AutomaticSize
+-- on the copy root are stripped, otherwise they override the shrink.
 
 local FLAG = "StatsFarm"
 
@@ -24,7 +26,7 @@ end
 local RUN_ID = (env.__FarmStatsRun or 0) + 1
 env.__FarmStatsRun = RUN_ID
 if _G[FLAG] == nil then
-	_G[FLAG] = true -- запустил скрипт = хочешь видеть статы. Хочешь, чтобы GUI стартовал скрытым — false
+	_G[FLAG] = true
 end
 
 local function enabled()
@@ -33,19 +35,19 @@ end
 
 local Players = game:GetService("Players")
 
----------------- НАСТРОЙКИ ----------------
-local WINDOW      = 300      -- за сколько последних секунд показывать изменение (5 мин)
-local SCALE_W     = 0.8      -- ширина копии относительно оригинала
-local SCALE_H     = 0.75     -- высота копии относительно оригинала
-local SUFFIX      = "/h"     -- приписка после числа
-local MIN_ELAPSED = 10       -- сколько секунд копить данные, прежде чем показывать скорость
-local IGNORE      = { Rank = true } -- какие фреймы пропускать
--------------------------------------------
+---------------- SETTINGS ----------------
+local WINDOW      = 300
+local SCALE_W     = 0.8
+local SCALE_H     = 0.75
+local SUFFIX      = "/h"
+local MIN_ELAPSED = 10
+local IGNORE      = { Rank = true }
+------------------------------------------
 
 local alive = true
-local shown = false      -- показан ли сейчас GUI
-local conns = {}         -- общие подключения
-local tracked = {}       -- [frame] = st (подсчёт + копия)
+local shown = false
+local conns = {}
+local tracked = {} -- [frame] = st
 local right
 
 local function disconnectAll(list)
@@ -59,7 +61,7 @@ local function destroyClone(st)
 	st.clone, st.cAmount = nil, nil
 end
 
--- убрать все копии, в том числе оставшиеся от старой версии скрипта
+-- also removes copies left by older versions of the script
 local function removeAllClones()
 	for _, st in pairs(tracked) do destroyClone(st) end
 	if right then
@@ -69,7 +71,7 @@ local function removeAllClones()
 	end
 end
 
--- выгрузка (регистрируем сразу, чтобы повторный запуск и сигнал GUI могли остановить копию, которая ещё ждёт загрузку GUI)
+-- registered before waiting for GUI so a re-run / close signal can stop an instance still waiting
 local instance = {}
 local destroyed, sigConn = false, nil
 
@@ -120,28 +122,26 @@ local function short(n)
 	while n >= 1000 and i < #SHORT do n /= 1000; i += 1 end
 	local s = n >= 100 and string.format("%.0f", n) or n >= 10 and string.format("%.1f", n) or string.format("%.2f", n)
 	if s:find("%.") then
-		s = s:gsub("%.?0+$", "") -- нули убираем только после точки ("1.50" -> "1.5", "150" остаётся "150")
+		s = s:gsub("%.?0+$", "") -- strip zeros only after the dot ("1.50" -> "1.5", "150" stays)
 	end
 	return s .. SHORT[i]
 end
 
--- ================== ПОДСЧЁТ (работает всегда) ==================
+-- ================== COUNTING (always runs) ==================
 local function updateText(st)
-	if not st.start then return end -- значение ещё ни разу не прочиталось
+	if not st.start then return end
 	local now = os.clock()
 	local cutoff = now - WINDOW
-	-- samples[1] = значение, которое было в начале окна
+	-- samples[1] = value at the start of the window
 	while #st.samples >= 2 and st.samples[2].t <= cutoff do
 		table.remove(st.samples, 1)
 	end
 	if not st.cAmount then return end
-	-- сколько секунд реально набрано (максимум WINDOW)
 	local elapsed = math.min(WINDOW, now - st.start)
 	if elapsed < MIN_ELAPSED then
 		st.cAmount.Text = "..."
 		return
 	end
-	-- изменение за окно, пересчитанное на час
 	local diff = (st.last - st.samples[1].v) / elapsed * 3600
 	local abs = math.abs(diff)
 	local sign = ""
@@ -149,27 +149,46 @@ local function updateText(st)
 	st.cAmount.Text = sign .. short(abs) .. SUFFIX
 end
 
--- ================== GUI (зависит от переменной) ==================
+-- ================== GUI (depends on flag) ==================
+local function stripSizing(clone)
+	clone.AutomaticSize = Enum.AutomaticSize.None
+	for _, ch in ipairs(clone:GetChildren()) do
+		if ch:IsA("UISizeConstraint") or ch:IsA("UIAspectRatioConstraint")
+			or ch:IsA("UIScale") or ch:IsA("UIFlexItem") then
+			ch:Destroy()
+		end
+	end
+end
+
+local function fitClone(st)
+	local clone, frame = st.clone, st.frame
+	if not clone then return end
+	local fs, rs = frame.AbsoluteSize, right.AbsoluteSize
+	if fs.X > 0 and fs.Y > 0 and rs.X > 0 and rs.Y > 0 then
+		clone.Size = UDim2.fromScale(fs.X * SCALE_W / rs.X, fs.Y * SCALE_H / rs.Y)
+	else
+		-- GUI not laid out yet: fall back to scaling the original Size
+		local s = frame.Size
+		clone.Size = UDim2.new(s.X.Scale * SCALE_W, s.X.Offset * SCALE_W, s.Y.Scale * SCALE_H, s.Y.Offset * SCALE_H)
+	end
+end
+
 local function makeClone(st)
 	if st.clone or not alive then return end
 	local frame = st.frame
 	if not frame.Parent then return end
 
-	-- 1:1 копия
 	local clone = frame:Clone()
 	for _, d in ipairs(clone:GetDescendants()) do
 		if d:IsA("LuaSourceContainer") then d:Destroy() end
 	end
 	clone.Name = frame.Name .. " PerHour"
 	clone:SetAttribute("PerHourClone", true)
-	clone.Size = UDim2.new(
-		frame.Size.X.Scale * SCALE_W, frame.Size.X.Offset * SCALE_W,
-		frame.Size.Y.Scale * SCALE_H, frame.Size.Y.Offset * SCALE_H
-	)
+	stripSizing(clone)
 	clone.LayoutOrder = frame.LayoutOrder + 1
 	clone.Visible = frame.Visible
 
-	-- в копии оставляем только наш текст, все остальные надписи удаляем
+	-- keep only the Amount label in the copy
 	local cAmount = clone:FindFirstChild("Amount")
 	if not cAmount then
 		clone:Destroy()
@@ -182,17 +201,22 @@ local function makeClone(st)
 	end
 	cAmount.Visible = true
 	cAmount.Text = "0"
-	clone.Parent = right
 
 	st.clone, st.cAmount = clone, cAmount
+	fitClone(st)
+	clone.Parent = right
+
 	table.insert(st.cloneConns, frame:GetPropertyChangedSignal("LayoutOrder"):Connect(function()
 		clone.LayoutOrder = frame.LayoutOrder + 1
 	end))
 	table.insert(st.cloneConns, frame:GetPropertyChangedSignal("Visible"):Connect(function()
 		clone.Visible = frame.Visible
 	end))
+	table.insert(st.cloneConns, frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		fitClone(st)
+	end))
 
-	updateText(st) -- сразу показать актуальное значение
+	updateText(st)
 end
 
 local function setup(frame)
@@ -201,7 +225,7 @@ local function setup(frame)
 	local amount = frame:FindFirstChild("Amount")
 	if not (amount and amount:IsA("TextLabel")) then return end
 
-	-- источник числа: видимая надпись с числом в оригинале (или Amount)
+	-- value source: first visible numeric label in the original (outside Icon), else Amount
 	local icon = frame:FindFirstChild("Icon")
 	local function readValue()
 		for _, d in ipairs(frame:GetDescendants()) do
@@ -227,9 +251,9 @@ local function setup(frame)
 		st.start = st.start or now
 		st.last = v
 		table.insert(st.samples, { t = now, v = v })
-		updateText(st) -- сразу показать изменение
+		updateText(st)
 	end
-	st.poll() -- запоминаем стартовое значение
+	st.poll()
 
 	table.insert(st.conns, frame.AncestryChanged:Connect(function(_, parent)
 		if parent then return end
@@ -243,11 +267,13 @@ end
 
 for _, child in ipairs(right:GetChildren()) do setup(child) end
 table.insert(conns, right.ChildAdded:Connect(function(child)
-	task.wait(0.1) -- даём игре создать надписи внутри
+	task.wait(0.1) -- let the game create labels inside
 	if alive then setup(child) end
 end))
+table.insert(conns, right:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+	for _, st in pairs(tracked) do fitClone(st) end
+end))
 
--- цикл подсчёта: идёт всегда
 task.spawn(function()
 	local acc = 0
 	while alive do
@@ -261,8 +287,8 @@ task.spawn(function()
 	end
 end)
 
--- ================== ПЕРЕКЛЮЧАТЕЛЬ GUI ==================
-removeAllClones() -- копии от старой версии скрипта, если остались
+-- ================== GUI TOGGLE ==================
+removeAllClones()
 
 task.spawn(function()
 	while alive do
