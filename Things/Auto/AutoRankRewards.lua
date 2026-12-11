@@ -1,4 +1,4 @@
--- AutoRankRewards: авто-сбор Rank Rewards и VIP Rewards (Remote ищется сам).
+-- AutoRankRewards: авто-сбор Rank Rewards и VIP Rewards (Remote ищется сам).йй
 -- Управляется GUI (petsimx.lua) через глобальные переменные (обе выключены изначально):
 --   _G.AutoRankReward = true/false  -- собирать Rank Reward каждый раз, когда откатился
 --   _G.AutoVipReward  = true/false  -- собирать VIP Reward каждый раз, когда откатился
@@ -31,7 +31,7 @@ local VIP_COOLDOWN   = 14400  -- кулдаун VIP-реварда (сек), к�
 local FIND_INTERVAL  = 10     -- как часто (сек) повторять поиск Remote, пока он не найден
 local TP_START_WAIT  = 3      -- сколько ждать признака старта телепорта, прежде чем пробовать следующий способ
 local TP_DONE_WAIT   = 25     -- сколько ждать окончания уже начавшегося телепорта
-local TP_TOTAL_WAIT  = 40     -- общий лимит одного teleport() (сек)
+local TP_TOTAL_WAIT  = 60     -- общий лимит одного teleport() (сек)
 local REDEEM_TRIES   = 3      -- попыток забрать награду внутри одной поездки
 local DEBUG          = true   -- печатать этапы поездки в консоль
 -- ====================
@@ -232,28 +232,60 @@ local function gameTeleportFn()
 	return nil
 end
 
+local function timed(sec, fn, ...)
+	local args, res = table.pack(...), nil
+	task.spawn(function() res = table.pack(pcall(fn, table.unpack(args, 1, args.n))) end)
+	local t0 = os.clock()
+	while not res and os.clock() - t0 < sec do task.wait(0.05) end
+	return res or table.pack(false, "timeout")
+end
+
+-- the game silently refuses to teleport during an egg animation / while actions are blocked
+local function canAct()
+	if (Library.Variables.OpeningEgg or 0) > 0 then return false end
+	local ok, res = pcall(Library.WorldCmds.CanDoAction)
+	return not (ok and res == false)
+end
+
+-- noclip + box clamp of SafeTP would pull the player back after a same-area teleport
+local function releaseSafe()
+	local tools = _G.EggTools
+	local S = tools and tools.SafeTP
+	if S then pcall(S.release) end
+end
+
+-- each strategy returns: ok, error message, confirmed (the game itself confirmed the teleport)
 local STRATEGIES = {
-	function(area) -- функция игры
+	function(area) -- game function (synchronous: returns success, msg)
 		local fn = gameTeleportFn()
-		if fn then task.spawn(pcall, fn, area) end
-		return fn ~= nil
+		if not fn then return false, "no game function" end
+		local r = timed(40, fn, area)
+		if not r[1] then
+			Library.Variables.Teleporting = false
+			return false, tostring(r[2])
+		end
+		if not r[2] then return false, tostring(r[3]) end
+		return true, nil, true
 	end,
-	function(area) -- кнопка в окне Teleport
+	function(area) -- button in the Teleport window
 		local gui = Library.GUI and Library.GUI.Teleport
 		local btn = gui and gui.Holder and gui.Holder:FindFirstChild(area)
-		if not btn then return false end
-		if firesignal and pcall(firesignal, btn.Activated) then return true end
+		if not btn then return false, "no button" end
 		local fired = false
-		if getconnections then
+		if firesignal then fired = pcall(firesignal, btn.Activated) end
+		if not fired and getconnections then
 			for _, c in ipairs(getconnections(btn.Activated)) do
 				if pcall(function() c:Fire() end) then fired = true end
 			end
 		end
-		return fired
+		if fired then task.wait(0.6) end
+		return fired, "button not fired"
 	end,
 	function(area) -- Force Teleport
-		task.spawn(pcall, Library.Network.Invoke, "Force Teleport", area)
-		return true
+		local r = timed(20, Library.Network.Invoke, "Force Teleport", area)
+		if not r[1] then return false, tostring(r[2]) end
+		if r[2] == false then return false, tostring(r[3]) end
+		return true, nil, true
 	end,
 }
 
@@ -269,47 +301,57 @@ local function arrived(a)
 		and map and map:FindFirstChild("Teleports") and getRoot() and true or false
 end
 
--- Success needs proof that a teleport really started (flag / map swap / big jump); otherwise
--- "same world + not busy" is true immediately and a teleport that never happened counts as done.
+-- Success needs proof that a teleport really happened (game confirmation / flag / map swap / big jump);
+-- "same world + not busy" alone is true even when nothing happened.
 -- The next strategy fires only after the previous one is clearly dead, so teleports never stack.
 local function teleport(area)
 	local a = Library.Directory.Areas[area]
 	if not a or not areaUsable(area) then return false end
 	local deadline = os.clock() + TP_TOTAL_WAIT
 	log("teleport ->", area)
-	for _ = 1, 2 do
+	for _ = 1, 3 do
 		for i, try in ipairs(STRATEGIES) do
 			if os.clock() > deadline then break end
-			waitFor(function() return not Library.Variables.Teleporting end, 10)
+			waitFor(function() return canAct() and not Library.Variables.Teleporting end, 20)
+			releaseSafe()
 			local root0 = getRoot()
 			local pos0, map0 = root0 and root0.Position, getMap()
-			local ok, fired = pcall(try, area)
-			if ok and fired then
-				local t0, started = os.clock(), false
+			local okC, ok, err, confirmed = pcall(try, area)
+			err = tostring(err or "")
+			if okC and ok then
+				local t0, started = os.clock(), confirmed == true
 				while os.clock() - t0 < TP_DONE_WAIT and os.clock() < deadline do
 					if not started then
 						local root = getRoot()
 						started = Library.Variables.Teleporting or getMap() ~= map0
 							or (root and pos0 and (root.Position - pos0).Magnitude > 40)
-						if started then log("started via strategy", i) end
 						if not started and os.clock() - t0 > TP_START_WAIT then break end
 					end
 					if started and arrived(a) then
 						task.wait(0.3)
-						log("arrived", area)
+						log("arrived via strategy", i)
 						return true
 					end
 					task.wait()
 				end
+				log("strategy", i, "gave no arrival")
+			else
+				log("strategy", i, "failed:", okC and err or tostring(ok))
+				if err:find("access", 1, true) or err:find("Unknown area", 1, true) then return false end
+				if err:find("already teleporting", 1, true) or err:find("Cannot perform", 1, true)
+					or err:find("right now", 1, true) then
+					task.wait(0.5)
+					break
+				end
 			end
 		end
+		if os.clock() > deadline then break end
 	end
 	Library.Variables.Teleporting = false
 	log("teleport FAILED", area)
 	return false
 end
 
--- hide=true: with Safe Teleport on, land DEPTH studs below cf inside a SafeTP box (noclip)
 local function moveTo(cf, hide)
 	local root, char = getRoot()
 	if not root then return false end
