@@ -584,6 +584,31 @@ function EggTools.OpenOnce(eggId, amount)
 	return false, "Remote not found (see console, F9)"
 end
 
+-- one-time teleport next to the egg (GUI button "Teleport to egg"); follows Safe Teleport like the other teleports
+function EggTools.TeleportToEgg(eggId)
+	if type(eggId) ~= "string" or eggId == "" then
+		return false, "Egg not selected"
+	end
+	local _, center = nearestEgg(eggId)
+	if not center then
+		scanEggs()
+		_, center = nearestEgg(eggId)
+	end
+	if not center then
+		return false, "Egg not found on this map"
+	end
+	local root = getRoot()
+	if not root then
+		return false, "No character"
+	end
+	root.CFrame = SafeTP.dest(CFrame.new(center.Position + CONFIG.AfkEggOffset))
+	pcall(function()
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end)
+	return true
+end
+
 local AutoOpen = {
 	Enabled = false,
 	Egg = nil,
