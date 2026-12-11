@@ -1163,7 +1163,7 @@ end
 local function openGui()
 	if S.open or not S.alive then return end
 	local pets = getPetsFrame()
-	if not pets then error("не найден список петов инвентаря (Library.GUI.Inventory.Main.Pets)") end
+	if not pets then error("inventory pets list not found (Library.GUI.Inventory.Main.Pets)") end
 	S.open = true
 	ui = {}
 	S.cells, S.chips, S.visible = {}, {}, {}
