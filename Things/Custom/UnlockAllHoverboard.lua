@@ -1,181 +1,122 @@
--- UnlockAllHoverboard (debug): те же функции + вывод трейсбека при любой ошибке.
+-- UnlockAllHoverboard: показывает все ховерборды в окне Hoverboards без замков, клик экипирует локально (серверу ничего не шлётся).
+-- Повторный запуск гасит прошлую копию (RUN_ID). Закрытие GUI: env.PetsSignal вызывает Destroy (кнопки удаляются, оригинальные клики и замки возвращаются).
 local env = (getgenv and getgenv()) or _G
+if env.__HoverboardUnlock and env.__HoverboardUnlock.Destroy then
+	pcall(env.__HoverboardUnlock.Destroy)
+end
+local RUN_ID = (env.__HoverboardUnlockRun or 0) + 1
+env.__HoverboardUnlockRun = RUN_ID
 
-if env.HoverboardUnload then
-	pcall(env.HoverboardUnload)
-	env.HoverboardUnload = nil
+local Library = require(game.ReplicatedStorage:WaitForChild("Framework"):WaitForChild("Library"))
+while not Library.Loaded do task.wait() end
+if env.__HoverboardUnlockRun ~= RUN_ID then return end
+
+local holder = Library.GUI.Hoverboards.Container.Holder
+local template = Library.Assets.UI.Hoverboards.Hoverboard
+
+local state = { active = true }
+local conns, disabled, created, hooked = {}, {}, {}, {}
+local originalEquipped = Library.Save.Get().EquippedHoverboard
+
+local function fire(stat)
+	pcall(setthreadidentity, 8)
+	pcall(Library.Signal.Fire, "Stat Changed", stat)
 end
 
-local dead = false
-local myConns = {}
-local disabledConns = {}
-local hooked = {}
-local busy = false
-local Library
-local originalList
-local fakeList
+local function equip(name)
+	if not state.active then return end
+	local save = Library.Save.Get()
+	if pcall(function() save.EquippedHoverboard = name end) then
+		fire("EquippedHoverboard")
+	end
+end
 
-local function guard(name, f)
-	return function(...)
-		local args = table.pack(...)
-		local ok, err = xpcall(function()
-			return f(table.unpack(args, 1, args.n))
-		end, function(e)
-			return tostring(e) .. "\n" .. debug.traceback()
-		end)
-		if not ok then
-			warn("[UH] ошибка в " .. name .. ": " .. err)
+local function style(btn)
+	local equipped = Library.Save.Get().EquippedHoverboard == btn.Name
+	pcall(function()
+		btn.Locked.Visible = false
+		btn.Icon.ImageColor3 = Color3.new(1, 1, 1)
+		btn.Background.BackgroundColor3 = equipped and Color3.fromRGB(64, 252, 59) or Color3.fromRGB(59, 177, 252)
+		btn.Equipped.Visible = equipped
+		btn.LayoutOrder = 1
+	end)
+end
+
+local function hook(btn)
+	if hooked[btn] then return end
+	hooked[btn] = true
+	if not created[btn] then
+		for _, c in ipairs(getconnections(btn.Activated)) do
+			c:Disable()
+			disabled[#disabled + 1] = c
 		end
 	end
+	conns[#conns + 1] = btn.Activated:Connect(function() equip(btn.Name) end)
 end
 
-local function fireStat(stat)
-	busy = true
-	pcall(setthreadidentity, 8)
-	local ok, err = xpcall(Library.Signal.Fire, function(e)
-		return tostring(e) .. "\n" .. debug.traceback()
-	end, "Stat Changed", stat)
-	if not ok then
-		warn("[UH] Fire(" .. stat .. ") ошибка: " .. tostring(err))
-	end
-	busy = false
-end
-
-local function setList(save, list)
-	local ok = pcall(function()
-		save.Hoverboards = list
+local function build(name, d)
+	local ok, res = pcall(function()
+		local b = template:Clone()
+		b.Icon.Image = d.thumbnail
+		b.Name = name
+		for i = 1, 3 do
+			local s = b.Speed:FindFirstChild(tostring(i))
+			if s then s.Visible = d.speed >= i end
+		end
+		b.Parent = holder
+		return b
 	end)
 	if not ok then
-		pcall(setreadonly, save, false)
-		ok = pcall(function()
-			save.Hoverboards = list
-		end)
+		warn("[UH] кнопка " .. name .. ": " .. tostring(res))
+		return nil
 	end
-	return ok
+	created[res] = true
+	return res
 end
 
-local function UnlockAll()
-	local save = Library.Save.Get()
-	if not save then return end
-	local cur = save.Hoverboards
-	if type(cur) ~= "table" or cur == fakeList then return end
-
-	local missing = false
-	for name in pairs(Library.Directory.Hoverboards) do
-		if not table.find(cur, name) then
-			missing = true
-			break
+local function refresh()
+	if not state.active then return end
+	for name, d in pairs(Library.Directory.Hoverboards) do
+		local btn = holder:FindFirstChild(name) or build(name, d)
+		if btn then
+			hook(btn)
+			style(btn)
 		end
-	end
-	if not missing then return end
-
-	local new = {}
-	for _, v in ipairs(cur) do
-		new[#new + 1] = v
-	end
-	for name in pairs(Library.Directory.Hoverboards) do
-		if not table.find(new, name) then
-			new[#new + 1] = name
-		end
-	end
-
-	if setList(save, new) then
-		originalList = cur
-		fakeList = new
-		print("[UH] список бордов заменён, всего:", #new)
-		fireStat("Hoverboards")
-	else
-		warn("[UH] не удалось записать save.Hoverboards")
 	end
 end
 
+local api = {}
 local sigConn
-local function unload()
-	dead = true
+
+function api.Destroy()
+	if not state.active then return end
+	state.active = false
 	if sigConn then pcall(function() sigConn:Disconnect() end) end
-	for _, c in ipairs(myConns) do
-		pcall(function() c:Disconnect() end)
-	end
-	table.clear(myConns)
-	for _, c in ipairs(disabledConns) do
-		pcall(function() c:Enable() end)
-	end
-	table.clear(disabledConns)
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	for _, c in ipairs(disabled) do pcall(function() c:Enable() end) end
+	for btn in pairs(created) do pcall(function() btn:Destroy() end) end
+	table.clear(conns)
+	table.clear(disabled)
+	table.clear(created)
 	table.clear(hooked)
-	if Library and originalList then
-		pcall(function()
-			local save = Library.Save.Get()
-			if save.Hoverboards == fakeList then
-				setList(save, originalList)
-				fireStat("Hoverboards")
-			end
-		end)
-	end
-	originalList, fakeList = nil, nil
-	if env.HoverboardUnload == unload then
-		env.HoverboardUnload = nil
-	end
+	pcall(function() Library.Save.Get().EquippedHoverboard = originalEquipped end)
+	fire("EquippedHoverboard")
+	fire("Hoverboards")
+	if env.__HoverboardUnlock == api then env.__HoverboardUnlock = nil end
 end
-env.HoverboardUnload = unload
+
+env.__HoverboardUnlock = api
 
 local sig = env.PetsSignal
 if sig and sig.OnClose then
-	sigConn = sig.OnClose(unload)
+	sigConn = sig.OnClose(function() api.Destroy() end)
 end
 
-Library = require(game.ReplicatedStorage:WaitForChild("Framework"):WaitForChild("Library"))
-while not Library.Loaded do
-	task.wait()
-	if dead then return end
-end
-if dead then return end
-
-local holder = Library.GUI.Hoverboards.Container.Holder
-
-local function EquipLocal(name)
-	if not Library.Directory.Hoverboards[name] then return end
-	local save = Library.Save.Get()
-	local ok = pcall(function()
-		save.EquippedHoverboard = name
-	end)
-	if not ok then return end
-	fireStat("EquippedHoverboard")
-end
-
-local function HookButton(btn)
-	if dead or hooked[btn] or not btn:IsA("GuiButton") then return end
-	if not Library.Directory.Hoverboards[btn.Name] then return end
-	hooked[btn] = true
-
-	for _, conn in ipairs(getconnections(btn.Activated)) do
-		conn:Disable()
-		disabledConns[#disabledConns + 1] = conn
+conns[#conns + 1] = Library.Signal.Fired("Stat Changed"):Connect(function(stat)
+	if stat == "Hoverboards" or stat == "EquippedHoverboard" then
+		task.defer(refresh)
+		task.delay(0.1, refresh)
 	end
-
-	myConns[#myConns + 1] = btn.Activated:Connect(guard("клик по борду", function()
-		EquipLocal(btn.Name)
-	end))
-end
-
-myConns[#myConns + 1] = holder.ChildAdded:Connect(guard("ChildAdded", function(child)
-	task.wait()
-	HookButton(child)
-end))
-
-myConns[#myConns + 1] = Library.Signal.Fired("Stat Changed"):Connect(guard("Stat Changed", function(stat)
-	if not busy and not dead and stat == "Hoverboards" then
-		task.defer(guard("UnlockAll (defer)", UnlockAll))
-	end
-end))
-
-local ok, err = xpcall(function()
-	for _, child in ipairs(holder:GetChildren()) do
-		HookButton(child)
-	end
-	UnlockAll()
-end, function(e)
-	return tostring(e) .. "\n" .. debug.traceback()
 end)
-if not ok then
-	warn("[UH] ошибка при старте: " .. err)
-end
+
+refresh()
