@@ -6,6 +6,7 @@
 	- Rename, update, delete (with confirmation)
 	- Saving to a file (if the executor supports writefile)
 	Re-running the script unloads the old version by itself (even if it is still loading) - copies don't stack.
+	Closing the GUI: env.PetsSignal calls the same unload (hooks, connections and UI are removed).
 	Anti-spam: CONFIG.Cooldown. Equip/unequip notifications were removed (only errors remain).
 
 	ON/OFF:  getgenv().TeamsEnabled = true / false
@@ -2734,8 +2735,14 @@ end))
 ----------------------------------------------------------------------
 -- Unload
 ----------------------------------------------------------------------
+local sigConn
 local function unload()
 	dead = true
+	if sigConn then
+		pcall(function()
+			sigConn:Disconnect()
+		end)
+	end
 	releaseHook()
 	if learnClickConn then
 		pcall(function()
@@ -2771,6 +2778,11 @@ if dead then
 	return
 end
 env.InventoryTeamsUnload = unload
+
+local sig = env.PetsSignal
+if sig and sig.OnClose then
+	sigConn = sig.OnClose(unload)
+end
 
 ----------------------------------------------------------------------
 -- Start
