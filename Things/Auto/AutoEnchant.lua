@@ -1,42 +1,27 @@
--- LocalScript: Auto Enchant v4 (оформление как у игры: инвентарь + панель в стиле окна Enchant Pets)
---
--- При открытии открывается ОБЫЧНЫЙ инвентарь: те же ячейки петов, тот же поиск, та же сортировка.
--- Клик по пету - выбрать / снять выбор (родная звёздочка в углу ячейки).
--- Справа от инвентаря панель Auto Enchant, нарисованная родными картинками игры (кнопки, фон, шрифт, обводка).
--- Закрывается обычным крестиком инвентаря.
---
--- Открытие / закрытие окна:
---   _G.AutoEnchant.Open()  _G.AutoEnchant.Close()  _G.AutoEnchant.Toggle()
---   или переменной: _G.AutoEnchantGui = true / false (выключена изначально; крестик в окне её сбрасывает)
---
--- Как работает:
---   * в окне отмечаешь любое количество петов (от 1 до всех в инвентаре) и любые нужные энчанты
---   * Start Enchant берёт случайные 3 пета из отмеченных и энчантит их; как только пет получил один из выбранных
---     энчантов, он убирается, а на его место берётся следующий случайный из отмеченных
---   * пока идёт энчант, кнопка превращается в Stop; окно можно закрыть, энчант продолжится. Заканчивается только по Stop
---     (или когда все отмеченные петы получили нужный энчант)
---   * отмеченные петы и энчанты запоминаются: при повторном открытии окна всё остаётся выделенным
--- Remote ("Enchant Pets") ищется сам: у Network.Invoke берётся помощник _remoteFunction(name), который отдаёт
--- настоящий ремоут по имени и не проходит античит-проверку. Запасной поиск - по строкам в GC.
--- Повторный запуск скрипта заменяет прошлую копию (выбор петов и энчантов сохраняется).
--- Start Enchant сначала проверяет, что ты рядом с Enchant машиной; если нет - MachineTP.lua телепортирует в её мир и к ней,
--- и только потом начинается энчант. Нужен загруженный Auto/MachineTP.lua.
-
+-- Auto Enchant: окно выбора петов и энчантов поверх настоящего инвентаря + панель в стиле игры; энчантит петов через remote "Enchant Pets".
+-- Открытие/закрытие: _G.AutoEnchantGui = true/false или _G.AutoEnchant.Open() / Close() / Toggle() / Stop() / IsOpen() / IsRunning().
+-- Энчант продолжается при закрытом окне и заканчивается только по Stop или когда все выбранные петы получили нужный энчант.
+-- Start Enchant сначала проверяет, что игрок у Enchant машины; иначе env.__MachineTP.go("enchant") (нужен загруженный Auto/MachineTP.lua).
+-- Выбор петов и энчантов хранится в env.__AutoEnchantData и переживает повторный запуск.
+-- Повторный запуск гасит прошлую копию (RUN_ID). Закрытие GUI: env.PetsSignal вызывает api.Destroy (стоп энчанта, подъём из коробки, закрытие окна).
 local env = (getgenv and getgenv()) or _G
 local KEY, DATA_KEY = "__AutoEnchant", "__AutoEnchantData"
 
--- ===== НАСТРОЙКИ =====
-local MAX_AT_ONCE   = 3      -- сколько петов энчантится одновременно (в игре максимум 3)
-local ROLL_DELAY    = 2.5    -- пауза после каждого энчанта (сек), как в игре
-local MAX_FAILS     = 3      -- сколько неудач подряд до остановки
-local PANEL_WIDTH   = 232    -- ширина панели с энчантами (в пикселях эталонного окна инвентаря 574x287)
-local CHUNK         = 72     -- сколько ячеек петов добавлять за раз при прокрутке
-local SKIP_RARITIES = { Secret = true, Mythical = true, Event = true, Exclusive = true } -- как в игре: этих энчантить нельзя
--- ======================
+-- MAX_AT_ONCE: петов одновременно (в игре максимум 3); ROLL_DELAY: пауза после энчанта (сек); MAX_FAILS: неудач подряд до остановки;
+-- PANEL_WIDTH: ширина панели в пикселях эталонного окна инвентаря 574x287; CHUNK: ячеек петов за раз при прокрутке;
+-- SKIP_RARITIES: этих редкостей энчантить нельзя (как в игре).
+local MAX_AT_ONCE   = 3
+local ROLL_DELAY    = 2.5
+local MAX_FAILS     = 3
+local PANEL_WIDTH   = 232
+local CHUNK         = 72
+local SKIP_RARITIES = { Secret = true, Mythical = true, Event = true, Exclusive = true }
 
 if env[KEY] and env[KEY].Destroy then
 	pcall(env[KEY].Destroy)
 end
+local RUN_ID = (env.__AutoEnchantRun or 0) + 1
+env.__AutoEnchantRun = RUN_ID
 
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
@@ -47,17 +32,11 @@ local PlayerGui = player:WaitForChild("PlayerGui")
 
 local Library = require(RS:WaitForChild("Framework"):WaitForChild("Library"))
 while not Library.Loaded do RunService.Heartbeat:Wait() end
+if env.__AutoEnchantRun ~= RUN_ID then return end
 
--- ===== SAFE TELEPORT: ПРЯТКА ПОД КАРТОЙ + НОУКЛИП =====
--- Включено по умолчанию (_G.SafeTeleport; тогл Safe Teleport в GUI его переключает).
--- Каждый телепорт скрипта (через SafeTP.dest) опускает игрока на SafeTP.DEPTH студов НИЖЕ цели,
--- чтобы другие игроки на сервере его не видели. Под землёй:
---   * включается ноуклип (CanCollide всех частей персонажа = false, каждый кадр, в Stepped + Heartbeat);
---   * вокруг точки строится невидимая закрытая коробка, а позиция каждый кадр зажимается внутри неё
---     (персонаж не проваливается дальше и не вылетает наружу).
--- Если игрока унесло чужим телепортом (респавн, смена мира) далеко от коробки - ноуклип снимается сам.
--- Не энчантит / сервер не принимает действия на глубине -> уменьши DEPTH (например 15)
--- или задай _G.SafeTeleportDepth = 15 перед запуском скрипта.
+-- Safe Teleport (_G.SafeTeleport, по умолчанию включён): телепорт скрипта через SafeTP.dest опускает игрока на DEPTH студов ниже цели,
+-- внутрь невидимой закрытой коробки с ноуклипом; позиция зажимается внутри коробки каждый кадр. Если унесло далеко (респавн, смена мира) - ноуклип снимается.
+-- Если сервер не принимает энчант на такой глубине - уменьшить DEPTH или задать _G.SafeTeleportDepth до запуска.
 local SafeTP = {
 	DEPTH = tonumber(_G.SafeTeleportDepth) or 30, SIZE = 16, HEIGHT = 12, THICK = 4, MAXBOXES = 8,
 	ORDER = {}, PARTS = {}, INFO = setmetatable({}, { __mode = "k" }), N = 0,
@@ -75,7 +54,6 @@ function SafeTP.on()
 	return _G.SafeTeleport == true
 end
 
--- расстояние от центра HumanoidRootPart до самой нижней точки персонажа (ступни)
 local function safeFootOffset()
 	local lp = game:GetService("Players").LocalPlayer
 	local char = lp and lp.Character
@@ -94,7 +72,6 @@ local function safeFootOffset()
 	return off
 end
 
--- снимает ноуклип (возвращает CanCollide частям персонажа) и отпускает игрока из коробки
 function SafeTP.release()
 	SafeTP.CURRENT = nil
 	for d, was in pairs(SafeTP.SAVED) do
@@ -103,7 +80,6 @@ function SafeTP.release()
 	end
 end
 
--- удаляет все коробки (когда Safe Teleport выключили)
 function SafeTP.clear()
 	SafeTP.release()
 	for k, f in pairs(SafeTP.PARTS) do
@@ -113,7 +89,6 @@ function SafeTP.clear()
 	table.clear(SafeTP.ORDER)
 end
 
--- коробка вокруг pos (pos = где будет стоять центр HumanoidRootPart). Делает её текущей.
 function SafeTP.box(pos)
 	local foot = safeFootOffset()
 	local S, H, T = SafeTP.SIZE, SafeTP.HEIGHT, SafeTP.THICK
@@ -174,8 +149,6 @@ function SafeTP.box(pos)
 	return floor
 end
 
--- cf (настоящая цель) -> cf на DEPTH студов ниже; вокруг него строится коробка и включается ноуклип.
--- Если Safe Teleport выключен, возвращает cf как есть и убирает коробки.
 function SafeTP.dest(cf)
 	if not SafeTP.on() then
 		if next(SafeTP.PARTS) then SafeTP.clear() end
@@ -186,7 +159,6 @@ function SafeTP.dest(cf)
 	return low
 end
 
--- находится ли точка внутри какой-либо нашей коробки
 function SafeTP.standing(pos)
 	for _, f in pairs(SafeTP.PARTS) do
 		local i = SafeTP.INFO[f]
@@ -201,7 +173,7 @@ function SafeTP.standing(pos)
 	return false
 end
 
--- "настоящая" позиция над землёй (для расстояний до яиц, монет и т.п.): если мы спрятаны - поднимаем на DEPTH
+-- позиция над землёй (для расстояний до машины): если спрятан - поднимаем на DEPTH
 function SafeTP.real(pos)
 	if SafeTP.on() and SafeTP.standing(pos) then
 		return pos + Vector3.new(0, SafeTP.DEPTH, 0)
@@ -209,7 +181,6 @@ function SafeTP.real(pos)
 	return pos
 end
 
--- спрятать игрока прямо там, где он сейчас стоит (после телепорта средствами самой игры)
 function SafeTP.sinkHere()
 	if not SafeTP.on() then return end
 	local ch = game:GetService("Players").LocalPlayer.Character
@@ -222,8 +193,6 @@ function SafeTP.sinkHere()
 	end)
 end
 
--- после телепорта средствами игры: прячем и ещё sec секунд следим - если игра (или подгрузка мира)
--- выкинула персонажа обратно на поверхность, прячем снова
 function SafeTP.ensureSunk(sec)
 	if not SafeTP.on() then return end
 	local LP = game:GetService("Players").LocalPlayer
@@ -236,7 +205,6 @@ function SafeTP.ensureSunk(sec)
 	until os.clock() - t0 >= (sec or 2)
 end
 
--- циклы ноуклипа и удержания в коробке. При повторном запуске скрипта старые соединения отключаются.
 do
 	local gk = "__SafeTPConns_" .. SafeTP.NAME
 	if type(_G[gk]) == "table" then
@@ -245,7 +213,6 @@ do
 	local RunService = game:GetService("RunService")
 	local LP = game:GetService("Players").LocalPlayer
 
-	-- ноуклип: вызывается и до физики (Stepped), и после неё (Heartbeat) - игра/Humanoid не успевают вернуть коллизию
 	local function noclip()
 		local f = SafeTP.CURRENT
 		if not f then return end
@@ -264,7 +231,6 @@ do
 	end
 	local c1 = RunService.Stepped:Connect(noclip)
 
-	-- удержание: игрок всегда внутри коробки и никогда не проваливается ниже пола
 	local c2 = RunService.Heartbeat:Connect(function()
 		noclip()
 		local f = SafeTP.CURRENT
@@ -277,7 +243,6 @@ do
 		local half = SafeTP.SIZE / 2
 		local dx, dz = p.X - i.cx, p.Z - i.cz
 		local ceilY = i.floorTop + SafeTP.HEIGHT
-		-- далеко за пределами коробки = унесло чужим телепортом (респавн, смена мира): отпускаем
 		if math.abs(dx) > half + 8 or math.abs(dz) > half + 8 or p.Y < i.floorTop - 8 or p.Y > ceilY + 8 then
 			SafeTP.release()
 			return
@@ -304,10 +269,10 @@ do
 		end
 	end)
 	_G[gk] = { c1, c2 }
+	SafeTP.conns = { c1, c2 }
 end
 
--- поднять игрока обратно наверх (после Stop): ждёт, пока скрипт перестанет сам телепортироваться (busy() == false),
--- снимает ноуклип, отпускает из коробки и поднимает на DEPTH выше. Если мы не под картой - ничего не делает.
+-- поднять игрока наверх (после Stop): ждёт busy() == false (до 5 с), снимает ноуклип, поднимает на DEPTH. Не под картой - ничего не делает
 function SafeTP.liftUp(busy)
 	if SafeTP.lifting then return end
 	SafeTP.lifting = true
@@ -329,7 +294,7 @@ end
 
 _G.AutoEnchantGui = false
 
--- выбор петов и энчантов живёт отдельно от окна (и переживает повторный запуск скрипта)
+-- data.pool: uid -> true (отмеченные петы), data.wanted: список названий нужных энчантов
 local data = env[DATA_KEY]
 if type(data) ~= "table" then
 	data = { pool = {}, wanted = {} }
@@ -338,13 +303,14 @@ end
 data.pool = data.pool or {}
 data.wanted = data.wanted or {}
 
+-- состояние: active = uid в работе сейчас, done = получили нужный энчант за запуск, travelling = идёт телепорт к машине, cells/chips/visible = элементы GUI
 local S = {
 	alive = true,
 	open = false,
 	enchanting = false,
-	travelling = false,  -- идёт телепорт к Enchant машине перед стартом
-	active = {},        -- uid, которые энчантятся прямо сейчас
-	done = {},          -- uid, получившие нужный энчант за этот запуск
+	travelling = false,
+	active = {},
+	done = {},
 	finished = 0,
 	total = 0,
 	remote = nil,
@@ -354,19 +320,17 @@ local S = {
 	cells = {},
 	chips = {},
 	raised = {},
-	scroll = nil,       -- наш список петов внутри инвентаря
+	scroll = nil,
 	sections = nil,
 	conns = {},
-	visible = {},       -- uid петов, которые сейчас показаны (с учётом поиска)
+	visible = {},
 	qtoken = 0,
 	ptoken = 0,
 	order = 1,
 	emptyLbl = nil,
 }
 
---------------------------------------------------------------------------------
--- СТИЛЬ (цвета и картинки взяты из дампа Inventory / EnchantPets)
---------------------------------------------------------------------------------
+-- цвета и картинки взяты из окон Inventory / EnchantPets игры
 local THEME = {
 	Stroke = Color3.fromRGB(28, 69, 82),
 	Accent = Color3.fromRGB(59, 177, 252),
@@ -386,7 +350,6 @@ local function new(class, props, parent)
 	return o
 end
 
--- текст как в игре: Fredoka, белый с тёмной обводкой, сам подгоняет размер
 local function label(parent, props)
 	props = table.clone(props)
 	local maxSize = props.MaxTextSize or 20
@@ -406,7 +369,6 @@ local function label(parent, props)
 	return l
 end
 
--- картинки настоящих кнопок игры: обычная / при наведении / при нажатии
 local IMG = {
 	blue = { "rbxassetid://6869680115", "rbxassetid://6903539993", "rbxassetid://6903534547" },
 	red = { "rbxassetid://7045637481", "rbxassetid://7045637564", "rbxassetid://6903534547" },
@@ -417,7 +379,6 @@ local function setBtnLook(btn, kind)
 	btn.Image, btn.HoverImage, btn.PressedImage = t[1], t[2], t[3]
 end
 
--- настоящая кнопка игры: ImageButton с растяжкой по краям + белый текст FredokaOne без обводки
 local function imgButton(parent, p)
 	local b = new("ImageButton", {
 		Name = p.Name, BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false,
@@ -434,9 +395,6 @@ local function imgButton(parent, p)
 	return b, lbl
 end
 
---------------------------------------------------------------------------------
--- ПОИСК REMOTE
---------------------------------------------------------------------------------
 local function dbgName(f)
 	local n
 	local okN, r = pcall(function() return debug.info(f, "n") end)
@@ -448,6 +406,7 @@ local function dbgName(f)
 	return n
 end
 
+-- помощник _remoteFunction(name) из upvalue-ов Network.Invoke отдаёт настоящий ремоут по имени и не проходит античит-проверку
 local function findHelper(carrier, wantName)
 	if type(carrier) ~= "function" or not debug.getupvalues then return nil end
 	local okU, ups = pcall(debug.getupvalues, carrier)
@@ -458,7 +417,6 @@ local function findHelper(carrier, wantName)
 	return nil
 end
 
--- вызов помощника с таймаутом: неизвестное имя может не вернуть nil, а зависнуть
 local function safeResolve(helper, name)
 	local result, done = nil, false
 	local th = task.spawn(function()
@@ -472,7 +430,7 @@ local function safeResolve(helper, name)
 	return result
 end
 
--- запасной поиск: функция игры, которая ставит Variables.UsingMachine, а в константах у неё есть имя со словом "enchant"
+-- запасной поиск: функция игры с константой UsingMachine и строкой со словом enchant среди констант
 local function scanEnchant(helper)
 	if not getgc or not debug.getconstants then return nil end
 	local okG, funcs = pcall(getgc, false)
@@ -516,26 +474,19 @@ local function getRemote()
 	local net = Library.Network
 	local helper = type(net) == "table" and findHelper(net.Invoke, "_remoteFunction")
 	if not helper then
-		warn("[AutoEnchant] помощник _remoteFunction не найден (нужны debug.getupvalues и debug.info)")
 		return nil
 	end
 	local found = safeResolve(helper, "Enchant Pets")
-	local how = "Enchant Pets"
 	if not (found and found:IsA("RemoteFunction")) then
-		found, how = scanEnchant(helper)
+		found = scanEnchant(helper)
 	end
 	if found then
 		S.remote = found
-		print("[AutoEnchant] remote найден: " .. tostring(how))
 		return found
 	end
-	warn("[AutoEnchant] remote не найден")
 	return nil
 end
 
---------------------------------------------------------------------------------
--- ДАННЫЕ
---------------------------------------------------------------------------------
 local function petName(pet)
 	local dir = Library.Directory.Pets[pet.id]
 	local name = dir and dir.name or tostring(pet.id)
@@ -559,7 +510,6 @@ local function isWanted(title)
 	return table.find(data.wanted, title) ~= nil
 end
 
--- есть ли у пета хотя бы один из выбранных энчантов (как HasAutoEnchant в игре)
 local function hasWanted(pet)
 	for _, title in ipairs(powerTitles(pet)) do
 		if isWanted(title) then return true end
@@ -567,7 +517,6 @@ local function hasWanted(pet)
 	return false
 end
 
--- список энчантов, как GetEnchants в Enchant_Pets.lua
 local function buildEnchantList()
 	local powers = {}
 	for id, dir in pairs(Library.Directory.Powers) do
@@ -595,7 +544,6 @@ local function inBooth(uid)
 	return ok and res
 end
 
--- пул: только петы, которые ещё есть в инвентаре
 local function poolList(prune)
 	local list = {}
 	for uid in pairs(data.pool) do
@@ -629,13 +577,10 @@ local function costOf(list)
 	return "?"
 end
 
---------------------------------------------------------------------------------
--- GUI
---------------------------------------------------------------------------------
 local ui = {}
 local confirmUntil = 0
-local refreshCells   -- подсветка ячеек (определена ниже)
-local rebuildPets    -- пересборка списка петов (определена ниже)
+local refreshCells
+local rebuildPets
 
 local function setStatus(text, color)
 	S.status, S.statusColor = text, color
@@ -679,7 +624,7 @@ end
 local function refreshChips()
 	if not ui.status then return end
 	for title, chip in pairs(S.chips) do
-		chip.ImageColor3 = isWanted(title) and THEME.White or THEME.Gray   -- выбранный энчант яркий, остальные серые
+		chip.ImageColor3 = isWanted(title) and THEME.White or THEME.Gray
 	end
 	refreshInfo()
 end
@@ -722,7 +667,6 @@ local function toggleWanted(title)
 	refreshChips()
 end
 
--- игровая подсказка рисуется отдельным GUI: поднимаем её над нашим окном
 local function raiseOverlays()
 	for _, g in ipairs(PlayerGui:GetChildren()) do
 		if g:IsA("ScreenGui") and g ~= S.gui and g.DisplayOrder >= 0 and g.Name:lower():find("overlay", 1, true) then
@@ -739,9 +683,6 @@ local function restoreOverlays()
 	S.raised = {}
 end
 
---------------------------------------------------------------------------------
--- СПИСОК ПЕТОВ ВНУТРИ НАСТОЯЩЕГО ИНВЕНТАРЯ
---------------------------------------------------------------------------------
 local inv = Library.GUI.Inventory
 local petTemplate = Library.Assets.UI.Inventory.Pet
 
@@ -774,7 +715,6 @@ local COPY_PROPS = {
 	"VerticalScrollBarPosition", "TopImage", "MidImage", "BottomImage",
 }
 
--- выбор пета = родной значок Equipped из ячейки инвентаря (тот же, что игра показывает у надетых петов)
 local function paintCell(uid, cell)
 	local eq = cell:FindFirstChild("Equipped")
 	if eq and eq:IsA("GuiObject") then eq.Visible = data.pool[uid] == true end
@@ -809,7 +749,7 @@ local function makeCell(sec, order, pet)
 	local uid = pet.uid
 	local ok, cell = pcall(function() return petTemplate:Clone() end)
 	if not ok or not cell then return end
-	pcall(Library.PetUI.Create, cell, uid)     -- фон, иконка и обычная подсказка игры при наведении
+	pcall(Library.PetUI.Create, cell, uid)
 	cell.Name = uid
 	cell.LayoutOrder = order
 	cell.Visible = true
@@ -890,7 +830,6 @@ rebuildPets = function(keepScroll)
 	task.delay(0.15, maybeLoadMore)
 end
 
--- изменился список петов (энчант, удаление, новый пет): без пересборки во время энчанта, чтобы не сбрасывать прокрутку
 local function schedulePets()
 	S.ptoken += 1
 	local mine = S.ptoken
@@ -913,15 +852,13 @@ end
 local function stopEnchant(msg, color)
 	S.enchanting = false
 	S.active = {}
-	SafeTP.liftUp(function() return S.loopRunning end) -- Safe Teleport: вернуть наверх
+	SafeTP.liftUp(function() return S.loopRunning end)
 	updateStartButton()
 	setStatus(msg or "Stopped", color or THEME.White)
 	refreshInfo()
 end
 
--- проверка/телепорт к Enchant машине (делает MachineTP.lua). true = можно энчантить
--- "рядом с машиной": либо MachineTP говорит, что рядом, либо мы спрятаны в своей коробке под ней
--- (MachineTP.near считает расстояние по реальной позиции, а мы на DEPTH студов ниже)
+-- рядом с машиной: MachineTP.near("enchant") или мы спрятаны в своей коробке (она под машиной, на DEPTH ниже реальной позиции)
 local function nearEnchant()
 	local tp = env.__MachineTP
 	if not tp then return false end
@@ -931,9 +868,8 @@ local function nearEnchant()
 	return tp.near("enchant") and true or false
 end
 
--- Safe Teleport: прячемся под машину (только если мы реально рядом с ней)
 local function sinkAtEnchant()
-	if not SafeTP.on() then return end
+	if not S.alive or not SafeTP.on() then return end
 	local tp = env.__MachineTP
 	if not (tp and tp.near("enchant")) then return end
 	pcall(SafeTP.sinkHere)
@@ -947,6 +883,8 @@ local function ensureAtEnchant()
 	return tp.go("enchant")
 end
 
+-- цикл: 1) пет с нужным энчантом выходит из работы; 2) добор случайных из пула до MAX_AT_ONCE; 3) один энчант remote:InvokeServer(uids, true, wantedTitles).
+-- Отошли от машины -> MachineTP.go и повтор (сбой не считается); MAX_FAILS сбоев подряд -> остановка.
 local function enchantLoopInner()
 	S.enchanting = true
 	S.active, S.done, S.finished = {}, {}, 0
@@ -956,7 +894,6 @@ local function enchantLoopInner()
 
 	local fails, rolls, farTries = 0, 0, 0
 	while S.alive and S.enchanting do
-		-- 1) кто из текущих уже получил нужный энчант - выходит из работы
 		local keep = {}
 		for _, uid in ipairs(S.active) do
 			local pet = Library.PetCmds.Get(uid)
@@ -971,14 +908,13 @@ local function enchantLoopInner()
 		end
 		S.active = keep
 
-		-- 2) добираем случайных из пула до MAX_AT_ONCE
 		if #S.active < MAX_AT_ONCE then
 			local cands = {}
 			for _, uid in ipairs(poolList(false)) do
 				if not S.done[uid] and not table.find(S.active, uid) then
 					local pet = Library.PetCmds.Get(uid)
 					if hasWanted(pet) then
-						S.done[uid] = true  -- уже с нужным энчантом
+						S.done[uid] = true
 						S.finished += 1
 					else
 						cands[#cands + 1] = uid
@@ -997,8 +933,7 @@ local function enchantLoopInner()
 			return
 		end
 
-		-- 3) один энчант
-		sinkAtEnchant() -- если игра/мир выкинули нас наверх - прячемся снова (под машиной)
+		sinkAtEnchant()
 		local remote = getRemote()
 		local todo = table.clone(S.active)
 		local wanted = table.clone(data.wanted)
@@ -1007,7 +942,6 @@ local function enchantLoopInner()
 		if remote then
 			ok, res, msg = pcall(function() return remote:InvokeServer(todo, true, wanted) end)
 		else
-			-- последний вариант: прямой вызов игры (может блокироваться античитом)
 			ok, res, msg = pcall(Library.Network.Invoke, "Enchant Pets", todo, true, wanted)
 		end
 		Library.Variables.UsingMachine = false
@@ -1018,7 +952,6 @@ local function enchantLoopInner()
 			setStatus(string.format("Enchanting... rolls: %d", rolls), THEME.White)
 			task.wait(ROLL_DELAY)
 		elseif (env.__MachineTP and not nearEnchant()) and farTries < 3 then
-			-- отошли от машины / сменился мир: возвращаемся к ней и пробуем снова (сбои не считаем)
 			farTries += 1
 			setStatus("Returning to the Enchant Machine...", THEME.White)
 			env.__MachineTP.go("enchant")
@@ -1047,7 +980,6 @@ local function enchantLoop()
 	local ok, err = pcall(enchantLoopInner)
 	S.loopRunning = false
 	if not ok then
-		warn("[AutoEnchant] ошибка в цикле энчанта: " .. tostring(err))
 		if S.enchanting then stopEnchant("Error: " .. tostring(err), THEME.Red) end
 	end
 end
@@ -1062,7 +994,6 @@ local function onStart()
 	if #pool == 0 then setStatus("Select at least one pet", THEME.Red) return end
 	if #data.wanted == 0 then setStatus("Pick at least one enchant", THEME.Red) return end
 
-	-- у кого-то уже есть другие энчанты: они будут заменены (в игре тоже спрашивает подтверждение)
 	local replaces = false
 	for _, uid in ipairs(pool) do
 		local pet = Library.PetCmds.Get(uid)
@@ -1092,8 +1023,7 @@ local function onStart()
 	end)
 end
 
--- панель справа от инвентаря в стиле окна Enchant Pets. Нарисована в пикселях окна инвентаря 574x287 (REF_H = 287)
--- и масштабируется под него (UIScale), поэтому выглядит так же при любом размере экрана.
+-- панель рисуется в пикселях окна инвентаря 574x287 и масштабируется UIScale под него
 local REF_H = 287
 local function buildPanel()
 	local guiOk, ignoreInset = pcall(function() return inv.Gui.IgnoreGuiInset end)
@@ -1111,7 +1041,6 @@ local function buildPanel()
 	new("UICorner", { CornerRadius = UDim.new(0.075, 0) }, root)
 	new("UIStroke", { Color = THEME.Stroke, Thickness = 5.234, ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual, LineJoinMode = Enum.LineJoinMode.Round }, root)
 
-	-- два наклонных слоя позади окна (как у Inventory / EnchantPets)
 	local bg1 = new("Frame", {
 		Name = "bg", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.51), Size = UDim2.fromScale(1.02, 1.05),
 		Rotation = -4.5, ZIndex = -4, BackgroundColor3 = THEME.Stroke, BorderSizePixel = 0,
@@ -1129,14 +1058,12 @@ local function buildPanel()
 	}, root)
 	new("UICorner", { CornerRadius = UDim.new(0.1, 0) }, pattern)
 
-	-- наклонный заголовок, торчащий над окном
 	label(root, {
 		Name = "Title", Text = "Auto Enchant", AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(-0.03, 0, 0.07, -12),
 		Size = UDim2.fromScale(0.9, 0.18), Rotation = -2, ZIndex = 50, TextXAlignment = Enum.TextXAlignment.Left,
 		TextYAlignment = Enum.TextYAlignment.Bottom, MaxTextSize = 50, StrokeThickness = 4.113,
 	})
 
-	-- счётчики
 	ui.selTitle = label(root, {
 		Name = "SelTitle", Position = UDim2.fromOffset(12, 14), Size = UDim2.new(1, -24, 0, 20),
 		TextXAlignment = Enum.TextXAlignment.Left, MaxTextSize = 17, StrokeThickness = 2.2,
@@ -1146,7 +1073,6 @@ local function buildPanel()
 		TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = THEME.Accent, MaxTextSize = 12, StrokeThickness = 1.8,
 	})
 
-	-- выбрать всех показанных (с учётом поиска) / снять выбор
 	local tools = new("Frame", { Name = "Tools", Position = UDim2.fromOffset(12, 52), Size = UDim2.new(1, -24, 0, 26), BackgroundTransparency = 1 }, root)
 	local allBtn = imgButton(tools, { Name = "SelectAll", Text = "Select all", Size = UDim2.new(0.5, -3, 1, 0), Slice = 0.23, TextSize = 14 })
 	local clearBtn = imgButton(tools, {
@@ -1164,7 +1090,6 @@ local function buildPanel()
 		refreshInfo()
 	end)
 
-	-- список энчантов (кнопки как в окне Enchant Pets: выбранные яркие, остальные серые)
 	local holder = new("ScrollingFrame", {
 		Name = "Holder", Position = UDim2.fromOffset(8, 84), Size = UDim2.new(1, -16, 0, 119), BackgroundTransparency = 1,
 		BorderSizePixel = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ClipsDescendants = true,
@@ -1181,7 +1106,6 @@ local function buildPanel()
 		S.chips[title] = chip
 	end
 
-	-- низ: статус, цена (с алмазом, как в игре) и кнопка Start / Stop
 	ui.status = label(root, {
 		Name = "Status", Position = UDim2.fromOffset(12, 205), Size = UDim2.new(1, -24, 0, 22), TextWrapped = true,
 		MaxTextSize = 13, StrokeThickness = 1.8,
@@ -1207,7 +1131,6 @@ local function buildPanel()
 	})
 	ui.start.Activated:Connect(onStart)
 
-	-- панель стоит рядом с окном инвентаря справа, а сам инвентарь сдвигается влево, чтобы пара была по центру экрана
 	local function syncPanel()
 		local f = getInvFrame()
 		local enabled = false
@@ -1219,7 +1142,7 @@ local function buildPanel()
 		local k = f.AbsoluteSize.Y / REF_H
 		local screenW = gui.AbsoluteSize.X
 		local fw = f.AbsoluteSize.X
-		local gap = fw * 0.05                      -- место под красный крестик инвентаря
+		local gap = fw * 0.05
 		local avail = screenW - fw - gap - 8
 		local pw = math.clamp(avail / k, 170, PANEL_WIDTH)
 		pscale.Scale = k
@@ -1247,12 +1170,10 @@ local function openGui()
 	local okO, order = pcall(function() return inv.Gui.DisplayOrder end)
 	S.order = (okO and order or 0) + 1
 
-	-- открываем настоящий инвентарь (позицию окна запоминаем, чтобы вернуть при закрытии)
 	local fr0 = getInvFrame()
 	S.basePos = fr0 and fr0.Position or nil
 	pcall(function() inv.Gui.Enabled = true end)
 
-	-- настоящий список скрываем, на его место ставим свой (такой же вид, но клик = выбрать пета)
 	pets.Visible = false
 	local scroll = Instance.new("ScrollingFrame")
 	scroll.Name = "AutoEnchantPets"
@@ -1284,7 +1205,6 @@ local function openGui()
 
 	buildPanel()
 
-	-- подписки: прокрутка, поиск инвентаря, изменение петов, закрытие инвентаря
 	S.conns[#S.conns + 1] = scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(maybeLoadMore)
 	S.conns[#S.conns + 1] = scroll:GetPropertyChangedSignal("AbsoluteCanvasSize"):Connect(maybeLoadMore)
 	local qb = getQueryBox()
@@ -1301,10 +1221,10 @@ local function openGui()
 		if stat == "Pets" then schedulePets() end
 	end)
 	S.conns[#S.conns + 1] = inv.Gui:GetPropertyChangedSignal("Enabled"):Connect(function()
-		if not inv.Gui.Enabled then _G.AutoEnchantGui = false end   -- закрыли инвентарь крестиком
+		if not inv.Gui.Enabled then _G.AutoEnchantGui = false end
 	end)
 
-	poolList(true)            -- убираем петов, которых уже нет
+	poolList(true)
 	rebuildPets(false)
 	refreshChips()
 	updateStartButton()
@@ -1312,7 +1232,7 @@ local function openGui()
 	raiseOverlays()
 	if not S.enchanting then
 		task.spawn(function()
-			getRemote()       -- заранее ищем remote
+			getRemote()
 			if S.remote and not S.enchanting and S.open then setStatus("Ready (remote found)", THEME.White) end
 		end)
 	end
@@ -1332,21 +1252,17 @@ local function closeGui()
 	S.scroll, S.sections, S.emptyLbl, S.gui = nil, nil, nil, nil
 	S.cells, S.chips, S.visible, ui = {}, {}, {}, {}
 
-	-- возвращаем настоящий список инвентаря и закрываем сам инвентарь (если он ещё открыт)
 	local pets = getPetsFrame()
 	if pets then pets.Visible = true end
 	local fr1 = getInvFrame()
 	if fr1 and S.basePos then pcall(function() fr1.Position = S.basePos end) end
 	S.basePos = nil
-	pcall(function() Library.Signal.Fire("Lock Changed") end)   -- игра сама обновит свой список
+	pcall(function() Library.Signal.Fire("Lock Changed") end)
 	pcall(function()
 		if inv.Gui.Enabled then inv.Gui.Enabled = false end
 	end)
 end
 
---------------------------------------------------------------------------------
--- ПУБЛИЧНЫЙ API + СЛЕЖЕНИЕ ЗА ПЕРЕМЕННОЙ
---------------------------------------------------------------------------------
 local api = {}
 function api.Open() _G.AutoEnchantGui = true end
 function api.Close() _G.AutoEnchantGui = false end
@@ -1354,24 +1270,36 @@ function api.Toggle() _G.AutoEnchantGui = not _G.AutoEnchantGui end
 function api.IsOpen() return S.open end
 function api.IsRunning() return S.enchanting end
 function api.Stop() if S.enchanting then stopEnchant("Stopped", THEME.White) end end
+local destroyed, sigConn = false, nil
 function api.Destroy()
+	if destroyed then return end
+	destroyed = true
+	if sigConn then pcall(function() sigConn:Disconnect() end) end
 	S.alive = false
 	S.enchanting = false
+	SafeTP.lifting = false
 	SafeTP.liftUp(nil)
-	Library.Variables.UsingMachine = false
+	if env[KEY] == api then Library.Variables.UsingMachine = false end
 	closeGui()
+	for _, c in ipairs(SafeTP.conns or {}) do pcall(function() c:Disconnect() end) end
+	SafeTP.clear()
 	if _G.AutoEnchant == api then _G.AutoEnchant = nil end
+	if env[KEY] == api then env[KEY] = nil end
 end
 _G.AutoEnchant = api
 env[KEY] = api
+
+local sig = env.PetsSignal
+if sig and sig.OnClose then
+	sigConn = sig.OnClose(function() api.Destroy() end)
+end
 
 task.spawn(function()
 	while S.alive do
 		local want = _G.AutoEnchantGui and true or false
 		if want and not S.open then
-			local ok, err = pcall(openGui)
+			local ok = pcall(openGui)
 			if not ok then
-				warn("[AutoEnchant] ошибка при открытии: " .. tostring(err))
 				S.open = false
 				pcall(closeGui)
 				_G.AutoEnchantGui = false
