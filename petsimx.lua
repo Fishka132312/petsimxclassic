@@ -1132,21 +1132,6 @@ EggSection:Dropdown({
 	end
 })
 
-EggSection:Slider({
-	Name = "Delay",
-	Tooltip = "Pause between purchases. Do not set too low",
-	Flag = "EggDelay",
-	Min = 0.05,
-	Max = 2,
-	Default = 0.3,
-	Decimals = 0.05,
-	Suffix = " s",
-	Callback = function(Value)
-		local tools = _G.EggTools
-		if tools then tools.AutoOpen.Delay = Value end
-	end
-})
-
 EggSection:Toggle({
 	Name = "AFK + TP",
 	Tooltip = "Remembers where you stand when turned on; hops to the egg only to buy, then returns and waits for the cooldown",
@@ -1190,7 +1175,6 @@ AutoEggToggle = EggSection:Toggle({
 			end
 			auto.Stop()
 			auto.Amount = selectedAmount
-			auto.Delay = Library.Flags["EggDelay"] or auto.Delay
 			auto.Afk = Library.Flags["EggAfkTp"] and true or false
 			auto.Start(egg, selectedAmount)
 		else
