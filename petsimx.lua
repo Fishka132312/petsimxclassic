@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали цйй
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ц12
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -2895,6 +2895,16 @@ local AutoRankToggle = RewardsSection:Toggle({
 	Default = false,
 	Callback = function(Value)
 		_G.AutoRankReward = Value
+	end
+})
+
+RewardsSection:Toggle({
+	Name = "Legit Collect",
+	Tooltip = "Rank Reward trips are done like a player: game teleport, walk to the reward, teleport back and walk to where you were. Needs Auto Rank Reward on",
+	Flag = "LegitRankCollect",
+	Default = false,
+	Callback = function(Value)
+		_G.LegitRankCollect = Value and true or false
 	end
 })
 
