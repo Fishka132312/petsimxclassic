@@ -1,5 +1,5 @@
 --[[
-    Optimizer.lua: one script replacing AntiLag / AntiLag2 / AntiLag3 / AntiLag4 / AntiLagDa.
+    Optimizer.lua: one script replacing AntiLag / AntiLag2 / AntiLag3 / AntiLag4 / AntiLagDa.22
     Every part is toggled independently and is fully rolled back when switched off.
     Rollback writes the saved original only if the game did not change the property in the meantime.
 
@@ -138,7 +138,9 @@ local function setSaved(owner, obj, prop, value)
 		entry.n = entry.n + 1
 		local list = byOwner[owner]
 		if not list then
-			list = setmetatable({}, { __mode = "k" })
+			-- Strong keys on purpose: a weak table lets the GC drop Instance proxies nobody else references,
+			-- and their saved originals would be lost (the property would never be restored).
+			list = {}
 			byOwner[owner] = list
 		end
 		local pl = list[obj]
@@ -239,6 +241,64 @@ local function flushDeferred()
 			if drop then table.remove(deferred, i) end
 		end
 	end
+end
+
+-- Strong references keep every touched object alive, so entries of destroyed objects are dropped here.
+-- An object must have no Parent on two passes in a row, and must not be a root detached by us.
+local stale = {}
+local pruning = false
+
+local function forget(owner, obj)
+	local list = byOwner[owner]
+	local pl = list and list[obj]
+	if not pl then return end
+	list[obj] = nil
+	local props = ov[obj]
+	if not props then return end
+	for prop in pairs(pl) do
+		local entry = props[prop]
+		if entry and entry.owners[owner] then
+			entry.owners[owner] = nil
+			entry.n = entry.n - 1
+			if entry.n <= 0 then props[prop] = nil end
+		end
+	end
+end
+
+local function pruneDead()
+	if pruning then return end
+	pruning = true
+
+	local roots = {}
+	for _, key in ipairs(order) do
+		for _, r in ipairs(mods[key].removed) do roots[r.obj] = true end
+	end
+	for _, r in ipairs(deferred) do roots[r.obj] = true end
+
+	local owners, objs = {}, {}
+	for owner, list in pairs(byOwner) do
+		for obj in pairs(list) do
+			owners[#owners + 1] = owner
+			objs[#objs + 1] = obj
+		end
+	end
+
+	local nextStale = {}
+	for i = 1, #objs do
+		local obj = objs[i]
+		local okP, parent = pcall(getFn, obj, "Parent")
+		if okP and parent == nil and not roots[obj] then
+			if stale[obj] then
+				forget(owners[i], obj)
+			else
+				nextStale[obj] = true
+			end
+		end
+		if i % Cfg.Batch == 0 then RunService.Heartbeat:Wait() end
+	end
+
+	stale = nextStale
+	pruning = false
 end
 
 local function stopModule(m, sync)
@@ -892,7 +952,15 @@ end
 
 -- Reconciler: starts/stops parts to match `want`. If a newer copy took over, this one unloads itself.
 task.spawn(function()
+	local nextPrune = os.clock() + 30
 	while live() do
+		if os.clock() >= nextPrune then
+			nextPrune = os.clock() + 30
+			task.spawn(function()
+				pcall(pruneDead)
+				pruning = false
+			end)
+		end
 		for _, key in ipairs(order) do
 			local m = mods[key]
 			local w = want[key] and true or false
