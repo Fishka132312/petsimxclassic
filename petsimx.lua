@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали йй
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали 
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -1342,6 +1342,134 @@ task.spawn(function()
 		if a ~= lastAnimFlag then
 			lastAnimFlag = a
 			_G.NoEggAnimation = a
+		end
+	end
+end)
+
+-- PSX Classic leaderboard. BIG Games public API (no auth), board id copied from the site's own request.
+-- GET /v1/leaderboards/:id?page&pageSize (max 100) and /:id/players/:userId. Responses are cached 60s server-side.
+local LB = { Board = "PSXRebornEggs", Base = "https://ps99.biggamesapi.io/v1/leaderboards/", Rows = 20, Busy = false, Top = nil, Ids = {} }
+local LBHttp = game:GetService("HttpService")
+
+local LBSection = EggsPage:Section({ Name = "PSX Leaderboard", Side = 2, Icon = "https://files.catbox.moe/61a2kb.png" })
+local LBMe = LBSection:Paragraph({ Name = "Your place", Text = "-" })
+local LBTop = LBSection:Paragraph({ Name = "Top", Text = "-" })
+
+local function lbGet(path)
+	local ok, body = pcall(function() return game:HttpGet(LB.Base .. path) end)
+	if not ok then return nil, tostring(body) end
+	local okJ, json = pcall(LBHttp.JSONDecode, LBHttp, body)
+	if not okJ or type(json) ~= "table" or json.status ~= "ok" then return nil, "bad response" end
+	return json.data
+end
+
+local function lbNum(n)
+	local s = tostring(math.floor(tonumber(n) or 0))
+	local r = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+	return (r:gsub("^,", ""))
+end
+
+local function lbTarget()
+	local name = tostring(Library.Flags["LbNick"] or ""):gsub("%s", "")
+	if name == "" then return LocalPlayer.UserId end
+	local key = name:lower()
+	if LB.Ids[key] then return LB.Ids[key] end
+	local ok, id = pcall(function() return Players:GetUserIdFromNameAsync(name) end)
+	if ok and id then
+		LB.Ids[key] = id
+		return id
+	end
+	return nil
+end
+
+local function lbRender(targetId)
+	local top = LB.Top
+	if not top then return end
+	local lines = {}
+	for i = 1, math.min(LB.Rows, #top.entries) do
+		local e = top.entries[i]
+		local nm = e.DisplayName or e.Name or tostring(e.UserID)
+		lines[#lines + 1] = string.format("#%d  %s  -  %s%s", e.Rank, nm, lbNum(e.Value), e.UserID == targetId and "  <" or "")
+	end
+	pcall(function() LBTop:SetText(table.concat(lines, "\n")) end)
+end
+
+local function lbRefresh()
+	if LB.Busy then return end
+	LB.Busy = true
+	task.spawn(function()
+		local targetId = lbTarget()
+		local top = lbGet(LB.Board .. "?page=1&pageSize=100")
+		if top and type(top.entries) == "table" then
+			LB.Top = top
+			lbRender(targetId)
+		else
+			pcall(function() LBTop:SetText("Request failed") end)
+		end
+
+		local me = "Player not found"
+		if targetId then
+			local data = lbGet(LB.Board .. "/players/" .. targetId)
+			local entry = data and data.entry
+			if entry then
+				me = "#" .. entry.Rank .. "  -  " .. lbNum(entry.Value)
+				if entry.Rank > 1 then
+					-- pageSize 1 + page = rank-1 gives exactly the row above
+					local above = lbGet(LB.Board .. "?page=" .. (entry.Rank - 1) .. "&pageSize=1")
+					local row = above and above.entries and above.entries[1]
+					if row then me = me .. "\nTo pass #" .. row.Rank .. ": " .. lbNum(row.Value - entry.Value + 1) end
+				end
+			else
+				me = "Not in the top 10,000 (or request failed)"
+			end
+		end
+		pcall(function() LBMe:SetText(me) end)
+		LB.Busy = false
+	end)
+end
+
+LBSection:Textbox({
+	Flag = "LbNick",
+	Placeholder = "Nickname (empty = you)",
+	Finished = true,
+	Callback = function() lbRefresh() end
+})
+
+LBSection:Slider({
+	Name = "Rows shown",
+	Tooltip = "How many rows of the top 100 to show",
+	Flag = "LbRows",
+	Min = 5,
+	Max = 100,
+	Default = 20,
+	Decimals = 1,
+	Callback = function(Value)
+		LB.Rows = math.floor(Value)
+		lbRender(lbTarget())
+	end
+})
+
+LBSection:Toggle({
+	Name = "Auto refresh",
+	Tooltip = "Refreshes every 60 s (the API caches for 60 s)",
+	Flag = "LbAuto",
+	Default = false,
+	Callback = function() end
+})
+
+LBSection:Button({
+	Name = "Refresh",
+	Callback = function() lbRefresh() end
+})
+
+task.spawn(function()
+	local t = 0
+	while alive() do
+		task.wait(1)
+		t += 1
+		if t >= 60 then
+			t = 0
+			if Library.Flags["LbAuto"] then lbRefresh() end
 		end
 	end
 end)
