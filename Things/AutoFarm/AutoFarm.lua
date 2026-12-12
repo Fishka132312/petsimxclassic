@@ -61,6 +61,16 @@ local CONFIG = {
 	LegitMode        = "Nearest", -- "Nearest" | "Biggest" | "Smallest"
 	LegitFallback    = 3,
 
+	-- Legit egg trip (AutoFarm.SetLegitEgg): farm first, go to the egg when the balance covers LegitEggMinOpens purchases
+	LegitEggFarmTime      = 15,   -- min seconds of farming after (re)start / after a trip before the next trip
+	LegitEggMinOpens      = 10,   -- trip starts when balance >= egg cost * amount * this
+	LegitEggStandDist     = 6,    -- studs from the egg center to stand at
+	LegitEggNearDist      = 60,   -- closer than this to the egg (or to selected coins on return) = no teleport needed
+	LegitEggWalkTimeout   = 30,   -- sec to walk to the egg before the fallback
+	LegitEggWalkFallbackTP = true, -- walking failed -> place the character next to the egg
+	LegitEggOpenDelay     = 0.1,  -- extra pause after each egg animation
+	LegitEggRetryCooldown = 60,   -- sec before another trip after a failed one
+
 	-- ручная правка размера сундука, если авто-определение ошиблось.
 	-- Ключ = название монеты (с локацией или без, регистр не важен), значение = "Small" | "Medium" | "Large"
 	-- пример: ChestSizeOverrides = { ["Giant Rainbow Chest"] = "Medium", ["Mystic Chest"] = "Large" }
@@ -778,7 +788,7 @@ local lastHop = setmetatable({}, { __mode = "k" }) -- (устарело, ост�
 local Hop = { shift = 0, lastRotate = 0, lastForce = 0, petCoin = {}, slots = {}, origin = nil }
 
 -- Legit state: requested[coinId] = time of the last click we made; hooked = Join Coin calls can be observed.
-local Legit = { on = false, requested = {}, nextAt = 0, hooked = (hookmetamethod and getnamecallmethod and newcclosure and checkcaller) ~= nil }
+local Legit = { on = false, paused = false, requested = {}, nextAt = 0, hooked = (hookmetamethod and getnamecallmethod and newcclosure and checkcaller) ~= nil }
 
 local function cfgMode()
 	if Legit.on then
@@ -888,7 +898,7 @@ local function hitAll()
 			local fire = false
 			if Legit.on then
 				local fb = tonumber(CONFIG.LegitFallback) or 0
-				fire = fb > 0 and now - a.lastProgress > fb
+				fire = not Legit.paused and fb > 0 and now - a.lastProgress > fb
 			elseif not a.started or Learn.needRepeat then
 				fire = true
 			elseif now - a.lastProgress > CONFIG.StallResume then
@@ -940,6 +950,7 @@ function PetController.Reset()
 	table.clear(manualPets)
 	table.clear(Legit.requested)
 	Legit.nextAt = 0
+	Legit.paused = false
 	Hop.shift, Hop.lastRotate, Hop.lastForce, Hop.petCoin, Hop.slots, Hop.origin = 0, 0, 0, {}, {}, nil
 end
 
@@ -1157,6 +1168,7 @@ local function legitSelect(coin)
 end
 
 function PetController.LegitStep(locations)
+	if Legit.paused then return end
 	if not (Library and Library.Signal and Library.Signal.Fire) then return end
 	local pets = GetEquippedPets()
 	local total = #pets
@@ -1924,6 +1936,604 @@ function AutoFarm.SafeStop()
 	Safe.Anchor, Safe.Loc = nil, nil
 end
 
+--------------------------------------------------------------------------------
+-- 6. LEGIT EGG TRIP (only while Legit farm is on)
+--   Cycle: farm coins -> balance covers CONFIG.LegitEggMinOpens purchases -> pause pet control, teleport to the egg's area
+--   with the game's own teleporter (same strategies as AutoIndex), walk to the egg like a character (pathfinding + jumps),
+--   open eggs until the balance can't pay for one purchase -> teleport back to the farm area, resume Legit farm.
+--   AutoFarm.SetLegitEgg(on, egg, amount) / AutoFarm.GetLegitEggStatus(). Egg purchase goes through _G.EggTools.OpenOnce.
+--   While Legit.paused is true, LegitStep and the hit fallback do nothing (pets just follow the player).
+--------------------------------------------------------------------------------
+local LegitEgg = { on = false, egg = nil, amount = 1, token = 0, status = "Off", opened = 0, retryAt = {} }
+
+do
+	local PathfindingService = game:GetService("PathfindingService")
+	local MONEY_WORDS = { "enough", "afford", "insufficient", "need more", "too poor" }
+	local teleportFn, teleportFnSearched = nil, false
+
+	local function timed(sec, fn, ...)
+		local args, res = table.pack(...), nil
+		task.spawn(function()
+			res = table.pack(pcall(fn, table.unpack(args, 1, args.n)))
+		end)
+		local t0 = os.clock()
+		while not res and os.clock() - t0 < sec do task.wait(0.05) end
+		return res or table.pack(false, "timeout")
+	end
+
+	local function charParts()
+		local ch = LocalPlayer.Character
+		local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+		local root = ch and ch:FindFirstChild("HumanoidRootPart")
+		if hum and root and hum.Health > 0 then return hum, root end
+		return nil
+	end
+
+	local function flat(a, b)
+		return Vector2.new(a.X - b.X, a.Z - b.Z).Magnitude
+	end
+
+	-- ===== money =====
+	local function eggDef(egg)
+		local ok, d = pcall(function() return Library.Directory.Eggs[egg] end)
+		return ok and type(d) == "table" and d or nil
+	end
+
+	local function balanceOf(currency)
+		local ok, v = pcall(function()
+			local save = Library.Save.Get()
+			if not save then return nil end
+			local d = Library.Directory.Currency and Library.Directory.Currency[currency]
+			if Library.Shared.IsHardcore and d and d.HardcoreSeparate then
+				return (save.HardcoreCurrency and save.HardcoreCurrency[currency]) or 0
+			end
+			return save[currency] or 0
+		end)
+		return ok and tonumber(v) or nil
+	end
+
+	local function costOf(def)
+		local hc = false
+		pcall(function() hc = Library.Shared.IsHardcore and true or false end)
+		return tonumber(hc and def.hardcoreCost or def.cost)
+	end
+
+	-- returns cost per egg, balance (either can be nil when unreadable; then the server decides)
+	local function moneyInfo(egg)
+		local def = eggDef(egg)
+		if not def then return nil, nil end
+		return costOf(def), balanceOf(def.currency)
+	end
+
+	-- largest purchase size (8 / 3 / 1, not above the wanted one) the balance pays for; nil = can't pay for anything
+	local function pickAmount(egg, want)
+		local cost, have = moneyInfo(egg)
+		if not (cost and have) then return want end
+		for _, m in ipairs({ 8, 3, 1 }) do
+			if m <= want and have >= cost * m then return m end
+		end
+		return nil
+	end
+
+	local function readyForTrip(egg, want)
+		local cost, have = moneyInfo(egg)
+		if not (cost and have) then return true end
+		return have >= cost * want * math.max(1, tonumber(CONFIG.LegitEggMinOpens) or 1)
+	end
+
+	-- ===== egg lookup =====
+	local function findEggCenter(egg)
+		local roots = {}
+		local okM, map = pcall(function() return Library.WorldCmds.GetMap() end)
+		if okM and typeof(map) == "Instance" then roots[#roots + 1] = map end
+		local legacy = Workspace:FindFirstChild("__MAP")
+		if legacy and legacy ~= map then roots[#roots + 1] = legacy end
+		local origin = getRootPos()
+		local best, bestD
+		for _, r in ipairs(roots) do
+			local n = 0
+			for _, d in ipairs(r:GetDescendants()) do
+				n += 1
+				if n % 4000 == 0 then task.wait() end
+				if d:GetAttribute("ID") == egg then
+					local c = d:FindFirstChild("Center")
+					if c and c:IsA("BasePart") then
+						local dist = origin and (c.Position - origin).Magnitude or 0
+						if not bestD or dist < bestD then best, bestD = c, dist end
+					end
+				end
+			end
+			if best then break end
+		end
+		return best
+	end
+
+	-- ===== teleporter (mirrors AutoIndex: game Teleport function -> teleport window button -> Force Teleport) =====
+	local function findTeleportFn()
+		if getsenv then
+			for _, d in ipairs(LocalPlayer.PlayerScripts:GetDescendants()) do
+				if d.Name == "Teleport" and (d:IsA("LocalScript") or d:IsA("ModuleScript")) then
+					local ok, senv = pcall(getsenv, d)
+					if ok and type(senv) == "table" and type(senv.Teleport) == "function" then return senv.Teleport end
+				end
+			end
+		end
+		if getgc and islclosure and debug.info then
+			local isExec = isexecutorclosure or checkclosure or function() return false end
+			for _, f in ipairs(getgc()) do
+				if type(f) == "function" and islclosure(f) and not isExec(f) and debug.info(f, "n") == "Teleport" then
+					local ok, consts = pcall(debug.getconstants, f)
+					if not ok or type(consts) ~= "table" or table.find(consts, "You are already teleporting!") then
+						return f
+					end
+				end
+			end
+		end
+		return nil
+	end
+
+	local function manualTeleport(area)
+		local WC = Library.WorldCmds
+		if Library.Variables.Teleporting then return false, "You are already teleporting!" end
+		if not WC.CanDoAction() then return false, "Cannot perform actions right now" end
+		local a = Library.Directory.Areas[area]
+		if not a then return false, "Unknown area!" end
+		if not (WC.HasAccess(a.world) and WC.HasArea(area) and WC.HasTeleport(area)) then
+			return false, "no access to the area"
+		end
+		if WC.Get() ~= a.world and not WC.Load(a.world) then return false, "World failed to load!" end
+		local map = WC.GetMap()
+		local tp = map and map.Teleports and map.Teleports:FindFirstChild(area)
+		if not tp then return false, "No such teleport for area!" end
+		local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+		local hum = char:WaitForChild("Humanoid")
+		local root = char:WaitForChild("HumanoidRootPart")
+		Library.Variables.Teleporting = true
+		Library.Signal.Fire("Teleporting")
+		task.wait(0.25)
+		local cf = tp.CFrame
+		char:PivotTo(cf + cf.UpVector * (hum.HipHeight + root.Size.Y / 2))
+		pcall(Library.Network.Fire, "Performed Teleport", area)
+		task.wait(0.25)
+		Library.Variables.Teleporting = false
+		return true
+	end
+
+	local function viaGame(area)
+		if not teleportFnSearched then
+			teleportFnSearched = true
+			teleportFn = findTeleportFn()
+		end
+		local r = timed(40, teleportFn or manualTeleport, area)
+		if not r[1] then
+			Library.Variables.Teleporting = false
+			return false, tostring(r[2])
+		end
+		if not r[2] then return false, tostring(r[3]) end
+		return true
+	end
+
+	local function viaUI(area)
+		local gui = Library.GUI and Library.GUI.Teleport
+		local holder = gui and gui.Holder
+		local btn = holder and holder:FindFirstChild(area)
+		if not btn then return false, "area button not found" end
+		local fired = false
+		if firesignal then fired = pcall(firesignal, btn.Activated) end
+		if not fired and getconnections then
+			local okC, conns = pcall(getconnections, btn.Activated)
+			if okC and type(conns) == "table" then
+				for _, c in ipairs(conns) do
+					if pcall(function() c:Fire() end) then fired = true end
+				end
+			end
+		end
+		if not fired then return false, "firesignal/getconnections unavailable" end
+		task.wait(0.6)
+		return true
+	end
+
+	local function viaForce(area)
+		local a = Library.Directory.Areas[area]
+		if not (a and Library.WorldCmds.HasAccess(a.world) and Library.WorldCmds.HasArea(area)) then
+			return false, "no access to the area"
+		end
+		local r = timed(20, Library.Network.Invoke, "Force Teleport", area)
+		if not r[1] then return false, tostring(r[2]) end
+		if r[2] == false then return false, tostring(r[3]) end
+		return true
+	end
+
+	local function arrivedAt(area)
+		local a = Library.Directory.Areas[area]
+		local okW, w = pcall(Library.WorldCmds.Get)
+		if not a or not okW or w ~= a.world then return false end
+		local okM, map = pcall(Library.WorldCmds.GetMap)
+		return okM and typeof(map) == "Instance" and map.Parent ~= nil and map:FindFirstChild("Teleports") ~= nil
+	end
+
+	local function waitArrived(area, sec)
+		local t0, started = os.clock(), false
+		task.wait(0.3)
+		while os.clock() - t0 < sec do
+			if Library.Variables.Teleporting then started = true end
+			if not Library.Variables.Teleporting and arrivedAt(area) then
+				local c0 = os.clock()
+				while not charParts() and os.clock() - c0 < 10 do task.wait(0.2) end
+				return true
+			end
+			if not started and os.clock() - t0 > 4 then return false end
+			task.wait(0.2)
+		end
+		return false
+	end
+
+	local function padPos(area)
+		local okM, map = pcall(Library.WorldCmds.GetMap)
+		if not (okM and typeof(map) == "Instance") then return nil end
+		local tps = map:FindFirstChild("Teleports")
+		local tp = tps and tps:FindFirstChild(area)
+		if not tp then return nil end
+		if tp:IsA("BasePart") then return tp.Position end
+		if tp:IsA("Model") then return tp:GetPivot().Position end
+		return nil
+	end
+
+	-- the character stopped moving near the pad (or moved far from where it started)
+	local function waitLanded(area, startPos, sec)
+		local t0, lastP, stableSince = os.clock(), nil, nil
+		while os.clock() - t0 < sec do
+			local p = getRootPos()
+			if p and not Library.Variables.Teleporting then
+				local pad = padPos(area)
+				local moved = startPos == nil or (p - startPos).Magnitude > 20
+				local near = pad ~= nil and flat(p, pad) < 80
+				if moved or near then
+					if lastP and (p - lastP).Magnitude < 0.5 then
+						stableSince = stableSince or os.clock()
+						if os.clock() - stableSince >= 0.3 then return true end
+					else
+						stableSince = nil
+					end
+				end
+				lastP = p
+			end
+			task.wait(0.1)
+		end
+		return false
+	end
+
+	local function canAct()
+		local oe = Library.Variables.OpeningEgg
+		if oe and oe > 0 then return false end
+		local ok, res = pcall(Library.WorldCmds.CanDoAction)
+		return not (ok and res == false)
+	end
+
+	local function areaUsable(area)
+		local a = Library.Directory.Areas[area]
+		if not a then return false end
+		local WC = Library.WorldCmds
+		local ok, res = pcall(function() return WC.HasAccess(a.world) and WC.HasArea(area) and WC.HasTeleport(area) end)
+		return ok and res and true or false
+	end
+
+	local STRATEGIES = { { "game", viaGame }, { "window", viaUI }, { "force", viaForce } }
+
+	local function teleportToArea(area, alive)
+		if not (Library and area and Library.Directory and Library.Directory.Areas) then return false, "no library" end
+		if not areaUsable(area) then return false, "area not available" end
+		local lastErr = "unknown"
+		for attempt = 1, 4 do
+			for _, st in ipairs(STRATEGIES) do
+				if not alive() then return false, "stopped" end
+				local w0 = os.clock()
+				while alive() and not canAct() and os.clock() - w0 < 20 do task.wait(0.1) end
+				local startPos = getRootPos()
+				local okS, errS = st[2](area)
+				if okS and waitArrived(area, 25) then
+					waitLanded(area, startPos, 6)
+					return true
+				end
+				errS = tostring(errS or "teleport did not start")
+				lastErr = st[1] .. ": " .. errS
+				if errS:find("do not have access", 1, true) or errS:find("do not own", 1, true)
+					or errS:find("Unknown area", 1, true) or errS:find("no access", 1, true) then
+					return false, lastErr
+				end
+				if errS:find("already teleporting", 1, true) then
+					if attempt >= 3 then Library.Variables.Teleporting = false end
+					break
+				end
+				if errS:find("Cannot perform actions", 1, true) or errS:find("right now", 1, true) then break end
+			end
+			task.wait(0.5)
+		end
+		return false, lastErr
+	end
+
+	-- ===== walking =====
+	-- Point on the ground next to the egg on the side the player arrived from.
+	local function standPoint(center)
+		local origin = getRootPos() or center.Position
+		local away = (origin - center.Position) * Vector3.new(1, 0, 1)
+		away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
+		local p = center.Position + away * (tonumber(CONFIG.LegitEggStandDist) or 6)
+		local ignore = { LocalPlayer.Character, CoinsFolder }
+		if PetsFolder then ignore[#ignore + 1] = PetsFolder end
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = ignore
+		local hit = Workspace:Raycast(p + Vector3.new(0, 8, 0), Vector3.new(0, -40, 0), params)
+		local y = hit and (hit.Position.Y + safeFootOffset()) or (center.Position.Y - 1)
+		return Vector3.new(p.X, y, p.Z)
+	end
+
+	-- Walks with Humanoid:MoveTo along a computed path; jumps on Jump waypoints and whenever the character stops making progress.
+	local function walkTo(target, stop, timeout, alive)
+		local t0 = os.clock()
+		while alive() and os.clock() - t0 < timeout do
+			local hum, root = charParts()
+			if not hum then return false end
+			if flat(root.Position, target) <= stop then return true end
+
+			local path = PathfindingService:CreatePath({ AgentRadius = 2.5, AgentHeight = 5, AgentCanJump = true, WaypointSpacing = 4 })
+			local okP = pcall(path.ComputeAsync, path, root.Position, target)
+			local points, first
+			if okP and path.Status == Enum.PathStatus.Success then
+				points, first = path:GetWaypoints(), 2
+			else
+				points, first = { { Position = target, Action = Enum.PathWaypointAction.Walk } }, 1
+			end
+
+			local replan = false
+			for i = first, #points do
+				local wp = points[i]
+				if wp.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+				hum:MoveTo(wp.Position)
+				local s, lastPos, lastMove = os.clock(), root.Position, os.clock()
+				while alive() and os.clock() - t0 < timeout do
+					RunService.Heartbeat:Wait()
+					local h2, r2 = charParts()
+					if not h2 then return false end
+					hum, root = h2, r2
+					if flat(root.Position, target) <= stop then
+						hum:MoveTo(root.Position)
+						return true
+					end
+					if flat(root.Position, wp.Position) <= 3 then break end
+					local now = os.clock()
+					if (root.Position - lastPos).Magnitude > 0.5 then
+						lastPos, lastMove = root.Position, now
+					elseif now - lastMove > 0.6 then
+						hum.Jump = true
+						lastMove = now
+					end
+					if now - s > 3 then replan = true break end
+				end
+				if replan or not alive() then break end
+			end
+		end
+		local _, root = charParts()
+		return root ~= nil and flat(root.Position, target) <= stop
+	end
+
+	-- ===== opening =====
+	local function waitEggAnim(alive)
+		local v = Library and Library.Variables
+		if not v then task.wait(0.5) return end
+		local t0 = os.clock()
+		while alive() and (tonumber(v.OpeningEgg) or 0) == 0 and os.clock() - t0 < 0.8 do task.wait(0.05) end
+		t0 = os.clock()
+		while alive() and (tonumber(v.OpeningEgg) or 0) > 0 and os.clock() - t0 < 20 do task.wait(0.05) end
+	end
+
+	-- returns "broke" (balance used up) | "failed" | "stopped"
+	local function openEggs(egg, want, center, alive)
+		local et = _G.EggTools
+		if not (et and et.OpenOnce) then return "failed" end
+		local fails = 0
+		while alive() do
+			local amount = pickAmount(egg, want)
+			if not amount then return "broke" end
+			local hum, root = charParts()
+			if not hum then return "failed" end
+			local tooFar = flat(root.Position, center.Position) > (tonumber(CONFIG.LegitEggStandDist) or 6) + 10
+			if (fails > 0 and fails % 4 == 0) or tooFar then
+				walkTo(standPoint(center), 3, 12, alive)
+			end
+			LegitEgg.status = "Opening " .. egg .. " x" .. amount
+			local okCall, ok, msg = pcall(et.OpenOnce, egg, amount)
+			if not okCall then ok, msg = false, ok end
+			if ok then
+				fails = 0
+				LegitEgg.opened += amount
+				waitEggAnim(alive)
+				task.wait(math.max(0, tonumber(CONFIG.LegitEggOpenDelay) or 0.1))
+			else
+				local text = tostring(msg or ""):lower()
+				for _, w in ipairs(MONEY_WORDS) do
+					if text:find(w, 1, true) then return "broke" end
+				end
+				fails += 1
+				if fails >= 12 then return "failed" end
+				task.wait(0.3)
+			end
+		end
+		return "stopped"
+	end
+
+	-- ===== farm area bookkeeping =====
+	local function farmNearby()
+		local origin = getRootPos()
+		if not origin then return false end
+		return #CoinManager.GetCoins(AutoFarm.Location, origin, tonumber(CONFIG.LegitEggNearDist) or 60) > 0
+	end
+
+	-- coin Area attribute == Directory.Areas key; the nearest selected coin tells which area we farm in
+	local function currentFarmArea()
+		local filter = makeFilter(AutoFarm.Location)
+		local origin = getRootPos()
+		local best, bestD
+		for coin in pairs(CoinManager.AllCoins) do
+			local loc = coinLocation(coin)
+			if coin.Parent and (not filter or filter[loc]) then
+				local pos = getPos(coin)
+				if pos then
+					local d = origin and (pos - origin).Magnitude or 0
+					if not bestD or d < bestD then best, bestD = loc, d end
+				end
+			end
+		end
+		if best then return best end
+		return filter and next(filter) or nil
+	end
+
+	local function returnToFarm(area, alive)
+		if farmNearby() then return true end
+		if not area then return false end
+		LegitEgg.status = "Teleporting back to " .. area
+		local ok = teleportToArea(area, alive)
+		if not ok then return false end
+		local t0 = os.clock()
+		while alive() and not farmNearby() and os.clock() - t0 < 10 do task.wait(0.3) end
+		return farmNearby()
+	end
+
+	-- one full trip; returns "ok" | "failed"
+	local function runTrip(tok)
+		local function alive()
+			return LegitEgg.on and LegitEgg.token == tok and AutoFarm.Enabled and Legit.on
+		end
+		local function farmAlive()
+			return AutoFarm.Enabled and Legit.on
+		end
+
+		local egg, want = LegitEgg.egg, LegitEgg.amount
+		local def = eggDef(egg)
+		local farmArea = currentFarmArea()
+		local result = "failed"
+		Legit.paused = true
+
+		local ok = pcall(function()
+			local center = findEggCenter(egg)
+			local origin = getRootPos()
+			local near = center and origin and (center.Position - origin).Magnitude <= (tonumber(CONFIG.LegitEggNearDist) or 60)
+			if not near then
+				LegitEgg.status = "Teleporting to " .. tostring(def and def.area or egg)
+				if def and def.area then
+					local okT = teleportToArea(def.area, alive)
+					if not okT then return end
+				end
+				local t0 = os.clock()
+				center = nil
+				while alive() and not center and os.clock() - t0 < 12 do
+					center = findEggCenter(egg)
+					if not center then task.wait(0.5) end
+				end
+			end
+			if not (center and alive()) then return end
+
+			LegitEgg.status = "Walking to " .. egg
+			local target = standPoint(center)
+			local reached = walkTo(target, 3, tonumber(CONFIG.LegitEggWalkTimeout) or 30, alive)
+			if not reached and alive() and CONFIG.LegitEggWalkFallbackTP then
+				local _, root = charParts()
+				if root then
+					root.CFrame = CFrame.new(target)
+					pcall(function()
+						root.AssemblyLinearVelocity = Vector3.zero
+						root.AssemblyAngularVelocity = Vector3.zero
+					end)
+					task.wait(0.3)
+				end
+			end
+			if not alive() then return end
+
+			local r = openEggs(egg, want, center, alive)
+			result = (r == "broke" or r == "stopped") and "ok" or "failed"
+		end)
+		if not ok then result = "failed" end
+
+		-- back to the farm even if the egg part failed or the trip was cancelled (as long as the farm itself still runs)
+		if farmAlive() then
+			LegitEgg.status = "Returning to farm"
+			returnToFarm(farmArea, farmAlive)
+		end
+		PetController.Reset()
+		Legit.paused = false
+		return result
+	end
+
+	local function manager(tok)
+		local function mine() return LegitEgg.on and LegitEgg.token == tok end
+		local farmSince = os.clock()
+		while mine() do
+			task.wait(0.5)
+			local okLoop = pcall(function()
+				if not (AutoFarm.Enabled and Legit.on) then
+					farmSince = os.clock()
+					LegitEgg.status = "Waiting for Legit Auto Farm"
+					return
+				end
+				local egg = LegitEgg.egg
+				if not egg then
+					LegitEgg.status = "Select an egg in the Eggs tab"
+					return
+				end
+				if not (Library and Library.Directory and Library.Save) then
+					LegitEgg.status = "Game library not ready"
+					return
+				end
+				local waitLeft = (tonumber(CONFIG.LegitEggFarmTime) or 15) - (os.clock() - farmSince)
+				if waitLeft > 0 then
+					LegitEgg.status = string.format("Farming (egg trip allowed in %ds)", math.ceil(waitLeft))
+					return
+				end
+				local retry = LegitEgg.retryAt[egg]
+				if retry and os.clock() < retry then
+					LegitEgg.status = string.format("Egg trip failed, retry in %ds", math.ceil(retry - os.clock()))
+					return
+				end
+				if not readyForTrip(egg, LegitEgg.amount) then
+					LegitEgg.status = "Farming: saving up for " .. egg
+					return
+				end
+				local res = runTrip(tok)
+				farmSince = os.clock()
+				if res ~= "ok" then
+					LegitEgg.retryAt[egg] = os.clock() + (tonumber(CONFIG.LegitEggRetryCooldown) or 60)
+				end
+			end)
+			if not okLoop then
+				LegitEgg.status = "Error, retrying"
+				Legit.paused = false
+			end
+		end
+	end
+
+	function AutoFarm.SetLegitEgg(on, egg, amount)
+		if type(egg) == "string" and egg ~= "" then LegitEgg.egg = egg end
+		local a = tonumber(amount)
+		if a then LegitEgg.amount = (a == 3 or a == 8) and a or 1 end
+		on = on and true or false
+		if on == LegitEgg.on then return end
+		LegitEgg.on = on
+		LegitEgg.token += 1
+		if on then
+			LegitEgg.opened = 0
+			LegitEgg.status = "Starting"
+			task.spawn(manager, LegitEgg.token)
+		else
+			LegitEgg.status = "Off"
+		end
+	end
+
+	function AutoFarm.GetLegitEggStatus()
+		return LegitEgg.status, LegitEgg.opened
+	end
+end
+
 local destroyed, sigConn, tools = false, nil, nil
 
 local function destroy()
@@ -1932,6 +2542,8 @@ local function destroy()
 	if sigConn then pcall(function() sigConn:Disconnect() end) end
 	local current = env.__PetToolsRun == RUN_ID
 	if current then env.__PetToolsOff = true end
+	LegitEgg.on = false
+	LegitEgg.token += 1
 	pcall(AutoFarm.SafeStop)
 	pcall(AutoFarm.Stop)
 	for _, c in ipairs(CoinManager.Connections) do pcall(function() c:Disconnect() end) end
