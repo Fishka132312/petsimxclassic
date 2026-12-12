@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали qйй
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали qййцц
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -882,6 +882,20 @@ task.spawn(function()
 	end
 end)
 
+-- Legit + egg trip: AutoFarm.SetLegitEgg (AutoFarm.lua section 6) runs the cycle farm -> teleport -> walk -> open -> teleport back.
+-- The egg and amount come from the Eggs tab flags; syncLegitEgg (defined in Farm Settings (Legit)) pushes the state every second.
+local LegitEggToggle
+local syncLegitEgg
+LegitEggToggle = AutoFarmSection:Toggle({
+	Name = "Legit: farm + go to egg",
+	Tooltip = "Needs Legit Auto Farm. Farms coins; when you can afford enough opens of the egg selected in the Eggs tab, teleports to its area, walks to the egg and opens it until the coins run out, then teleports back to the farm location. Tune it in Farm Settings (Legit)",
+	Flag = "LegitFarmEgg",
+	Default = false,
+	Callback = function(Value)
+		if syncLegitEgg then syncLegitEgg(Value and true or false) end
+	end
+})
+
 -- Постоянный "страж" автофарма.
 -- Раньше автозапуск делал ~20 проверок за 10 сек и выходил, если флаг ещё false: конфиг применяется
 -- в самом конце загрузки GUI (CreateSettingsPage), то есть позже, и фарм так и не стартовал.
@@ -1292,6 +1306,71 @@ LegitSettings:Slider({
 		setCfg("LegitFallback", Value)
 	end
 })
+
+LegitSettings:Divider()
+
+local LegitEggInfo = LegitSettings:Paragraph({
+	Name = "Egg trip",
+	Text = "Off"
+})
+
+LegitSettings:Slider({
+	Name = "Egg trip: farm time",
+	Tooltip = "Minimum seconds of farming before each egg trip",
+	Flag = "LegitEggFarmTime",
+	Min = 5,
+	Max = 300,
+	Default = math.clamp(cfgDefault("LegitEggFarmTime", 15), 5, 300),
+	Decimals = 1,
+	Suffix = " s",
+	Callback = function(Value)
+		setCfg("LegitEggFarmTime", Value)
+	end
+})
+
+LegitSettings:Slider({
+	Name = "Egg trip: min opens",
+	Tooltip = "The trip starts when your coins cover this many purchases of the selected egg (amount from the Eggs tab)",
+	Flag = "LegitEggMinOpens",
+	Min = 1,
+	Max = 100,
+	Default = math.clamp(cfgDefault("LegitEggMinOpens", 10), 1, 100),
+	Decimals = 1,
+	Callback = function(Value)
+		setCfg("LegitEggMinOpens", math.floor(Value))
+	end
+})
+
+syncLegitEgg = function(forcedOn)
+	local tools = _G.PetTools
+	local af = tools and tools.AutoFarm
+	if not (af and af.SetLegitEgg) then return end
+	local wantEgg = forcedOn
+	if wantEgg == nil then wantEgg = Library.Flags["LegitFarmEgg"] and true or false end
+	local on = wantEgg and Library.Flags["LegitFarm"] and true or false
+	local et = _G.EggTools
+	local egg = normalize(Library.Flags["EggSelected"])[1] or (et and et.GetLearnedEgg and et.GetLearnedEgg())
+	local amount = tonumber(normalize(Library.Flags["EggAmount"])[1]) or 1
+	af.SetLegitEgg(on, egg, amount)
+end
+
+task.spawn(function()
+	local last = ""
+	while alive() do
+		task.wait(1)
+		pcall(syncLegitEgg)
+		local tools = _G.PetTools
+		local af = tools and tools.AutoFarm
+		if af and af.GetLegitEggStatus then
+			local status, opened = af.GetLegitEggStatus()
+			local text = tostring(status) .. "\nOpened: " .. tostring(opened)
+			if text ~= last then
+				last = text
+				pcall(function() LegitEggInfo:SetText(text) end)
+			end
+		end
+	end
+end)
 
 local legitAppliedMax = PetCountAtStart
 task.spawn(function()
