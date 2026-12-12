@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).1
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -55,7 +55,7 @@ local CONFIG = {
 	-- LEGIT mode (AutoFarm.SetLegit(true)): coins are selected through the game's own click logic (Signal "Select Coin"),
 	-- so pets run to the coin and hit it themselves. One coin request at a time with a human-like delay.
 	-- Hit remotes are only a fallback when a coin's Health has not dropped for LegitFallback seconds (0 = never).
-	LegitPetsPerCoin = 1,     -- pets sent per coin (ignored if the game setting PetsControl is group select: then one click = all pets)
+	LegitPetsPerCoin = 1,     -- pets sent per coin (each pet is sent by its own click)
 	LegitJoinExtra   = true,  -- idle pets join already taken coins
 	LegitClickDelay  = 0.4,   -- base delay between two coin requests (randomized +-20%)
 	LegitMode        = "Nearest", -- "Nearest" | "Biggest" | "Smallest"
@@ -1144,10 +1144,16 @@ end
 -- set the pet's local target (so pets really run to the coin) and send Farm Coin when they arrive.
 -- Our hook (OnManualJoin) sees those Join Coin calls and records which pets went to which coin.
 -- One coin request per step, spaced by legitGap(). Never click a coin when all pets already sit on it (the game would toggle them off).
-local function legitPerClick(total)
-	local ok, v = pcall(function() return Library.Save.Get().Settings.PetsControl end)
-	if ok and v == 2 then return total end -- group-select setting: one click sends every pet
-	return 1
+-- One click = one pet: if the game is set to group select (Settings.PetsControl = 2) it is switched to single select only for this call.
+local function legitSelect(coin)
+	local okS, settings = pcall(function() return Library.Save.Get().Settings end)
+	local group = okS and type(settings) == "table" and settings.PetsControl == 2
+	if group then settings.PetsControl = 1 end
+	pcall(Library.Signal.Fire, "Select Coin", coin)
+	if group then
+		task.wait(0.15)
+		settings.PetsControl = 2
+	end
 end
 
 function PetController.LegitStep(locations)
@@ -1204,9 +1210,7 @@ function PetController.LegitStep(locations)
 	local free = total - used
 	if free <= 0 or now < Legit.nextAt then return end
 
-	local per = legitPerClick(total)
-	local want = math.min(free, math.max(1, math.floor(tonumber(CONFIG.LegitPetsPerCoin) or 1)))
-	local clicks = math.max(1, math.ceil(want / per))
+	local clicks = math.min(free, math.max(1, math.floor(tonumber(CONFIG.LegitPetsPerCoin) or 1)))
 
 	local list = CoinManager.GetCoins(locations, origin, baseRadius(), skip)
 	local mode = cfgMode()
@@ -1238,11 +1242,11 @@ function PetController.LegitStep(locations)
 			lastProgress = now,
 			started = false,
 			quiet = false,
-			fired = math.min(total, clicks * per),
+			fired = clicks,
 			firedAt = now,
 		}
 		assignments[target] = a
-	elseif CONFIG.LegitJoinExtra == true and per < total then
+	elseif CONFIG.LegitJoinExtra == true then
 		local bestScore
 		for coin, as in pairs(assignments) do
 			local hp = coin:GetAttribute("Health")
@@ -1254,7 +1258,7 @@ function PetController.LegitStep(locations)
 		end
 		if not target then return end
 		clicks = 1
-		a.fired = math.min(total, math.max(#a.pets, a.fired) + per)
+		a.fired = math.min(total, math.max(#a.pets, a.fired) + 1)
 	else
 		return
 	end
@@ -1266,7 +1270,7 @@ function PetController.LegitStep(locations)
 			if i > 1 then task.wait(legitGap() * 0.5) end
 			if not Legit.on or assignments[target] ~= a then return end
 			Legit.requested[id] = os.clock()
-			pcall(Library.Signal.Fire, "Select Coin", target)
+			legitSelect(target)
 		end
 	end)
 end
@@ -1528,6 +1532,10 @@ end
 -- GUI вызывает это после любой смены настроек, чтобы фарм не "залипал".
 function AutoFarm.Restart()
 	if not AutoFarm.Enabled then return end
+	if Legit.on then -- legit reads config and location live; a restart would re-click coins the pets already sit on (the game toggles them off)
+		pcall(redistribute, AutoFarm.Location)
+		return
+	end
 	local loc = AutoFarm.Location
 	AutoFarm.Stop()
 	table.clear(CoinManager.Rejected)
