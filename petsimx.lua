@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали wwwwww
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали q
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -1352,8 +1352,48 @@ end)
 local LB = { Board = "PSXRebornEggs", Base = "https://ps99.biggamesapi.io/v1/leaderboards/", Rows = 25, Interval = 20, Top = nil, Ids = {}, Selected = nil }
 local LBHttp = game:GetService("HttpService")
 
+-- history of my own score: saved to MeowlLibrary/Leaderboard/<UserId>.json (name, rank, score), drawn by the Chart below
+local LBStore = { Dir = Library.Folders.Directory .. "/Leaderboard", Every = 300, Keep = 30 * 86400, Points = {} }   -- point = { unixTime, score, rank }
+LBStore.File = LBStore.Dir .. "/" .. LocalPlayer.UserId .. ".json"
+local lbFiles = writefile and readfile and isfile and makefolder and isfolder
+
+if lbFiles then
+	pcall(function()
+		if not isfile(LBStore.File) then return end
+		local d = LBHttp:JSONDecode(readfile(LBStore.File))
+		if type(d) ~= "table" or type(d.Points) ~= "table" then return end
+		for _, p in ipairs(d.Points) do
+			if type(p) == "table" and tonumber(p[1]) and tonumber(p[2]) then
+				LBStore.Points[#LBStore.Points + 1] = { tonumber(p[1]), tonumber(p[2]), tonumber(p[3]) }
+			end
+		end
+	end)
+end
+
+local function lbSave()
+	if not lbFiles then return end
+	pcall(function()
+		if not isfolder(Library.Folders.Directory) then makefolder(Library.Folders.Directory) end
+		if not isfolder(LBStore.Dir) then makefolder(LBStore.Dir) end
+		writefile(LBStore.File, LBHttp:JSONEncode({
+			Name = LocalPlayer.Name, DisplayName = LocalPlayer.DisplayName, UserId = LocalPlayer.UserId,
+			Board = LB.Board, Points = LBStore.Points
+		}))
+	end)
+end
+
 local LBSection = EggsPage:Section({ Name = "PSX Leaderboard", Side = 2, Icon = "https://files.catbox.moe/61a2kb.png" })
 local LBMe = LBSection:Paragraph({ Name = LocalPlayer.Name .. " (you)", Text = "-" })
+local LBProgress = LBSection:Paragraph({ Name = "Progress", Text = "-" })
+-- needs the Chart element in library.lua; without it the history is still saved to the file
+local LBChart = LBSection.Chart and LBSection:Chart({
+	Name = LocalPlayer.Name .. " - score",
+	Flag = "LbChartRange",
+	Height = 120,
+	Default = "24H",
+	MaxStored = 10000,
+	Points = LBStore.Points
+}) or nil
 local LBTop = LBSection:Paragraph({ Name = "Top", Text = "-" })
 
 local function lbGet(path)
@@ -1386,7 +1426,64 @@ local function lbPlayerText(userId, withGap)
 		local row = above and above.entries and above.entries[1]
 		if row then text = text .. "\nTo pass #" .. row.Rank .. ": " .. lbNum(row.Value - entry.Value + 1) end
 	end
-	return text
+	return text, entry
+end
+
+-- progress over a period: baseline = last saved point at or before (now - secs); if tracking is younger, the first saved point
+local function lbBaseline(secs)
+	local pts = LBStore.Points
+	if #pts == 0 then return nil end
+	local cut = os.time() - secs
+	for i = #pts, 1, -1 do
+		if pts[i][1] <= cut then return pts[i], false end
+	end
+	return pts[1], true
+end
+
+local function lbSpan(s)
+	if s < 3600 then return math.floor(s / 60) .. " min" end
+	if s < 172800 then return string.format("%.1f h", s / 3600) end
+	return string.format("%.1f d", s / 86400)
+end
+
+local function lbSigned(n)
+	return (n > 0 and "+" or n < 0 and "-" or "") .. lbNum(math.abs(n))
+end
+
+local function lbProgressText(rank, value)
+	local lines = {}
+	for _, p in ipairs({ { "24h", 86400 }, { "7d", 604800 } }) do
+		local base, partial = lbBaseline(p[2])
+		local age = base and os.time() - base[1] or 0
+		if base and age >= 60 then
+			local moved = (base[3] or rank) - rank
+			local note = (partial or age > p[2] * 1.25) and ("  (" .. lbSpan(age) .. " of data)") or ""
+			lines[#lines + 1] = string.format("%s: %s pts  |  rank %s%s", p[1], lbSigned(value - base[2]),
+				moved > 0 and ("up " .. moved) or moved < 0 and ("down " .. -moved) or "same", note)
+		else
+			lines[#lines + 1] = p[1] .. ": collecting data..."
+		end
+	end
+	return table.concat(lines, "\n")
+end
+
+-- one saved point per LBStore.Every sec (rank + score), old points (> LBStore.Keep) are dropped
+local function lbRecord(rank, value)
+	local now = os.time()
+	local last = LBStore.Points[#LBStore.Points]
+	if last and now - last[1] < LBStore.Every then return end
+	LBStore.Points[#LBStore.Points + 1] = { now, value, rank }
+	local cut = now - LBStore.Keep
+	while LBStore.Points[1] and LBStore.Points[1][1] < cut do table.remove(LBStore.Points, 1) end
+	lbSave()
+	if LBChart then pcall(function() LBChart:AddPoint(value, now) end) end
+end
+
+local function lbTrack(entry)
+	local value, rank = tonumber(entry.Value), tonumber(entry.Rank)
+	if not (value and rank) then return end
+	lbRecord(rank, value)
+	lbSet(LBProgress, lbProgressText(rank, value))
 end
 
 local function lbUserIdByName(name)
@@ -1415,7 +1512,9 @@ local function lbUpdateTop()
 end
 
 local function lbUpdateMe()
-	lbSet(LBMe, lbPlayerText(LocalPlayer.UserId, true))
+	local text, entry = lbPlayerText(LocalPlayer.UserId, true)
+	lbSet(LBMe, text)
+	if entry then lbTrack(entry) end
 end
 
 LBSection:Divider()
