@@ -2171,6 +2171,48 @@ do
 	end
 
 	-- ===== walking =====
+	-- epoch changes on every new command or user interrupt; trips started with an older epoch must not continue
+	local USER_PAUSE = 60 -- sec without automatic trips after the user takes control
+	local walk = { epoch = 0, blockedUntil = 0 }
+	local UserInputService = game:GetService("UserInputService")
+	local controls
+	pcall(function()
+		controls = require(LocalPlayer.PlayerScripts:WaitForChild("PlayerModule", 5)):GetControls()
+	end)
+
+	local function userIsMoving()
+		if controls then
+			local ok, v = pcall(controls.GetMoveVector, controls) -- keyboard, thumbstick, gamepad
+			if ok and v and v.Magnitude > 0.2 then return true end
+		end
+		if UserInputService:GetFocusedTextBox() then return false end
+		for _, key in ipairs({ Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D,
+			Enum.KeyCode.Up, Enum.KeyCode.Down, Enum.KeyCode.Space }) do
+			if UserInputService:IsKeyDown(key) then return true end
+		end
+		return false
+	end
+
+	local function stopWalking()
+		local hum, root = charParts()
+		if hum and root then pcall(function() hum:MoveTo(root.Position) end) end
+	end
+
+	function AutoFarm.WalkEpoch()
+		return walk.epoch
+	end
+
+	function AutoFarm.WalkAborted(epoch)
+		return epoch ~= walk.epoch or os.clock() < walk.blockedUntil
+	end
+
+	-- call on a manual action (TP button etc.): cancels the current route and lifts the user pause
+	function AutoFarm.NewCommand()
+		walk.epoch += 1
+		walk.blockedUntil = 0
+		stopWalking()
+	end
+
 	-- Point on the ground next to the egg on the side the player arrived from.
 	local function standPoint(center)
 		local origin = getRootPos() or center.Position
@@ -2221,6 +2263,25 @@ do
 	-- Walks with Humanoid:MoveTo along a computed path. Jumps on Jump waypoints, in front of obstacles and when
 	-- progress stalls; if jumping doesn't help, steps aside and builds a new path.
 	local function walkTo(target, stop, timeout, alive)
+		if AutoFarm.WalkAborted(walk.epoch) then return false end
+		local myEpoch, callerAlive = walk.epoch, alive
+		local lastPos, lastAt = nil, os.clock()
+		alive = function()
+			if walk.epoch ~= myEpoch then return false end
+			local hum, root = charParts()
+			if root then
+				local now = os.clock()
+				-- manual input or a jump in position (teleport / respawn) cancels the script's route
+				if userIsMoving() or (lastPos and (root.Position - lastPos).Magnitude > 60 + hum.WalkSpeed * (now - lastAt)) then
+					walk.epoch += 1
+					walk.blockedUntil = now + USER_PAUSE
+					stopWalking()
+					return false
+				end
+				lastPos, lastAt = root.Position, now
+			end
+			return callerAlive()
+		end
 		local t0 = os.clock()
 		local stalls, sideSign = 0, 1
 		while alive() and os.clock() - t0 < timeout do
@@ -2289,6 +2350,7 @@ do
 				if replan or not alive() then break end
 			end
 		end
+		if walk.epoch ~= myEpoch then return false end
 		local _, root = charParts()
 		return root ~= nil and flat(root.Position, target) <= stop
 	end
@@ -2414,11 +2476,12 @@ do
 
 	-- one full trip; returns "ok" | "failed"
 	local function runTrip(tok)
+		local epoch = walk.epoch
 		local function alive()
-			return LegitEgg.on and LegitEgg.token == tok and AutoFarm.Enabled and Legit.on
+			return LegitEgg.on and LegitEgg.token == tok and AutoFarm.Enabled and Legit.on and not AutoFarm.WalkAborted(epoch)
 		end
 		local function farmAlive()
-			return AutoFarm.Enabled and Legit.on
+			return AutoFarm.Enabled and Legit.on and not AutoFarm.WalkAborted(epoch)
 		end
 
 		local egg, want = LegitEgg.egg, LegitEgg.amount
@@ -2497,8 +2560,9 @@ do
 	end
 
 	local function goHome(tok)
+		local epoch = walk.epoch
 		local function farmAlive()
-			return LegitEgg.on and LegitEgg.token == tok and AutoFarm.Enabled and Legit.on
+			return LegitEgg.on and LegitEgg.token == tok and AutoFarm.Enabled and Legit.on and not AutoFarm.WalkAborted(epoch)
 		end
 		Legit.paused = true
 		LegitEgg.moving = true
@@ -2533,10 +2597,16 @@ do
 					LegitEgg.status = "Game library not ready"
 					return
 				end
+				if AutoFarm.WalkAborted(walk.epoch) then
+					farmSince, homed = os.clock(), true
+					LegitEgg.status = "Paused: you took control"
+					return
+				end
 				if not homed then
 					if os.clock() < homeRetryAt then return end
 					LegitEgg.status = "Teleporting to the farm location"
-					homed = goHome(tok)
+					local e = walk.epoch
+					homed = goHome(tok) or walk.epoch ~= e
 					homeRetryAt = os.clock() + 15
 					farmSince = os.clock()
 					return
@@ -2551,8 +2621,13 @@ do
 					LegitEgg.status = string.format("Egg trip failed, retry in %ds", math.ceil(retry - os.clock()))
 					return
 				end
+				local e = walk.epoch
 				local res, returned = runTrip(tok)
 				farmSince = os.clock()
+				if walk.epoch ~= e then -- cancelled by the user: no return, no retry penalty
+					homed = true
+					return
+				end
 				homed = returned
 				homeRetryAt = os.clock() + 15
 				if res ~= "ok" then
