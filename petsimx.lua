@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops alive with
+-- Without it, re-running the GUI left old while-true loops alive withчччч
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -1668,6 +1668,94 @@ task.spawn(function()
 			lastAnimFlag = a
 			_G.NoEggAnimation = a
 		end
+	end
+end)
+
+-- Pet Webhook: sends a Discord message when a hatched pet matches the chosen rarities.
+-- Logic is in EggsOpen.lua (EggTools.Webhook); settings are shared through _G.PetWebhookCfg.
+local WebhookCfg = _G.PetWebhookCfg
+if type(WebhookCfg) ~= "table" then
+	WebhookCfg = { Enabled = false, Url = "", Rarities = {}, OnlyHatched = true }
+	_G.PetWebhookCfg = WebhookCfg
+end
+
+local WEBHOOK_FALLBACK_RARITIES = { "Basic", "Rare", "Epic", "Legendary", "Mythical", "Secret", "Exclusive", "Event", "Huge", "Titanic" }
+
+local function webhookRarityItems()
+	local tools = _G.EggTools
+	local ok, list = pcall(function() return tools.Webhook.GetRarities() end)
+	if ok and type(list) == "table" and #list > 0 then return list end
+	return WEBHOOK_FALLBACK_RARITIES
+end
+
+local WebhookSection = EggsPage:Section({ Name = "Pet Webhook", Side = 2, Icon = "https://files.catbox.moe/61a2kb.png" })
+
+WebhookSection:Paragraph({
+	Name = "Pet Webhook",
+	Text = "Paste the Discord webhook URL (or id/token), press Enter, choose rarities and turn it on."
+})
+
+WebhookSection:Divider()
+
+WebhookSection:Textbox({
+	Flag = "PetWebhookUrl",
+	Placeholder = "Discord webhook URL",
+	Finished = true,
+	Callback = function(Value)
+		WebhookCfg.Url = tostring(Value or "")
+	end
+})
+
+local WebhookRarityDropdown = WebhookSection:Dropdown({
+	Name = "Rarities",
+	Tooltip = "A message is sent for every new pet of these rarities. Huge and Titanic are matched by the pet class",
+	Flag = "PetWebhookRarities",
+	Items = webhookRarityItems(),
+	Multi = true,
+	Callback = function(Value)
+		WebhookCfg.Rarities = normalize(Value)
+	end
+})
+
+WebhookSection:Toggle({
+	Name = "Only egg hatches",
+	Tooltip = "On: only pets that appear while eggs are opening. Off: any new pet (crafts, trades, gifts too)",
+	Flag = "PetWebhookHatched",
+	Default = true,
+	Callback = function(Value)
+		WebhookCfg.OnlyHatched = Value and true or false
+	end
+})
+
+WebhookSection:Toggle({
+	Name = "Pet Webhook",
+	Tooltip = "Sends a Discord message for new pets of the selected rarities",
+	Flag = "PetWebhookOn",
+	Default = false,
+	Callback = function(Value)
+		WebhookCfg.Enabled = Value and true or false
+	end
+})
+
+-- Flags are copied to the config too: a saved config may be applied without firing Callback
+task.spawn(function()
+	local listPushed = webhookRarityItems() ~= WEBHOOK_FALLBACK_RARITIES
+	while alive() do
+		local url = Library.Flags["PetWebhookUrl"]
+		if type(url) == "string" then WebhookCfg.Url = url end
+		local r = Library.Flags["PetWebhookRarities"]
+		if r ~= nil then WebhookCfg.Rarities = normalize(r) end
+		WebhookCfg.OnlyHatched = Library.Flags["PetWebhookHatched"] ~= false
+		WebhookCfg.Enabled = Library.Flags["PetWebhookOn"] and true or false
+
+		if not listPushed and not WebhookRarityDropdown.IsOpen then
+			local items = webhookRarityItems()
+			if items ~= WEBHOOK_FALLBACK_RARITIES then
+				listPushed = true
+				pushItems(WebhookRarityDropdown, items)
+			end
+		end
+		task.wait(0.5)
 	end
 end)
 
