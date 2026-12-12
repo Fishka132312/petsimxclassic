@@ -13,7 +13,7 @@ local KEY, DATA_KEY = "__AutoEnchant", "__AutoEnchantData"
 -- SKIP_RARITIES: этих редкостей энчантить нельзя (как в игре).
 local MAX_AT_ONCE   = 3
 local ROLL_DELAY    = 0.5
-local LEGIT_ROLL_DELAY = 6
+local LEGIT_ROLL_DELAY = 4
 local MAX_FAILS     = 3
 local PANEL_WIDTH   = 232
 local CHUNK         = 72
