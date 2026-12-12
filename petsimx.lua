@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали q11
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали q
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -655,6 +655,88 @@ PetsFarmToggle = AutoFarmSection:Toggle({
 		end
 	end
 })
+
+-- ===== AFK + TP (EGGS) WHILE PETS AUTO FARM (FAST) RUNS =====
+-- Works only while Pets Auto Farm (Fast) is running. Egg and amount come from the Eggs tab flags.
+-- Home of the egg AFK+TP = the spot above the middle of the selected farm location (Safe Teleport is forced on while it runs,
+-- so you hide under that location and only hop to the egg for the purchase).
+-- Plain "Auto Open Eggs" (Eggs tab) has priority: while it is on, this does nothing.
+AutoFarmSection:Toggle({
+	Name = "AFK + TP (eggs)",
+	Tooltip = "Works only while Pets Auto Farm (Fast) is on. Opens the egg selected in the Eggs tab: you stay hidden under the farm location, hop to the egg only to buy, then return under the location. Not used if Auto Open Eggs (Eggs tab) is on",
+	Flag = "FarmAfkTp",
+	Default = false,
+	Callback = function() end
+})
+
+AutoFarmSection:Divider()
+
+do
+	local owned, prevNote = false, -1e9
+
+	local function releaseEggs()
+		local et = _G.EggTools
+		local auto = et and et.AutoOpen
+		task.spawn(function()
+			local t = os.clock()
+			while auto and (auto.Busy or 0) > 0 and os.clock() - t < 6 do task.wait(0.1) end
+			task.wait(0.3)
+			if owned then return end
+			if auto and not auto.Enabled then auto.Afk = false end
+			if et and et.SetHomeCF then pcall(et.SetHomeCF, nil) end
+			_G.SafeTeleport = Library.Flags["SafeTeleport"] and true or false
+			if not _G.SafeTeleport and et and et.SafeTP and et.SafeTP.clear then pcall(et.SafeTP.clear) end
+		end)
+	end
+
+	task.spawn(function()
+		while alive() do
+			task.wait(1)
+			pcall(function()
+				local et, tools = _G.EggTools, _G.PetTools
+				if not (et and et.AutoOpen and et.SetHomeCF and tools and tools.AutoFarm) then return end
+				local auto, af = et.AutoOpen, tools.AutoFarm
+				local legit = af.IsLegit and af.IsLegit()
+				local want = Library.Flags["FarmAfkTp"] and Library.Flags["PetsAutoFarm"] and af.Enabled and not legit
+					and not Library.Flags["SafeFarm"] and not Library.Flags["AutoOpenEggs"]
+
+				if owned then
+					if not auto.Enabled or not auto.Afk then -- stopped elsewhere or taken over by plain auto-open
+						owned = false
+						releaseEggs()
+					elseif not want then
+						auto.Stop()
+						owned = false
+						releaseEggs()
+					elseif af.GetAnchor then
+						local anchor = af.GetAnchor(af.Location)
+						if anchor then et.SetHomeCF(CFrame.new(anchor)) end -- follows a changed farm location
+					end
+					return
+				end
+
+				if not want or auto.Enabled then return end
+				local egg = normalize(Library.Flags["EggSelected"])[1] or (et.GetLearnedEgg and et.GetLearnedEgg())
+				if not egg then
+					if os.clock() - prevNote > 30 then
+						prevNote = os.clock()
+						Library:Notification({ Title = "Eggs", Description = "AFK + TP (eggs): select an egg in the Eggs tab first", Duration = 4 })
+					end
+					return
+				end
+				local anchor = af.GetAnchor and af.GetAnchor(af.Location)
+				if not anchor then return end -- coins of the location are not loaded yet
+				local amount = tonumber(normalize(Library.Flags["EggAmount"])[1]) or 1
+				_G.SafeTeleport = true
+				et.SetHomeCF(CFrame.new(anchor))
+				auto.Amount = amount
+				auto.Afk = true
+				auto.Start(egg, amount)
+				owned = auto.Enabled
+			end)
+		end
+	end)
+end
 
 -- ===== SAFE AUTO FARM =====
 -- То же, что Pets Auto Farm, но игрока телепортирует в выбранную локацию и прячет под землю (коробка + ноуклип).
@@ -1323,32 +1405,6 @@ EggSection:Dropdown({
 	end
 })
 
-EggSection:Slider({
-	Name = "AFK + TP delay",
-	Tooltip = "Pause after each cycle in AFK + TP mode only. Plain auto-open has no delay",
-	Flag = "EggDelay",
-	Min = 0.05,
-	Max = 2,
-	Default = 0.3,
-	Decimals = 0.05,
-	Suffix = " s",
-	Callback = function(Value)
-		local tools = _G.EggTools
-		if tools then tools.AutoOpen.Delay = Value end
-	end
-})
-
-EggSection:Toggle({
-	Name = "AFK + TP",
-	Tooltip = "Remembers where you stand when turned on; hops to the egg only to buy, then returns and waits for the cooldown",
-	Flag = "EggAfkTp",
-	Default = false,
-	Callback = function(Value)
-		local tools = _G.EggTools
-		if tools then tools.SetAfk(Value) end
-	end
-})
-
 local AutoEggToggle
 AutoEggToggle = EggSection:Toggle({
 	Name = "Auto Open Eggs",
@@ -1381,8 +1437,7 @@ AutoEggToggle = EggSection:Toggle({
 			end
 			auto.Stop()
 			auto.Amount = selectedAmount
-			auto.Delay = Library.Flags["EggDelay"] or auto.Delay
-			auto.Afk = Library.Flags["EggAfkTp"] and true or false
+			auto.Afk = false -- AFK + TP lives in the Auto Farm tab
 			auto.Start(egg, selectedAmount)
 		else
 			auto.Stop()
