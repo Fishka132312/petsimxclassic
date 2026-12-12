@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).11
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).12
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -899,7 +899,7 @@ local function hitAll()
 			local fire = false
 			if Legit.on then
 				local fb = tonumber(CONFIG.LegitFallback) or 0
-				fire = not Legit.paused and fb > 0 and now - a.lastProgress > fb
+				fire = not Legit.paused and not _G.RankTripBusy and fb > 0 and now - a.lastProgress > fb
 			elseif not a.started or Learn.needRepeat then
 				fire = true
 			elseif now - a.lastProgress > CONFIG.StallResume then
@@ -1169,7 +1169,7 @@ local function legitSelect(coin)
 end
 
 function PetController.LegitStep(locations)
-	if Legit.paused then return end
+	if Legit.paused or _G.RankTripBusy then return end
 	if not (Library and Library.Signal and Library.Signal.Fire) then return end
 	local pets = GetEquippedPets()
 	local total = #pets
@@ -1898,7 +1898,7 @@ function AutoFarm.SafeStart(locations)
 		while Safe.Enabled and Safe.Gen == gen do
 			pcall(function()
 				local root = getRoot()
-				if not root then return end
+				if not root or _G.RankTripBusy then return end
 				local filter = makeFilter(AutoFarm.Location)
 				local locChanged = Safe.Loc ~= nil and filter ~= nil and not filter[Safe.Loc]
 				if Safe.Anchor and not locChanged and safeStanding(root.Position) then return end
@@ -2274,11 +2274,26 @@ do
 		if not pickAmount(egg, want) then return "broke" end
 		setAuto(true)
 		if not auto.Enabled then return "failed" end
+		LegitEgg.moving = false -- standing at the egg: the reward trip may interrupt
 
 		local before, counted = LegitEgg.opened, 0
 		local result = "stopped"
 		pcall(function()
-			while alive() and auto.Enabled do
+			while alive() and (auto.Enabled or _G.RankTripBusy) do
+				if _G.RankTripBusy then
+					counted = math.max(counted, auto.Opened)
+					before, counted = before + counted, 0
+					setAuto(false)
+					local p0 = os.clock()
+					while alive() and _G.RankTripBusy do
+						LegitEgg.status = "Collecting rank reward"
+						task.wait(0.3)
+					end
+					deadline += os.clock() - p0
+					if not alive() then break end
+					setAuto(true)
+					if not auto.Enabled then break end
+				end
 				if os.clock() >= deadline then result = "timeout" break end
 				local amount = pickAmount(egg, want)
 				if not amount then result = "broke" break end
@@ -2296,6 +2311,7 @@ do
 		end)
 		LegitEgg.opened = before + math.max(counted, auto.Opened)
 		setAuto(false)
+		LegitEgg.moving = true
 		return result
 	end
 
@@ -2368,6 +2384,7 @@ do
 		local farmArea = homeArea()
 		local result = "failed"
 		Legit.paused = true
+		LegitEgg.moving = true
 
 		local ok = pcall(function()
 			local center = findEggCenter(egg)
@@ -2433,6 +2450,7 @@ do
 		end
 		PetController.Reset()
 		Legit.paused = false
+		LegitEgg.moving = false
 		return result, returned
 	end
 
@@ -2441,7 +2459,9 @@ do
 			return LegitEgg.on and LegitEgg.token == tok and AutoFarm.Enabled and Legit.on
 		end
 		Legit.paused = true
+		LegitEgg.moving = true
 		local ok, r = pcall(returnToFarm, homeArea(), farmAlive)
+		LegitEgg.moving = false
 		PetController.Reset()
 		Legit.paused = false
 		return ok and r == true
@@ -2453,6 +2473,10 @@ do
 		while mine() do
 			task.wait(0.5)
 			local okLoop = pcall(function()
+				if _G.RankTripBusy then -- no new egg trip while the reward is being collected
+					farmSince += 0.5
+					return
+				end
 				if not (AutoFarm.Enabled and Legit.on) then
 					farmSince, homed = os.clock(), false
 					LegitEgg.status = "Waiting for Legit Auto Farm"
@@ -2496,6 +2520,7 @@ do
 			if not okLoop then
 				LegitEgg.status = "Error, retrying"
 				Legit.paused = false
+				LegitEgg.moving = false
 			end
 		end
 	end
@@ -2515,6 +2540,13 @@ do
 		else
 			LegitEgg.status = "Off"
 		end
+	end
+
+	-- used by AutoRankRewards.lua (Legit Collect)
+	AutoFarm.LegitTeleport = teleportToArea -- (area, alive) -> ok, err
+	AutoFarm.LegitWalk = walkTo             -- (position, stopDistance, timeout, alive) -> reached
+	function AutoFarm.IsMoving()
+		return LegitEgg.moving == true and LegitEgg.on
 	end
 
 	function AutoFarm.GetLegitEggStatus()
