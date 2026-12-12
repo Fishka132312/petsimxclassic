@@ -1,25 +1,25 @@
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))()
 local CheatName = "Evade"
 
--- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ц12qje
--- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
--- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
+-- ===== RUN TOKEN =====
+-- Without it, re-running the GUI left old while-true loops alive with
+-- OLD flags: they restarted the farm with old locations and fought the new GUI.
+-- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
 genv0.__PetsGuiGen = (genv0.__PetsGuiGen or 0) + 1
 local GUI_GEN = genv0.__PetsGuiGen
 
--- ===== СИГНАЛ ЗАКРЫТИЯ GUI =====
--- Скрипты с GitHub (грузятся ниже) подключаются к нему и сами останавливаются, когда GUI закрыт.
--- Использование в скрипте с GitHub:
+-- ===== GUI CLOSE SIGNAL =====
+-- GitHub scripts (loaded below) subscribe to it and stop themselves when the GUI is closed.
+-- Usage inside a GitHub script:
 --   local Sig = (getgenv and getgenv() or _G).PetsSignal
 --   if Sig then
---       Sig.OnClose(function() --[[ остановить циклы, отключить коннекты, убрать GUI ]] end)
+--       Sig.OnClose(function() --[[ stop loops, disconnect, remove GUI ]] end)
 --   end
---   -- и в циклах: while not (Sig and Sig.Closed) do ... end
--- Сигнал создаётся ДО загрузки скриптов, поэтому он уже существует, когда они стартуют.
+--   -- and in loops: while not (Sig and Sig.Closed) do ... end
+-- The signal is created BEFORE the scripts load, so it already exists when they start.
 do
-	-- повторный запуск GUI: гасим скрипты прошлого запуска
+	-- GUI re-run: stop the scripts of the previous run
 	local prev = genv0.PetsSignal
 	if prev and not prev.Closed and prev.Fire then
 		pcall(prev.Fire)
@@ -28,8 +28,8 @@ do
 	local listeners = {}
 	local Sig = { Closed = false, Gen = GUI_GEN }
 
-	-- fn вызовется один раз при закрытии GUI (если GUI уже закрыт - сразу).
-	-- Возвращает объект с :Disconnect().
+	-- fn is called once when the GUI closes (immediately if already closed).
+	-- Returns an object with :Disconnect().
 	function Sig.OnClose(fn)
 		if type(fn) ~= "function" then return { Disconnect = function() end } end
 		if Sig.Closed then
@@ -45,7 +45,7 @@ do
 		}
 	end
 
-	-- блокирует поток, пока GUI не закроют
+	-- blocks the thread until the GUI is closed
 	function Sig.Wait()
 		while not Sig.Closed do task.wait(0.1) end
 	end
@@ -94,9 +94,9 @@ local scripts = {
 local baseUrl = 'https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/'
 local failedScripts = {}
 
--- ===== ЗАГРУЗКА СКРИПТОВ (параллельно) =====
--- Если после этого что-то сломается из-за хуков __namecall - верни последовательную загрузку
--- (task.wait(0.1) между скриптами вместо параллели).
+-- ===== SCRIPT LOADING (parallel) =====
+-- If something breaks because of __namecall hooks, go back to sequential loading
+-- (task.wait(0.1) between scripts instead of parallel).
 do
 	local pending = #scripts
 	for _, scriptName in ipairs(scripts) do
@@ -111,7 +111,7 @@ do
 			end
 			pending -= 1
 		end)
-		task.wait(0.05) -- небольшой сдвиг, чтобы порядок запуска сохранился
+		task.wait(0.05) -- small offset to keep the launch order
 	end
 	local waited = 0
 	while pending > 0 and waited < 30 do
@@ -120,8 +120,8 @@ do
 	end
 end
 
--- ===== ПРЕЗАГРУЗКА: все ожидания ДО создания окна =====
--- Окно появляется сразу целиком и с нужными цветами, а не достраивается на глазах.
+-- ===== PRELOAD: all waits happen BEFORE the window is created =====
+-- The window appears complete and with the right colors instead of building up on screen.
 do
 	local function waitUntil(cond, max)
 		local t = 0
@@ -134,7 +134,7 @@ do
 	waitUntil(function() return _G.PetTools end, 4)
 	waitUntil(function() return _G.EggTools end, 4)
 
-	-- локации и типы монет: появились и 2 сек не меняются (максимум 20 сек)
+	-- locations and coin types: present and unchanged for 2 sec (20 sec max)
 	local function snapshot()
 		local T = _G.PetTools
 		local cm = T and T.CoinManager
@@ -158,8 +158,8 @@ do
 		end
 	end
 
-	-- экипированные петы: появились и 1.5 сек не меняются (максимум 10 сек)
-	-- (раньше ждали только n > 0 -> окно строилось, когда прогрузилась часть петов, и слайдер получал меньший максимум)
+	-- equipped pets: present and unchanged for 1.5 sec (10 sec max)
+	-- (waiting only for n > 0 built the window with part of the pets loaded, so the slider got a lower max)
 	do
 		local waited, stable, last = 0, 0, -1
 		while waited < 10 do
@@ -180,7 +180,7 @@ do
 		end
 	end
 
-	-- яйца на карте (до 10 сек)
+	-- eggs on the map (up to 10 sec)
 	waitUntil(function()
 		local E = _G.EggTools
 		return E and #E.GetEggNames() > 0
@@ -193,8 +193,8 @@ Library.Folders = {
     Assets = CheatName .. "/Assets",
 }
 
--- ===== ТЕМА =====
--- Поменяй THEME на: "Neon" | "Ocean" | "Toxic" | "Sunset" | "Rose"
+-- ===== THEME =====
+-- Set THEME to: "Neon" | "Ocean" | "Toxic" | "Sunset" | "Rose"
 local THEME = "Neon"
 
 local THEMES = {
@@ -213,8 +213,8 @@ Library.Theme.Accent = Accent
 Library.Theme.AccentGradient = Gradient
 Library:ChangeTheme("Accent", Accent)
 Library:ChangeTheme("AccentGradient", Gradient)
--- ===== ФИКС 1: не показываем GUI, пока не применится сохранённый пресет =====
--- Прячем ScreenGui ДО создания окна, чтобы оно не мелькало вообще.
+-- ===== FIX 1: do not show the GUI until the saved preset is applied =====
+-- The ScreenGui is hidden BEFORE the window is created so it never flashes.
 local Holder = Library.Holder and Library.Holder.Instance
 local Window
 local guiRevealed = false
@@ -236,7 +236,7 @@ end
 
 if hasPreset and Holder then
 	Holder.Enabled = false
-	task.delay(25, revealGui) -- страховка: если скрипт упадёт, GUI всё равно покажется
+	task.delay(25, revealGui) -- fallback: if the script fails, the GUI is still shown
 end
 
 Window = Library:Window({
@@ -245,10 +245,10 @@ Window = Library:Window({
     Logo = "https://i.postimg.cc/R09KZw72/Bez-imeni-1.png"
 })
 
--- ===== ФИКС 2: загрузка пресета больше не закрывает окно =====
--- Причина: в конфиге лежит кейбинд меню (MenuBind). При загрузке он вызывает свой callback,
--- а тот переключает окно (Toggle) или закрывает его (Hold) - окно пряталось, открыть можно было только на Z.
--- Пока идёт LoadConfig, блокируем Window:SetOpen.
+-- ===== FIX 2: loading a preset no longer closes the window =====
+-- Reason: the config holds the menu keybind (MenuBind). On load it calls its callback,
+-- which toggles (Toggle) or closes (Hold) the window: it got hidden and only Z could open it.
+-- Window:SetOpen is blocked while LoadConfig runs.
 local loadingPreset = 0
 do
 	local origLoad = Library.LoadConfig
@@ -270,7 +270,7 @@ end
 
 
 
--- при закрытии GUI выключаем все включённые тоглы (их колбэки останавливают модули) и окна модулей
+-- on GUI close turn off all enabled toggles (their callbacks stop the modules) and module windows
 do
 	local origUnload = Library.Unload
 	Library.Unload = function(self, ...)
@@ -284,11 +284,11 @@ do
 			pcall(set, false)
 		end
 
-		-- окна, открытые кнопками (не тоглами)
+		-- windows opened by buttons (not toggles)
 		if _G.AutoEnchantGui then _G.AutoEnchantGui = false end
 		if _G.PetsChancesGui then _G.PetsChancesGui = false end
 
-		-- сигнал всем скриптам с GitHub: GUI закрыт, заканчивайте работу
+		-- signal to all GitHub scripts: the GUI is closed, finish your work
 		local sig = genv0.PetsSignal
 		if sig and sig.Fire then pcall(sig.Fire) end
 
@@ -296,8 +296,8 @@ do
 	end
 end
 
--- Окно создалось скрытым. Если ScreenGui был выключен, а центрирование не посчиталось
--- (размер 0) - центрируем заново, на секунду включив GUI.
+-- The window was created hidden. If the ScreenGui was disabled and centering failed
+-- (size 0), center again with the GUI enabled for a moment.
 if hasPreset and Holder then
 	local main = Window.Items and Window.Items["MainFrame"] and Window.Items["MainFrame"].Instance
 	if main and main.AbsoluteSize.X == 0 then
@@ -312,7 +312,7 @@ end
 
 -------------------------Helpers-----------------------
 
--- Приводит значение дропдауна к списку строк
+-- Converts a dropdown value to a list of strings
 local function normalize(Value)
 	if type(Value) == "table" then
 		local list = {}
@@ -340,9 +340,9 @@ local function sameList(a, b)
 	return true
 end
 
--- "Растущий" список: имена только добавляются, никогда не пропадают.
--- Локации берутся из живых монет на карте, поэтому список мигал (локация без монет исчезала),
--- и каждое мигание вызывало Refresh, а Refresh в библиотеке СТИРАЕТ выбор и флаг.
+-- "Growing" list: names are only added, never removed.
+-- Locations come from live coins on the map, so the list flickered (a location without coins vanished),
+-- and every flicker called Refresh, which in this library CLEARS the selection and the flag.
 local function newStableList(fetch)
 	local known, list = {}, {}
 	local self = {}
@@ -357,7 +357,7 @@ local function newStableList(fetch)
 		end
 		return changed
 	end
-	-- забыть всё накопленное (смена мира: локации прошлого мира больше не нужны)
+	-- forget everything collected (world change: old world locations are no longer needed)
 	function self.reset()
 		known, list = {}, {}
 	end
@@ -374,12 +374,12 @@ local function newStableList(fetch)
 	return self
 end
 
--- Обновляет список дропдауна ТОЛЬКО когда в нём появились новые имена, и возвращает выбор обратно.
--- Выбранные (в том числе из сохранённого пресета) имена всегда входят в список.
+-- Refreshes the dropdown ONLY when new names appear, then restores the selection.
+-- Selected names (including those from a saved preset) are always in the list.
 local function startListSync(dropdown, stable, getSelected, fetch, getWorld, onPrune)
 	local dirty = false
-	-- Смена мира: список локаций начинается заново (только локации нового мира), выбор из прошлого мира снимается.
-	-- Ждём, пока монеты нового мира догрузятся и их набор перестанет меняться (максимум 20 сек).
+	-- World change: the location list starts over (new world only), the old selection is cleared.
+	-- Wait until the new world coins load and their set stops changing (20 sec max).
 	local lastWorld, settling, settleSince, oldSig, lastSig = nil, false, 0, nil, nil
 	task.spawn(function()
 		while alive() do
@@ -416,7 +416,7 @@ local function startListSync(dropdown, stable, getSelected, fetch, getWorld, onP
 							dirty = true
 						end
 					else
-						return -- мир ещё грузится: пока ничего не трогаем
+						return -- the world is still loading: touch nothing yet
 					end
 				end
 
@@ -431,7 +431,7 @@ local function startListSync(dropdown, stable, getSelected, fetch, getWorld, onP
 	end)
 end
 
--- Обновление списка в дропдауне (подбираем метод, который есть у библиотеки)
+-- Update the dropdown list (pick the method the library has)
 local function pushItems(dropdown, items)
 	for _, method in ipairs({ "Refresh", "SetItems", "SetOptions", "SetValues" }) do
 		if type(dropdown[method]) == "function" then
@@ -443,8 +443,8 @@ local function pushItems(dropdown, items)
 	return false
 end
 
--- После любой смены настроек фарма мягко перезапускаем его (как выкл/вкл чекбокса).
--- Дебаунс: пока двигаешь слайдер, перезапуск откладывается, сработает один раз после паузы.
+-- After any farm setting change restart it softly (like toggling the checkbox off/on).
+-- Debounce: while a slider is moving the restart is delayed and fires once after a pause.
 local restartToken = 0
 local function applyFarm()
 	local tools = _G.PetTools
@@ -465,7 +465,7 @@ end
 local EventCat = Window:Category("Event")
 local MainCat = Window:Category("Main")
 
--- создаётся первой, поэтому открыта при запуске
+-- created first, so it is open on launch
 local EventPage = Window:Page({
 		Name = "Auto Farm",
 		Icon = "https://files.catbox.moe/45tmdr.png",
@@ -499,8 +499,8 @@ AutoFarmSection:Paragraph({
 
 AutoFarmSection:Divider()
 
--- ===== УПРАВЛЕНИЕ ФАРМОМ ПЕТАМИ =====
--- Логика лежит в AutoFarm/AutoFarm.lua (он создаёт _G.PetTools при загрузке)
+-- ===== PET FARM CONTROL =====
+-- Logic is in AutoFarm/AutoFarm.lua (it creates _G.PetTools on load)
 local selectedLocations = {}
 
 local function getLocationItems()
@@ -508,7 +508,7 @@ local function getLocationItems()
 	return tools and tools.CoinManager.GetLocationNames() or {}
 end
 
--- текущий мир игры (Library.WorldCmds.Get) - нужен, чтобы список локаций показывал только текущий мир
+-- current game world (Library.WorldCmds.Get): the location list shows only the current world
 local gameLib
 local function getWorld()
 	if not gameLib then
@@ -540,11 +540,11 @@ local LocationDropdown = AutoFarmSection:Dropdown({
 	Multi = true,
 	Callback = function(Value)
 		local list = normalize(Value)
-		if sameList(list, selectedLocations) then return end -- тот же выбор (например, возврат после обновления списка)
+		if sameList(list, selectedLocations) then return end -- same selection (e.g. restored after a list refresh)
 		selectedLocations = list
 
 		local tools = _G.PetTools
-		if tools and tools.AutoFarm.Enabled then -- пустой выбор тоже применяем, иначе фарм молча продолжал бы старые локации
+		if tools and tools.AutoFarm.Enabled then -- an empty selection is applied too, otherwise the farm would keep the old locations
 			tools.AutoFarm.Location = selectedLocations
 			applyFarm()
 		end
@@ -554,10 +554,10 @@ local LocationDropdown = AutoFarmSection:Dropdown({
 local locStable = newStableList(getLocationItems)
 locStable.add(getLocationItems())
 
--- ===== ВЫБОР ТИПОВ МОНЕТ =====
--- Группы монет: Coins, Chests, Safes, Vaults + найденные на карте (Diamonds, Presents, ...).
--- Локации выбираются отдельным списком выше: фарм = выбранные группы в выбранных локациях.
--- Ничего не выбрано = ломаем все группы.
+-- ===== COIN TYPE SELECTION =====
+-- Coin groups: Coins, Chests, Safes, Vaults + ones found on the map (Diamonds, Presents, ...).
+-- Locations are a separate list above: farm = selected groups in selected locations.
+-- Nothing selected = break all groups.
 do
 	local tools = _G.PetTools
 	if not (tools and tools.CoinManager and tools.CoinManager.GetCoinTypes) then
@@ -594,11 +594,11 @@ typeStable.add(getTypeItems())
 
 startListSync(CoinTypeDropdown, typeStable, function() return selectedTypes end, getTypeItems)
 
-local farmGuiReady = false -- true после загрузки GUI и конфига (до этого без уведомлений)
+local farmGuiReady = false -- true after GUI and config are loaded (no notifications before that)
 local AfkTpToggle, TpUnderToggle -- created below; AFK + TP (eggs) and TP under zone exclude each other
 local PetsFarmToggle
 local LegitFarmToggle
-local toggleSwitching = false -- защита от рекурсии, когда один тоггл сам выключает другой
+local toggleSwitching = false -- recursion guard for when one toggle turns off another
 PetsFarmToggle = AutoFarmSection:Toggle({
 	Name = "Pets Auto Farm (Fast)",
 	Tooltip = "Sends pets to coins in selected locations and spams hit requests (fast, not legit)",
@@ -624,12 +624,12 @@ PetsFarmToggle = AutoFarmSection:Toggle({
 				toggleSwitching = false
 			end
 			if #selectedLocations == 0 then
-				-- при запуске GUI конфиг может включить тоггл раньше, чем придут локации:
-				-- тогда запустит блок автозапуска ниже
+				-- on GUI launch the config may enable the toggle before locations arrive:
+				-- the autostart block below will start it
 				selectedLocations = normalize(Library.Flags["FarmLocations"])
 			end
 			if #selectedLocations == 0 then
-				-- при загрузке конфига локации могут прийти позже: тогда фарм запустит страж ниже
+				-- locations may arrive after the config loads: the guard below will start the farm
 				if farmGuiReady then
 					Library:Notification({
 						Title = "Pets Farm",
@@ -896,12 +896,12 @@ end)
 -- The egg and amount come from the Eggs tab flags; syncLegitEgg (defined in Farm Settings (Legit)) pushes the state every second.
 local syncLegitEgg
 
--- Постоянный "страж" автофарма.
--- Раньше автозапуск делал ~20 проверок за 10 сек и выходил, если флаг ещё false: конфиг применяется
--- в самом конце загрузки GUI (CreateSettingsPage), то есть позже, и фарм так и не стартовал.
--- Теперь страж работает всё время: пока чекбокс "Pets Auto Farm" включён, а фарм почему-то не идёт
--- (конфиг применился поздно, локации пришли поздно, Restart/Start упал с ошибкой) - он его запускает.
--- Выключается фарм ТОЛЬКО самим чекбоксом (флаг = false).
+-- Persistent auto farm guard.
+-- Autostart used to do ~20 checks over 10 sec and quit if the flag was still false: the config is applied
+-- at the very end of GUI loading (CreateSettingsPage), i.e. later, so the farm never started.
+-- Now the guard always runs: while "Pets Auto Farm" is checked but the farm is not running
+-- (config applied late, locations arrived late, Restart/Start failed), it starts the farm.
+-- The farm is turned off ONLY by the checkbox itself (flag = false).
 task.spawn(function()
 	while alive() do
 		task.wait(1)
@@ -911,7 +911,7 @@ task.spawn(function()
 			if not (tools and tools.AutoFarm) or tools.AutoFarm.Enabled then return end
 			local locs = normalize(Library.Flags["FarmLocations"])
 			if #locs == 0 then locs = selectedLocations end
-			if #locs == 0 then return end -- локации ещё не подгрузились - попробуем на следующем тике
+			if #locs == 0 then return end -- locations not loaded yet: retry on the next tick
 			selectedLocations = locs
 			local types = normalize(Library.Flags["FarmCoinTypes"])
 			if #types == 0 then types = selectedTypes end
@@ -925,10 +925,10 @@ task.spawn(function()
 end)
 
 startListSync(LocationDropdown, locStable, function() return selectedLocations end, getLocationItems, getWorld, function(keep)
-	-- после смены мира: выбор оставляем только из локаций нового мира
+	-- after a world change keep only the new world locations in the selection
 	selectedLocations = keep
 	local tools = _G.PetTools
-	-- пустой выбор в работающий фарм не отдаём: он мог бы начать ломать монеты везде
+	-- never pass an empty selection to a running farm: it could start breaking coins everywhere
 	if #keep > 0 and tools and tools.AutoFarm and tools.AutoFarm.Enabled then
 		tools.AutoFarm.Location = keep
 		applyFarm()
@@ -964,8 +964,8 @@ local StatsToggle = CollectSection:Toggle({
 	end
 })
 
--- ===== НАСТРОЙКИ ФАРМА ПЕТАМИ =====
--- Всё пишется прямо в _G.PetTools.Config (его читает AutoFarm.lua), так что работает и во время фарма.
+-- ===== PET FARM SETTINGS =====
+-- Written directly into _G.PetTools.Config (read by AutoFarm.lua), so it works while farming too.
 local function farmCfg()
 	local tools = _G.PetTools
 	return tools and tools.Config
@@ -984,7 +984,7 @@ local function cfgDefault(key, fallback)
 	return v
 end
 
--- сколько петов сейчас экипировано
+-- how many pets are equipped now
 local function getPetCount()
 	local tools = _G.PetTools
 	if tools and tools.GetPetCount then
@@ -994,8 +994,8 @@ local function getPetCount()
 	return 0
 end
 
--- максимум слайдера = число петов на старте, но не меньше уже выбранного значения
--- (во время смены мира петы могут быть ещё не прогружены)
+-- slider max = pet count at start, but not below the already selected value
+-- (pets may not be loaded yet during a world change)
 local PetCountAtStart = math.max(getPetCount(), math.floor(tonumber(cfgDefault("PetsPerCoin", 1)) or 1), 2)
 
 local FarmSettings = EventPage:Section({
@@ -1028,7 +1028,7 @@ end)
 
 FarmSettings:Divider()
 
--- Сколько петов
+-- Pet count
 local PetsPerCoinSlider
 PetsPerCoinSlider = FarmSettings:Slider({
 	Name = "Pets per coin",
@@ -1053,9 +1053,9 @@ FarmSettings:Toggle({
 	end
 })
 
--- Максимум слайдера только РАСТЁТ вместе с экипировкой. Выбранное значение никогда не подрезаем:
--- при смене мира счётчик петов временно падает, а AutoFarm сам берёт math.min(#pets, PetsPerCoin).
--- Библиотека GUI может называть метод по-разному, поэтому пробуем несколько вариантов.
+-- The slider max only GROWS with equipped pets. The selected value is never cut:
+-- the pet count drops temporarily on world change, and AutoFarm itself takes math.min(#pets, PetsPerCoin).
+-- The GUI library may name the method differently, so several variants are tried.
 local function setSliderMax(slider, max)
 	if not slider then return false end
 	for _, method in ipairs({ "SetMax", "UpdateMax", "SetMaximum", "SetMaxValue" }) do
@@ -1095,7 +1095,7 @@ end)
 
 FarmSettings:Divider()
 
--- Скорость
+-- Speed
 local HitSlider, LoopSlider, DelaySlider, MaxHitsSlider, HitsPerPetSlider
 
 local SPEED_PRESETS = {
@@ -1116,7 +1116,7 @@ FarmSettings:Dropdown({
 		local preset = SPEED_PRESETS[normalize(Value)[1] or ""]
 		if not preset then return end
 		for key, val in pairs(preset) do setCfg(key, val) end
-		-- двигаем слайдеры под пресет
+		-- move the sliders to the preset
 		pcall(function() HitSlider:Set(preset.HitInterval) end)
 		pcall(function() LoopSlider:Set(preset.LoopInterval) end)
 		pcall(function() DelaySlider:Set(preset.SendDelay) end)
@@ -1394,7 +1394,7 @@ local TeleportSection = MainPage:Section({ Name = "Teleport", Side = 2, Icon = "
 
 local tpSwitching = false
 local LegitTeleportToggle
--- Safe Teleport: сама логика (невидимая коробка + ноуклип) лежит в Eggs/EggsOpen.lua и Auto/AutoIndex.lua, тут только флаг
+-- Safe Teleport: the logic (invisible box + noclip) is in Eggs/EggsOpen.lua and Auto/AutoIndex.lua, only the flag is here
 local SafeTeleportToggle = TeleportSection:Toggle({
 	Name = "Safe Teleport",
 	Tooltip = "Teleports of the scripts (eggs, machines) put you inside an invisible closed box with noclip: you do not touch the game parts and cannot fall out of the box",
@@ -1428,7 +1428,7 @@ LegitTeleportToggle = TeleportSection:Toggle({
 })
 
 -------------------------Eggs-----------------------
--- Логика лежит в Eggs/EggsOpen.lua (он создаёт _G.EggTools при загрузке)
+-- Logic is in Eggs/EggsOpen.lua (it creates _G.EggTools on load)
 local EggsCat = Window:Category("Eggs")
 local EggsPage = Window:Page({
 	Name = "Eggs",
@@ -1557,7 +1557,7 @@ EggSection:Button({
 	end
 })
 
--- Статус и автообновление списка яиц
+-- Status and egg list auto refresh
 task.spawn(function()
 	local last = table.concat(getEggItems(), "|")
 	local ticks = 0
@@ -1574,7 +1574,7 @@ task.spawn(function()
 			end
 			pcall(function() EggInfo:SetText(text) end)
 
-			-- если авто-открытие остановилось само (ошибки) — снимаем переключатель
+			-- if auto open stopped by itself (errors), turn the toggle off
 			if not tools.AutoOpen.Enabled and Library.Flags["AutoOpenEggs"] then
 				pcall(function() AutoEggToggle:Set(false) end)
 			end
@@ -1637,10 +1637,10 @@ local NoAnimToggle = QuickSection:Toggle({
 	end
 })
 
--- Синхронизация галочек Quick Open с переменными.
--- 1) Если конфиг включил галочку при запуске GUI, но Callback не сработал - переменная оставалась false,
---    и приходилось перевключать. Теперь любое изменение флага сразу переносится в переменную.
--- 2) Если скрипт сам выключил переменную (ошибки, нет денег, клавиша X) - галочка тоже снимается.
+-- Sync Quick Open checkboxes with variables.
+-- 1) If the config checked a box on launch but Callback did not fire, the variable stayed false
+--    and had to be re-toggled. Now any flag change is copied to the variable at once.
+-- 2) If the script turned the variable off itself (errors, no money, X key), the box is unchecked too.
 task.spawn(function()
 	local lastFlag, lastAnimFlag = false, false
 	local lastG = _G.AutoOpenLastEgg and true or false
@@ -1933,7 +1933,7 @@ end)
 -------------------------Home Things-----------------------
 
 local AutoCat = Window:Category("Auto")
--- Auto Machines: отдельная вкладка (Crafting + Enchant)
+-- Auto Machines: separate tab (Crafting + Enchant)
 local MachinesPage = Window:Page({
 	Name = "Auto Machines",
 	Icon = "https://files.catbox.moe/0rhbrh.png",
@@ -1942,10 +1942,10 @@ local MachinesPage = Window:Page({
 
 local CraftSection = MachinesPage:Section({ Name = "Crafting", Side = 1, Icon = "https://files.catbox.moe/slyp4u.png" })
 
--- Golden и Rainbow можно включить вместе: каждый крафтит, только пока ты рядом со своей машиной (к ней ведут кнопки TP)
+-- Golden and Rainbow can both be on: each crafts only while you are near its machine (TP buttons lead there)
 local AutoGoldenToggle, AutoRainbowToggle
 
--- Телепорт к Enchant / Fuse машине (делает Auto/AutoCrafting.lua, env.__MachineTP: сам ищет нужный мир и встаёт рядом с машиной)
+-- Teleport to Enchant / Fuse machine (Auto/AutoCrafting.lua, env.__MachineTP: finds the world and stands next to it)
 local function userCommand(fn)
 	local af = _G.PetTools and _G.PetTools.AutoFarm
 	if af and af.NewCommand then af.NewCommand() end
@@ -1979,7 +1979,7 @@ local function tpMachine(kind, title)
 	end)
 end
 
--- Телепорт к машине по кнопке (крафт идёт только пока ты рядом с машиной)
+-- Teleport to a machine by button (crafting runs only while you are near it)
 local function tpToMachine(stateKey, title)
 	local genv = (getgenv and getgenv()) or _G
 	local st = genv[stateKey]
@@ -2135,9 +2135,9 @@ CraftSection:Slider({
 	end
 })
 
--- Синхронизация тогглов с переменными
--- (переменные могут меняться клавишами Z / X внутри скриптов крафта)
--- Тоггл меняем ТОЛЬКО если переменную изменил сам скрипт, а не по сравнению с Library.Flags
+-- Sync toggles with variables
+-- (variables can be changed by Z / X keys inside the craft scripts)
+-- Change a toggle ONLY if the script changed the variable, not by comparing with Library.Flags
 task.spawn(function()
 	local lastG = _G.AutoGoldenCraft and true or false
 	local lastR = _G.AutoRainbowCraft and true or false
@@ -2159,7 +2159,7 @@ task.spawn(function()
 	end
 end)
 
--- Auto Craft по числу петов в инвентаре (логика в Auto/AutoMachines.lua)
+-- Auto Craft by inventory pet count (logic in Auto/AutoMachines.lua)
 CraftSection:Divider()
 
 _G.AutoCraftByInventory = _G.AutoCraftByInventory or false
@@ -2198,7 +2198,7 @@ local DarkMatterInfo = CraftSection:Paragraph({
 	Text = "When a pet in the Dark Matter machine is ready: remembers where you stand, teleports to the machine, collects, goes back to your world and puts you on the same spot."
 })
 
--- статус машины в GUI + синхронизация тоггла с переменной (_G.AutoDarkMatter можно менять из консоли)
+-- machine status in GUI + toggle sync with the variable (_G.AutoDarkMatter can be changed from console)
 task.spawn(function()
 	local genv = (getgenv and getgenv()) or _G
 	local lastOn = _G.AutoDarkMatter and true or false
@@ -2229,7 +2229,7 @@ task.spawn(function()
 	end
 end)
 
--- Auto Index: отдельная вкладка
+-- Auto Index: separate tab
 local IndexPage = Window:Page({
 	Name = "Auto Index",
 	Icon = "https://files.catbox.moe/qzxx7p.png",
@@ -2255,8 +2255,8 @@ local AutoIndexToggle = IndexSection:Toggle({
 	end
 })
 
--- Функции AutoIndex.lua обращаются к модулям игры, после этого поток может потерять доступ к GUI
--- ("lacking capability Plugin"). Поэтому вызываем их в отдельном потоке и забираем только результат.
+-- AutoIndex.lua functions touch game modules, after which the thread may lose GUI access
+-- ("lacking capability Plugin"). So they are called in a separate thread and only the result is taken.
 local function isolated(fn)
 	local res
 	task.spawn(function()
@@ -2266,12 +2266,12 @@ local function isolated(fn)
 	return table.unpack(res, 1, res.n)
 end
 
--- Dark Matter machine (слева, сразу под кнопкой): какие петы сейчас в машине и сколько минут до каждого
+-- Dark Matter machine (left, under the button): pets now in the machine and minutes left for each
 do
 local IdxDM = IndexPage:Section({ Name = "Dark Matter machine", Side = 1, Icon = "https://files.catbox.moe/5u8pwe.png" })
 local dmInfo = IdxDM:Paragraph({ Name = "Pets in the machine", Text = "-" })
 
--- Plan (справа сверху): что скрипт делает сейчас, кого собирает дальше и последние действия
+-- Plan (top right): what the script is doing, what it collects next and recent actions
 local IdxPlan = IndexPage:Section({ Name = "Plan", Side = 2, Icon = "https://files.catbox.moe/8rtovs.png" })
 local planNow = IdxPlan:Paragraph({ Name = "Doing now", Text = "-" })
 local planNext = IdxPlan:Paragraph({ Name = "Next up", Text = "-" })
@@ -2284,7 +2284,7 @@ task.spawn(function()
 		local okU, errU = pcall(function()
 		local s = genv.__IndexFarm2
 
-		-- список машины
+		-- machine list
 		local text
 		if not s then
 			text = "AutoIndex.lua not loaded. Check console (F9)"
@@ -2319,7 +2319,7 @@ task.spawn(function()
 		end
 		pcall(function() dmInfo:SetText(text) end)
 
-		-- план
+		-- plan
 		local nowT, nextT, logT = "-", "-", "-"
 		if s and type(s.plan) ~= "function" then
 			nowT = "AutoIndex.lua is outdated (no plan). Update it on GitHub"
@@ -2379,8 +2379,8 @@ task.spawn(function()
 end)
 end
 
--- Статус Auto Index: какие Remote нужно выучить (learn) + что скрипт делает сейчас.
--- Данные берём из состояния AutoIndex.lua (getgenv().__IndexFarm2)
+-- Auto Index status: which Remotes must be learned (learn) + what the script is doing.
+-- Data comes from the AutoIndex.lua state (getgenv().__IndexFarm2)
 local function remoteLearned(r)
 	return typeof(r) == "Instance" and r.Parent ~= nil
 end
@@ -2440,7 +2440,7 @@ task.spawn(function()
 		end
 		pcall(function() IndexInfo:SetText(table.concat(lines, "\n")) end)
 
-		-- если фарм остановился сам (клавиша X, движение, конец целей) - выключаем тоггл
+		-- if the farm stopped by itself (X key, movement, no targets left), turn the toggle off
 		local on = _G.AutoIndexFarm and true or false
 		if on ~= lastOn then
 			lastOn = on
@@ -2450,7 +2450,7 @@ task.spawn(function()
 end)
 
 -------------------------Index settings-----------------------
--- Всё пишется в _G.IndexCfg: AutoIndex.lua подхватывает изменения сам, на лету (перезапуск не нужен).
+-- Everything goes into _G.IndexCfg: AutoIndex.lua picks up changes live (no restart needed).
 _G.IndexCfg = _G.IndexCfg or {}
 local IndexCfg = _G.IndexCfg
 IndexCfg.Variants = IndexCfg.Variants or { true, true, true }
@@ -2469,10 +2469,10 @@ local function idxVariant(i, value)
 	idxBump()
 end
 
--- Egg choice управляет и выбором яйца для пета, и порядком целей:
---   Best chance  = яйцо с лучшим шансом на пета, сначала самые лёгкие петы
---   Cheapest egg = самое дешёвое яйцо, сначала цели с дешёвыми яйцами
---   Any          = петы в случайном порядке
+-- Egg choice controls both the egg picked for a pet and the target order:
+--   Best chance  = egg with the best chance for the pet, easiest pets first
+--   Cheapest egg = cheapest egg, targets with cheap eggs first
+--   Any          = pets in random order
 local IDX_EGG_CHOICE = {
 	["Best chance"]  = { priority = "easy",   egg = "chance" },
 	["Cheapest egg"] = { priority = "cheap",  egg = "cheap"  },
@@ -2489,7 +2489,7 @@ local function idxApplyEggChoice(label)
 	return true
 end
 
--- редкости берём из игры (AutoIndex.lua их собрал), если не вышло - стандартный набор
+-- rarities come from the game (collected by AutoIndex.lua), otherwise the default set
 local function idxRarities()
 	local genv = (getgenv and getgenv()) or _G
 	local s = genv.__IndexFarm2
@@ -2499,10 +2499,10 @@ local function idxRarities()
 	return { "Basic", "Rare", "Epic", "Legendary", "Mythical", "Secret" }
 end
 
--- старые настройки редкостей (из прошлой версии GUI) сбрасываем: этих списков в GUI больше нет
+-- reset old rarity settings (previous GUI version): these lists no longer exist
 IndexCfg.OnlyRarities = {}
 IndexCfg.SkipRarities = {}
--- старые настройки, которых больше нет в GUI
+-- old settings no longer present in the GUI
 IndexCfg.DeleteDarkMatter, IndexCfg.GoldenPets, IndexCfg.RainbowPets = true, 6, 6
 idxBump()
 
@@ -2522,10 +2522,10 @@ end
 
 local IDX_ICON = "https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Icons/index.png"
 
--- сюда складываем элементы GUI, чтобы пресеты могли двигать ползунки и тогглы
+-- GUI elements are stored here so presets can move sliders and toggles
 local ctl = {}
 
--- ===== ПРЕСЕТЫ =====
+-- ===== PRESETS =====
 local PRESET_ORDER = { "Balanced", "Budget", "Rare Hunter", "Normals Only", "Golden & Rainbow", "AFK Saver" }
 
 local PRESETS = {
@@ -2565,7 +2565,7 @@ local function applyPreset(name)
 	local p = PRESETS[name]
 	if not p then return end
 
-	-- 1) значения для скрипта
+	-- 1) values for the script
 	idxApplyEggChoice(p.egg)
 	IndexCfg.MaxPricePct = p.price
 	IndexCfg.MinChance = p.minC
@@ -2576,7 +2576,7 @@ local function applyPreset(name)
 	IndexCfg.StopOnMove = p.stop
 	idxBump()
 
-	-- 2) двигаем элементы GUI под пресет
+	-- 2) move GUI elements to the preset
 	local function setUi(el, value)
 		if el then pcall(function() el:Set(value) end) end
 	end
@@ -2591,7 +2591,7 @@ local function applyPreset(name)
 	setUi(ctl.farm, p.farm)
 	setUi(ctl.stop, p.stop)
 
-	-- 3) если Set() вызвал колбэки, они могли записать то же самое; подстрахуемся ещё раз
+	-- 3) if Set() fired callbacks they may have written the same, write once more to be safe
 	idxApplyEggChoice(p.egg)
 	IndexCfg.MaxPricePct = p.price
 	IndexCfg.MinChance = p.minC
@@ -2626,7 +2626,7 @@ IdxPresets:Dropdown({
 	end
 })
 
--- Eggs (левая колонка)
+-- Eggs (left column)
 local IdxEggs = IndexPage:Section({ Name = "Eggs", Side = 1, Icon = IDX_ICON })
 
 IdxEggs:Paragraph({
@@ -2756,7 +2756,7 @@ ctl.stop = IdxEggs:Toggle({
 	Callback = function(Value) idxSet("StopOnMove", Value) end
 })
 
--- Targets (правая колонка)
+-- Targets (right column)
 local IdxTargets = IndexPage:Section({ Name = "Targets", Side = 2, Icon = IDX_ICON })
 
 IdxTargets:Paragraph({
@@ -2790,7 +2790,7 @@ ctl.rainbow = IdxTargets:Toggle({
 	Callback = function(Value) idxVariant(3, Value) end
 })
 
--- Dark Matter: rainbow петы -> Dark Matter машина -> Dark Matter пет в индекс (остальные настройки Dark Matter ниже, после ползунков)
+-- Dark Matter: rainbow pets -> Dark Matter machine -> Dark Matter pet into index (other settings below the sliders)
 do
 	ctl.dm = IdxTargets:Toggle({
 		Name = "Craft Dark Matter pets",
@@ -2801,7 +2801,7 @@ do
 	})
 end
 
--- Dark Matter: rainbow петы -> Dark Matter машина (мир Tech) -> Dark Matter пет в индекс
+-- Dark Matter: rainbow pets -> Dark Matter machine (Tech world) -> Dark Matter pet into index
 do
 	ctl.dmFirst = IdxTargets:Toggle({
 		Name = "Dark Matter first (cheapest pets)",
@@ -2830,7 +2830,7 @@ do
 
 end
 
--- Delete (правая колонка)
+-- Delete (right column)
 local IdxDelete = IndexPage:Section({ Name = "Delete pets", Side = 2, Icon = IDX_ICON, Icon = "https://files.catbox.moe/avb2iy.png" })
 
 IdxDelete:Paragraph({
@@ -2958,7 +2958,7 @@ RewardsSection:Button({
 	end
 })
 
--- Синхронизация: если переменную поменяли из консоли, тоггл тоже переключится
+-- Sync: if the variable was changed from console, the toggle switches too
 task.spawn(function()
 	local lastRank = _G.AutoRankReward and true or false
 	local lastVip = _G.AutoVipReward and true or false
@@ -3011,7 +3011,7 @@ EnchantSection:Button({
 	Callback = function() tpMachine("enchant", "Enchant Machine") end
 })
 
--- Синхронизация: окно закрывается крестиком или переменной - тоггл тоже выключается
+-- Sync: when the window is closed by the X or the variable, the toggle turns off too
 task.spawn(function()
 	local last = _G.AutoEnchantGui and true or false
 
@@ -3112,7 +3112,10 @@ local function OptToggle(section, name, key, tip)
 		Flag = "Opt_" .. key,
 		Default = false,
 		Callback = function(Value)
-			if _G.Optimizer then _G.Optimizer.Set(key, Value) end
+			if _G.Optimizer then
+				if key == "CoinsFar" then _G.Optimizer.Cfg.CoinDistance = Library.Flags["OptCoinDistance"] or 30 end
+				_G.Optimizer.Set(key, Value)
+			end
 		end
 	})
 end
@@ -3125,9 +3128,9 @@ OptCoins:Slider({
 	Name = "Coin distance",
 	Tooltip = "Coins farther than this many studs are removed",
 	Flag = "OptCoinDistance",
-	Min = 100,
-	Max = 3000,
-	Default = 999,
+	Min = 30,
+	Max = 999,
+	Default = 30,
 	Decimals = 1,
 	Suffix = " studs",
 	Callback = function(Value)
@@ -3230,7 +3233,7 @@ local TeamsToggle = CustomSection:Toggle({
 	end
 })
 
--- Синхронизация: если переменную поменяли из консоли - тоггл тоже переключится
+-- Sync: if the variable was changed from console, the toggle switches too
 task.spawn(function()
 	local genv = (getgenv and getgenv()) or _G
 	local last = genv.TeamsEnabled == true
@@ -3309,7 +3312,7 @@ local SettingsPage = Library:CreateSettingsPage(Window, KeybindList)
 table.insert(SettingsCat.Elements, SettingsPage)
 Window:Init()
 
--- конфиг уже применён (CreateSettingsPage) - даём окну дорисоваться и показываем
+-- config is already applied (CreateSettingsPage): let the window finish drawing and show it
 task.defer(function()
 	task.wait(0.3)
 	revealGui()
