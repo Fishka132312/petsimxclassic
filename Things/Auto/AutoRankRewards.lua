@@ -1,46 +1,34 @@
--- AutoRankRewards: авто-сбор Rank Rewards и VIP Rewards (Remote ищется сам).ййцйцйй
--- Управляется GUI (petsimx.lua) через глобальные переменные (обе выключены изначально):
---   _G.AutoRankReward = true/false  -- собирать Rank Reward каждый раз, когда откатился
---   _G.AutoVipReward  = true/false  -- собирать VIP Reward каждый раз, когда откатился
---   _G.RankTimer()    -- возвращает строку с таймерами Rank / VIP
---   _G.SetRankSpot()  -- встать у сундука Rank Reward в первом мире и вызвать: место запомнится (true/false)
---   _G.TestRankTrip(withRedeem) -- тестовая поездка к Rank Reward и обратно (withRedeem=true - ещё и забрать награду). Печатает тайминги в консоль
--- Повторный запуск: env.__AutoRankRewards.Destroy() гасит прошлую копию (RUN_ID отсекает наложение запусков).
--- Закрытие GUI: env.PetsSignal вызывает Destroy (поток останавливается, глобальные флаги сбрасываются).
---
--- Rank Reward забирается в первом мире: скрипт запоминает мир и место, телепортируется туда,
--- забирает награду и возвращает обратно.
---
--- Remote-ы ("Redeem Rank Rewards", "Redeem VIP Rewards") в игре переименованы в "RemoteFunction",
--- настоящие имена лежат в кэше Library.Network. Скрипт берёт у Network.Invoke помощник _remoteFunction(name),
--- который возвращает настоящий ремоут по имени и не проходит античит-проверку _check.
--- Сам Library.Network.Invoke отсюда не вызывается. Если по имени не нашлось - запасной поиск по строкам в GC.
+-- AutoRankRewards: auto-collects Rank and VIP Rewards. Controlled by petsimx.lua via _G (both off by default):
+-- _G.AutoRankReward / _G.AutoVipReward = true/false (collect whenever off cooldown)
+-- _G.RankTimer() -> Rank / VIP timer string; _G.SetRankSpot() -> remember current position as the Rank Reward chest (true/false)
+-- _G.TestRankTrip(withRedeem): test trip to the chest and back, optionally redeeming
+-- Re-running calls env.__AutoRankRewards.Destroy() on the old copy (RUN_ID blocks overlap). env.PetsSignal calls Destroy on GUI close.
+-- Rank Reward is claimed in the first world: save world/position, teleport there, redeem, return.
+-- The game renames its remotes to "RemoteFunction"; real names are in the Library.Network cache. _remoteFunction(name),
+-- an upvalue of Network.Invoke, returns the real remote without the anticheat _check. Never call Network.Invoke for this lookup.
 
 local env = (getgenv and getgenv()) or _G
 local KEY = "__AutoRankRewards"
 
--- ===== SETTINGS =====
-local CHECK_INTERVAL = 1      -- как часто (сек) проверять, откатился ли ревард
-local RETRY_DELAY    = 10     -- пауза после неудачной попытки (сек)
-local MAX_FAILS      = 3      -- после стольких неудач подряд...
-local FAIL_PAUSE     = 300    -- ...пауза (сек), чтобы не гонять телепортами по кругу
-local RANK_AREA      = "Town" -- область первого мира, куда телепортироваться
+local CHECK_INTERVAL = 1
+local RETRY_DELAY    = 10
+local MAX_FAILS      = 3
+local FAIL_PAUSE     = 300
+local RANK_AREA      = "Town"
 local SPOT_FILE      = "AutoRankSpot.json"
-local INDEX_KEY      = "__IndexFarm2" -- AutoIndex.lua: на время поездки ставится на паузу
-local VIP_COOLDOWN   = 14400  -- кулдаун VIP-реварда (сек), как в игре
-local FIND_INTERVAL  = 10     -- как часто (сек) повторять поиск Remote, пока он не найден
-local TP_START_WAIT  = 3      -- сколько ждать признака старта телепорта, прежде чем пробовать следующий способ
-local TP_DONE_WAIT   = 25     -- сколько ждать окончания уже начавшегося телепорта
-local TP_TOTAL_WAIT  = 60     -- общий лимит одного teleport() (сек)
-local REDEEM_TRIES   = 3      -- попыток забрать награду внутри одной поездки
-local DEBUG          = true   -- печатать этапы поездки в консоль
--- ====================
+local INDEX_KEY      = "__IndexFarm2"
+local VIP_COOLDOWN   = 14400
+local FIND_INTERVAL  = 10
+local TP_START_WAIT  = 3
+local TP_DONE_WAIT   = 25
+local TP_TOTAL_WAIT  = 60
+local REDEEM_TRIES   = 3
 
 local prev = env[KEY]
 if prev then
 	if prev.Destroy then pcall(prev.Destroy) end
 	local t0 = os.clock()
-	while prev.busy and os.clock() - t0 < 90 do task.wait(0.2) end -- дать прошлой копии вернуть игрока на место
+	while prev.busy and os.clock() - t0 < 90 do task.wait(0.2) end -- let the previous copy return the player first
 	if prev.thread then pcall(task.cancel, prev.thread) end
 end
 
@@ -60,11 +48,6 @@ _G.AutoVipReward = false
 local state = { active = true, busy = false, thread = nil }
 env[KEY] = state
 
-local t_log = os.clock()
-local function log(...)
-	if DEBUG then print(string.format("[RankTrip +%.1fs]", os.clock() - t_log), ...) end
-end
-
 -- SafeTP is owned by EggsOpen.lua (exported as EggTools.SafeTP); resolved lazily, nil when Safe Teleport is off
 local function safeTP()
 	local tools = _G.EggTools
@@ -72,9 +55,6 @@ local function safeTP()
 	return S and S.on() and S or nil
 end
 
---------------------------------------------------------------------------------
--- REMOTE LOOKUP
---------------------------------------------------------------------------------
 local function dbgName(f)
 	local n
 	local okN, r = pcall(function() return debug.info(f, "n") end)
@@ -96,7 +76,7 @@ local function findHelper(carrier, wantName)
 	return nil
 end
 
--- вызов помощника с таймаутом: неизвестное имя может не вернуть nil, а зависнуть
+-- timeout: an unknown name may hang instead of returning nil
 local function safeResolve(helper, name)
 	local result, done = nil, false
 	local th = task.spawn(function()
@@ -116,7 +96,7 @@ local function getHelper()
 	return findHelper(net.Invoke, "_remoteFunction")
 end
 
--- запасной поиск: строки в константах функций игры, в которых есть "redeem" и нужное слово
+-- fallback: search GC function constants for strings containing "redeem" and the given word
 local function scanFor(helper, word)
 	if not getgc or not debug.getconstants then return nil end
 	local okG, funcs = pcall(getgc, false)
@@ -150,7 +130,6 @@ local function remoteOk(r)
 	return typeof(r) == "Instance" and r.Parent ~= nil
 end
 
--- kind: "rank" | "vip" | "time"
 local NAMES = { rank = "Redeem Rank Rewards", vip = "Redeem VIP Rewards", time = "Get OSTime" }
 local WORD = { rank = "rank", vip = "vip" }
 
@@ -174,10 +153,7 @@ local function getRemote(kind)
 	return nil
 end
 
---------------------------------------------------------------------------------
--- SERVER TIME
---------------------------------------------------------------------------------
-local offset = nil -- серверное время минус os.time()
+local offset = nil
 local function nowServer()
 	if not offset then
 		local r = getRemote("time")
@@ -189,9 +165,6 @@ local function nowServer()
 	return os.time() + (offset or 0)
 end
 
---------------------------------------------------------------------------------
--- TELEPORT (способы взяты из AutoIndex.lua)
---------------------------------------------------------------------------------
 local player = game:GetService("Players").LocalPlayer
 local Http = game:GetService("HttpService")
 
@@ -256,7 +229,7 @@ end
 
 -- each strategy returns: ok, error message, confirmed (the game itself confirmed the teleport)
 local STRATEGIES = {
-	function(area) -- game function (synchronous: returns success, msg)
+	function(area)
 		local fn = gameTeleportFn()
 		if not fn then return false, "no game function" end
 		local r = timed(40, fn, area)
@@ -267,7 +240,7 @@ local STRATEGIES = {
 		if not r[2] then return false, tostring(r[3]) end
 		return true, nil, true
 	end,
-	function(area) -- button in the Teleport window
+	function(area)
 		local gui = Library.GUI and Library.GUI.Teleport
 		local btn = gui and gui.Holder and gui.Holder:FindFirstChild(area)
 		if not btn then return false, "no button" end
@@ -281,7 +254,7 @@ local STRATEGIES = {
 		if fired then task.wait(0.6) end
 		return fired, "button not fired"
 	end,
-	function(area) -- Force Teleport
+	function(area)
 		local r = timed(20, Library.Network.Invoke, "Force Teleport", area)
 		if not r[1] then return false, tostring(r[2]) end
 		if r[2] == false then return false, tostring(r[3]) end
@@ -308,7 +281,6 @@ local function teleport(area)
 	local a = Library.Directory.Areas[area]
 	if not a or not areaUsable(area) then return false end
 	local deadline = os.clock() + TP_TOTAL_WAIT
-	log("teleport ->", area)
 	for _ = 1, 3 do
 		for i, try in ipairs(STRATEGIES) do
 			if os.clock() > deadline then break end
@@ -329,14 +301,11 @@ local function teleport(area)
 					end
 					if started and arrived(a) then
 						task.wait(0.3)
-						log("arrived via strategy", i)
 						return true
 					end
 					task.wait()
 				end
-				log("strategy", i, "gave no arrival")
 			else
-				log("strategy", i, "failed:", okC and err or tostring(ok))
 				if err:find("access", 1, true) or err:find("Unknown area", 1, true) then return false end
 				if err:find("already teleporting", 1, true) or err:find("Cannot perform", 1, true)
 					or err:find("right now", 1, true) then
@@ -348,7 +317,6 @@ local function teleport(area)
 		if os.clock() > deadline then break end
 	end
 	Library.Variables.Teleporting = false
-	log("teleport FAILED", area)
 	return false
 end
 
@@ -362,7 +330,6 @@ local function moveTo(cf, hide)
 	return true
 end
 
--- ближайшая к игроку область текущего мира (чтобы потом вернуться)
 local function nearestArea()
 	local root = getRoot()
 	local map = getMap()
@@ -380,9 +347,6 @@ local function nearestArea()
 	return best
 end
 
---------------------------------------------------------------------------------
--- COLLECT SPOT
---------------------------------------------------------------------------------
 local savedSpot = nil
 pcall(function()
 	if isfile and isfile(SPOT_FILE) then savedSpot = Http:JSONDecode(readfile(SPOT_FILE)) end
@@ -400,7 +364,7 @@ local function setRankSpot()
 end
 _G.SetRankSpot = setRankSpot
 
--- если место не задано вручную: ищем на карте объект со словами rank + chest/reward
+-- no saved spot: look for a map object named rank + chest/reward
 local function findRankObject()
 	local map = getMap()
 	if not map then return nil end
@@ -439,7 +403,7 @@ local function goToRankSpot()
 	return true
 end
 
--- AutoIndex двигает персонажа сам, поэтому на время поездки выключаем его
+-- AutoIndex moves the character itself, so it is paused during the trip
 local function pauseIndex()
 	if not _G.AutoIndexFarm then return false end
 	_G.AutoIndexFarm = false
@@ -448,28 +412,30 @@ local function pauseIndex()
 	return true
 end
 
--- LEGIT (_G.LegitTeleport): телепорт игры -> пешком к сундуку -> action -> телепорт назад -> пешком на то же место.
--- Ходьба и телепорт берутся из AutoFarm.lua (_G.PetTools.AutoFarm.LegitTeleport / LegitWalk).
+-- Legit trip (_G.LegitTeleport): game teleport -> walk to chest -> action -> teleport back -> walk to the old position.
+-- Teleport and walking come from _G.PetTools.AutoFarm.LegitTeleport / LegitWalk (AutoFarm.lua).
 local function legitTrip(action)
 	local af = _G.PetTools and _G.PetTools.AutoFarm
 	if not (af and af.IsMoving and af.LegitWalk) then
-		warn("[RankTrip] Legit Teleport needs the new AutoFarm.lua")
 		return false
 	end
-	local function alive() return state.active end
+	local epoch = af.WalkEpoch and af.WalkEpoch()
+	local function aborted() return epoch ~= nil and af.WalkAborted(epoch) end
+	if aborted() then return false end
+	local function alive() return state.active and not aborted() end
 
-	-- ждём, пока фарм к яйцу дойдёт/телепортируется (открытие яиц прерывать можно)
+	-- wait for farm-to-egg travel to finish (egg opening may be interrupted)
 	local t0 = os.clock()
 	while af.IsMoving() and os.clock() - t0 < 180 do task.wait(0.3) end
 	if af.IsMoving() then return false end
 
-	_G.RankTripBusy = true -- legit фарм и яйца встают на паузу
+	_G.RankTripBusy = true -- pauses legit farm and eggs
 	local wasAuto, egg, amount = false, nil, nil
 	local result = false
-	local ok, err = pcall(function()
+	pcall(function()
 		task.wait(1)
 		local auto = _G.EggTools and _G.EggTools.AutoOpen
-		if auto and auto.Enabled and not auto.Afk then -- Auto Open Eggs включён вручную (AFK+TP сам встаёт на паузу)
+		if auto and auto.Enabled and not auto.Afk then -- manually enabled Auto Open Eggs (AFK+TP pauses itself)
 			wasAuto, egg, amount = true, auto.Egg, auto.Amount
 			if _G.SetAutoOpenEggs then pcall(_G.SetAutoOpenEggs, false) end
 			task.wait(0.3)
@@ -490,7 +456,7 @@ local function legitTrip(action)
 		releaseSafe()
 
 		local area = savedSpot and savedSpot.area or RANK_AREA
-		if not teleport(area) then return end
+		if aborted() or not teleport(area) then return end
 
 		local target
 		if savedSpot then
@@ -500,22 +466,20 @@ local function legitTrip(action)
 			if obj then target = obj:IsA("Model") and obj:GetPivot().Position or obj.Position end
 		end
 		if target then
-			log("walk to the reward", af.LegitWalk(target, 6, 60, alive))
+			af.LegitWalk(target, 6, 60, alive)
 		end
 		task.wait(1)
+		if aborted() then return end
 		result = action()
-		log("action result", tostring(result))
 		task.wait(1)
 
-		local back = teleport(homeArea)
-		if back then
-			log("walk back", af.LegitWalk(pos, 3, 120, alive))
+		if aborted() then return end
+		if teleport(homeArea) then
+			af.LegitWalk(pos, 3, 120, alive)
 		end
-		log("returned", tostring(back))
 	end)
-	if not ok then warn("[RankTrip] " .. tostring(err)) end
 
-	if wasAuto and state.active then
+	if wasAuto and state.active and not aborted() then
 		if _G.SetAutoOpenEggs then
 			pcall(_G.SetAutoOpenEggs, true)
 			task.wait(0.3)
@@ -527,7 +491,7 @@ local function legitTrip(action)
 	return result
 end
 
--- запомнить место -> съездить -> выполнить action -> вернуться (возврат выполняется в любом случае)
+-- save position -> travel -> action -> return (return runs regardless of the result)
 local function trip(action)
 	state.busy = true
 	local wasIndex = pauseIndex()
@@ -542,7 +506,6 @@ local function trip(action)
 		or Library.Variables.UsingMachine or env.__EggInCycle) and os.clock() - t0 < 12 do
 		task.wait(0.1)
 	end
-	log("trip start, waited for idle", string.format("%.1fs", os.clock() - t0))
 
 	local root = getRoot()
 	local home
@@ -558,7 +521,6 @@ local function trip(action)
 	if home and home.world and home.area then
 		local ok, res = pcall(function() return goToRankSpot() and action() end)
 		result = ok and res
-		log("action result", tostring(result))
 
 		local back = false
 		for _ = 1, 2 do
@@ -571,7 +533,6 @@ local function trip(action)
 			task.wait(0.3)
 			moveTo(home.cf, home.hidden) -- repeat in case the game corrected the position after loading
 		end
-		log("returned", tostring(back))
 	end
 
 	if wasIndex then _G.AutoIndexFarm = true end
@@ -579,10 +540,7 @@ local function trip(action)
 	return result
 end
 
---------------------------------------------------------------------------------
--- COOLDOWN CHECK
---------------------------------------------------------------------------------
--- возвращает, сколько секунд осталось (<= 0 можно собирать), или nil + причина
+-- returns seconds left (<= 0 means ready), or nil + reason
 local function timeLeft(kind)
 	local ok, res, why = pcall(function()
 		local save = Library.Save.Get()
@@ -612,9 +570,6 @@ _G.RankTimer = function()
 		.. " | VIP: " .. fmt("vip") .. (_G.AutoVipReward and "" or " (auto off)")
 end
 
---------------------------------------------------------------------------------
--- COLLECT
---------------------------------------------------------------------------------
 local nextTry = { rank = 0, vip = 0 }
 local fails = { rank = 0, vip = 0 }
 local STAMP = { rank = "RankTimer", vip = "VIPCooldown" }
@@ -624,7 +579,7 @@ local function redeem(kind)
 	if not r then return false end
 	local before = Library.Save.Get()[STAMP[kind]]
 	pcall(function() return r:InvokeServer() end)
-	-- проверяем по сохранению: таймер должен реально перезапуститься
+	-- confirm via save data: the timer must actually restart
 	local t0 = os.clock()
 	while os.clock() - t0 < 5 do
 		local save = Library.Save.Get()
@@ -637,19 +592,20 @@ end
 local function collect(kind)
 	if os.clock() < nextTry[kind] then return end
 	local left = timeLeft(kind)
-	if not left or left > -1 then return end -- ещё откатывается (+1 сек запас) или таймер не читается
+	if not left or left > -1 then return end -- still on cooldown (1s margin) or timer unreadable
 	if not getRemote(kind) then
 		nextTry[kind] = os.clock() + FIND_INTERVAL
 		return
 	end
 
 	local done
+	local af = _G.PetTools and _G.PetTools.AutoFarm
+	local epoch = _G.LegitTeleport and af and af.WalkEpoch and af.WalkEpoch()
 	if kind == "rank" then
 		if Library.Shared.IsTradingPlaza then return end
 		done = trip(function()
 			for n = 1, REDEEM_TRIES do
 				if redeem(kind) then return true end
-				log("redeem attempt failed", n)
 				task.wait(1)
 			end
 			return false
@@ -658,7 +614,9 @@ local function collect(kind)
 		done = redeem(kind)
 	end
 
-	if done then
+	if not done and kind == "rank" and epoch and af.WalkAborted(epoch) then
+		nextTry[kind] = os.clock() + FAIL_PAUSE -- cancelled by the user
+	elseif done then
 		fails[kind] = 0
 		nextTry[kind] = os.clock() + 5
 	else
@@ -683,17 +641,14 @@ state.thread = task.spawn(function()
 	end
 end)
 
--- test trigger: _G.TestRankTrip() = only go to the Rank Reward spot and back; TestRankTrip(true) also redeems
 _G.TestRankTrip = function(withRedeem)
 	if state.busy then return false, "trip already running" end
-	t_log = os.clock()
 	task.spawn(function()
 		local res = trip(function()
 			task.wait(2)
 			if withRedeem then return redeem("rank") end
 			return true
 		end)
-		log("TEST DONE, result", tostring(res))
 	end)
 	return true
 end
@@ -705,7 +660,7 @@ function state.Destroy()
 	destroyed = true
 	state.active = false
 	if sigConn then pcall(function() sigConn:Disconnect() end) end
-	-- во время поездки поток сам закончит возврат игрока и выйдет из цикла
+	-- during a trip the thread finishes returning the player, then exits on its own
 	if not state.busy and state.thread then pcall(task.cancel, state.thread) end
 	if env.__AutoRankRewardsRun == RUN_ID then
 		_G.AutoRankReward = false
