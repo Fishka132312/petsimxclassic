@@ -1,4 +1,4 @@
--- AutoRankRewards: авто-сбор Rank Rewards и VIP Rewards (Remote ищется сам).йй
+-- AutoRankRewards: авто-сбор Rank Rewards и VIP Rewards (Remote ищется сам).ййцйцйй
 -- Управляется GUI (petsimx.lua) через глобальные переменные (обе выключены изначально):
 --   _G.AutoRankReward = true/false  -- собирать Rank Reward каждый раз, когда откатился
 --   _G.AutoVipReward  = true/false  -- собирать VIP Reward каждый раз, когда откатился
@@ -452,7 +452,7 @@ end
 -- Ходьба и телепорт берутся из AutoFarm.lua (_G.PetTools.AutoFarm.LegitTeleport / LegitWalk).
 local function legitTrip(action)
 	local af = _G.PetTools and _G.PetTools.AutoFarm
-	if not (af and af.LegitTeleport and af.LegitWalk) then
+	if not (af and af.IsMoving and af.LegitWalk) then
 		warn("[RankTrip] Legit Collect needs the new AutoFarm.lua")
 		return false
 	end
@@ -490,11 +490,7 @@ local function legitTrip(action)
 		releaseSafe()
 
 		local area = savedSpot and savedSpot.area or RANK_AREA
-		local okTp, why = af.LegitTeleport(area, alive)
-		if not okTp then
-			log("legit teleport failed:", why)
-			return
-		end
+		if not teleport(area) then return end
 
 		local target
 		if savedSpot then
@@ -511,7 +507,7 @@ local function legitTrip(action)
 		log("action result", tostring(result))
 		task.wait(1)
 
-		local back = af.LegitTeleport(homeArea, alive)
+		local back = teleport(homeArea)
 		if back then
 			log("walk back", af.LegitWalk(pos, 3, 120, alive))
 		end
