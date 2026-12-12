@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).11111
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).11
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -2044,21 +2044,55 @@ do
 
 	-- ===== teleporter: only the game's teleport window, like a player =====
 	-- Open the window (left "Teleport" button) -> scroll to the area -> press it -> close the window.
+	-- A real mouse click, so the game handles its button in its own thread exactly as for a player.
+	-- (Firing the button's signal from the executor can leave the game's teleport script stuck.)
 	local function press(button)
-		if not button then return false end
-		if firesignal then
-			if pcall(firesignal, button.Activated) then return true end
+		if not (button and button:IsA("GuiObject")) then return false end
+		local okV, VIM = pcall(game.GetService, game, "VirtualInputManager")
+		if not okV or not VIM then return false end
+		local screen = button:FindFirstAncestorWhichIsA("ScreenGui")
+		local pos = button.AbsolutePosition + button.AbsoluteSize / 2
+		if screen and not screen.IgnoreGuiInset then
+			pos += game:GetService("GuiService"):GetGuiInset()
 		end
-		local fired = false
-		if getconnections then
-			local ok, conns = pcall(getconnections, button.Activated)
-			if ok and type(conns) == "table" then
-				for _, c in ipairs(conns) do
-					if pcall(function() c:Fire() end) then fired = true end
+
+		-- hide the script menus that cover this point, otherwise the click lands on them
+		local hidden = {}
+		pcall(function()
+			local host = gethui and gethui() or game:GetService("CoreGui")
+			for _, g in ipairs(host:GetChildren()) do
+				if g:IsA("ScreenGui") and g.Enabled and g.Name ~= "RobloxGui" then
+					local shift = g.IgnoreGuiInset and Vector2.zero or game:GetService("GuiService"):GetGuiInset()
+					for _, o in ipairs(g:GetDescendants()) do
+						if o:IsA("GuiObject") and o.Visible and (o.BackgroundTransparency < 1 or o:IsA("GuiButton")) then
+							local shown, parent = true, o.Parent
+							while parent and parent ~= g do
+								if parent:IsA("GuiObject") and not parent.Visible then shown = false break end
+								parent = parent.Parent
+							end
+							local tl = o.AbsolutePosition + shift
+							local br = tl + o.AbsoluteSize
+							if shown and pos.X >= tl.X and pos.X <= br.X and pos.Y >= tl.Y and pos.Y <= br.Y then
+								g.Enabled = false
+								hidden[#hidden + 1] = g
+								break
+							end
+						end
+					end
 				end
 			end
-		end
-		return fired
+		end)
+
+		local ok = pcall(function()
+			VIM:SendMouseMoveEvent(pos.X, pos.Y, game)
+			task.wait(0.05)
+			VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
+			task.wait(0.08)
+			VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
+			task.wait(0.05)
+		end)
+		for _, g in ipairs(hidden) do g.Enabled = true end
+		return ok
 	end
 
 	local function padPos(area)
@@ -2105,8 +2139,8 @@ do
 		if not gui.Gui.Enabled then
 			local tools = Library.GUI.Main and Library.GUI.Main.Left and Library.GUI.Main.Left.Tools
 			press(tools and tools:FindFirstChild("Teleport"))
-			task.wait(0.2)
-			if not gui.Gui.Enabled then gui.Gui.Enabled = true end
+			task.wait(0.3)
+			if not gui.Gui.Enabled then return false, "teleport window did not open" end
 		end
 		task.wait(0.4)
 
@@ -2127,15 +2161,13 @@ do
 				end
 				if not ok then err = "teleport did not happen" end
 			else
-				err = "firesignal/getconnections unavailable"
+				err = "VirtualInputManager unavailable"
 			end
 		end
 
 		task.wait(0.3)
 		if gui.Gui.Enabled then
 			press(gui.Close)
-			task.wait(0.2)
-			gui.Gui.Enabled = false
 		end
 		return ok, err
 	end
@@ -2309,11 +2341,11 @@ do
 		while alive() and (tonumber(v.OpeningEgg) or 0) > 0 and os.clock() - t0 < 20 do task.wait(0.05) end
 	end
 
-	-- returns "broke" (balance used up) | "failed" | "stopped"
+	-- returns "broke" (balance used up) | "timeout" | "failed" | "stopped"
 	local function openEggs(egg, want, center, alive, deadline)
 		local et = _G.EggTools
 		if not (et and et.OpenOnce) then return "failed" end
-		local fails = 0
+		local fails, lastError = 0, nil
 		while alive() do
 			if os.clock() >= deadline then return "timeout" end
 			local amount = pickAmount(egg, want)
@@ -2324,11 +2356,11 @@ do
 			if (fails > 0 and fails % 4 == 0) or tooFar then
 				walkTo(standPoint(center), 3, 12, alive)
 			end
-			LegitEgg.status = "Opening " .. egg .. " x" .. amount
+			LegitEgg.status = "Opening " .. egg .. " x" .. amount .. (lastError and (" | error: " .. lastError) or "")
 			local okCall, ok, msg = pcall(et.OpenOnce, egg, amount)
 			if not okCall then ok, msg = false, ok end
 			if ok then
-				fails = 0
+				fails, lastError = 0, nil
 				LegitEgg.opened += amount
 				waitEggAnim(alive)
 				task.wait(math.max(0, tonumber(CONFIG.LegitEggOpenDelay) or 0.1))
@@ -2337,9 +2369,12 @@ do
 				for _, w in ipairs(MONEY_WORDS) do
 					if text:find(w, 1, true) then return "broke" end
 				end
+				-- don't give up: keep trying until the open time ends, and show why it fails
 				fails += 1
-				if fails >= 12 then return "failed" end
-				task.wait(0.3)
+				lastError = tostring(msg or "no message")
+				if fails % 10 == 1 then warn("[LegitEgg] open failed: " .. lastError) end
+				LegitEgg.status = "Egg not opening | error: " .. lastError
+				task.wait(1)
 			end
 		end
 		return "stopped"
