@@ -1,7 +1,7 @@
 -- Auto Enchant: окно выбора петов и энчантов поверх настоящего инвентаря + панель в стиле игры; энчантит петов через remote "Enchant Pets".
 -- Открытие/закрытие: _G.AutoEnchantGui = true/false или _G.AutoEnchant.Open() / Close() / Toggle() / Stop() / IsOpen() / IsRunning().
 -- Энчант продолжается при закрытом окне и заканчивается только по Stop или когда все выбранные петы получили нужный энчант.
--- Start Enchant сначала проверяет, что игрок у Enchant машины; иначе env.__MachineTP.go("enchant") (нужен загруженный Auto/AutoCrafting.lua).we
+-- Start Enchant сначала проверяет, что игрок у Enchant машины; иначе env.__MachineTP.go("enchant") (нужен загруженный Auto/AutoCrafting.lua).
 -- Выбор петов и энчантов хранится в env.__AutoEnchantData и переживает повторный запуск.
 -- Повторный запуск гасит прошлую копию (RUN_ID). Закрытие GUI: env.PetsSignal вызывает api.Destroy (стоп энчанта, подъём из коробки, закрытие окна).
 local env = (getgenv and getgenv()) or _G
@@ -12,8 +12,8 @@ local KEY, DATA_KEY = "__AutoEnchant", "__AutoEnchantData"
 -- PANEL_WIDTH: ширина панели в пикселях эталонного окна инвентаря 574x287; CHUNK: ячеек петов за раз при прокрутке;
 -- SKIP_RARITIES: этих редкостей энчантить нельзя (как в игре).
 local MAX_AT_ONCE   = 3
-local ROLL_DELAY    = 2.5
-local LEGIT_ROLL_DELAY = 3
+local ROLL_DELAY    = 0.5
+local LEGIT_ROLL_DELAY = 6
 local MAX_FAILS     = 3
 local PANEL_WIDTH   = 232
 local CHUNK         = 72
@@ -633,7 +633,7 @@ end
 
 local function updateStartButton()
 	if not (ui.start and ui.startLbl) then return end
-	if S.enchanting then
+	if S.enchanting or S.travelling then
 		setBtnLook(ui.start, "red")
 		ui.startLbl.Text = "Stop"
 	else
@@ -992,7 +992,13 @@ local function enchantLoop()
 end
 
 local function onStart()
-	if S.travelling then setStatus("Teleporting to the Enchant Machine...", THEME.White) return end
+	if S.travelling then -- второе нажатие во время поездки к машине = отмена
+		S.travelId = (S.travelId or 0) + 1
+		S.travelling = false
+		updateStartButton()
+		setStatus("Stopped", THEME.White)
+		return
+	end
 	if S.enchanting then
 		stopEnchant("Stopped", THEME.White)
 		return
@@ -1017,14 +1023,23 @@ local function onStart()
 	end
 	confirmUntil = 0
 	S.travelling = true
+	S.travelId = (S.travelId or 0) + 1
+	local myId = S.travelId
+	updateStartButton()
 	task.spawn(function()
-		local ok, why = ensureAtEnchant()
-		S.travelling = false
-		if not S.alive then return end
-		if not ok then
-			setStatus("Can't reach the Enchant Machine: " .. tostring(why), THEME.Red)
-			return
+		-- ошибка при телепорте к машине не останавливает энчант: ждём и пробуем снова, пока не получится или не нажмут Stop
+		local ok, why
+		while S.alive and S.travelId == myId do
+			ok, why = ensureAtEnchant()
+			if ok or S.travelId ~= myId then break end
+			local wait = 5
+			setStatus("Can't reach the Enchant Machine: " .. tostring(why) .. ". Retrying in " .. wait .. "s...", THEME.Red)
+			local t0 = os.clock()
+			while S.alive and S.travelId == myId and os.clock() - t0 < wait do task.wait(0.2) end
 		end
+		if not S.alive or S.travelId ~= myId then return end
+		S.travelling = false
+		updateStartButton()
 		sinkAtEnchant()
 		enchantLoop()
 	end)
