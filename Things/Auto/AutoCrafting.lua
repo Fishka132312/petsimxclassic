@@ -1,4 +1,4 @@
--- AutoMachines: Golden + Rainbow + Dark Matter + Fuse + Auto Craft по числу петов в одном файле.ww
+-- AutoMachines: Golden + Rainbow + Dark Matter + Fuse + Auto Craft по числу петов в одном файле.meow
 -- Управляется GUI (petsimx.lua) через глобальные переменные и объекты состояния в getgenv():
 --   _G.AutoGoldenCraft / AutoGoldenPets(1-6)    -> env.__AutoGolden.goToMachine()
 --   _G.AutoRainbowCraft / AutoRainbowPets(1-6)  -> env.__AutoRainbow.goToMachine()
@@ -2177,6 +2177,50 @@ do
 		return nil
 	end
 
+	-- колечко у машины (площадка, на которой надо стоять): ищем среди частей модели и одноимённых объектов Interactive
+	local RING_WORDS = { "ring", "circle", "pad", "zone", "stand", "platform", "trigger", "touch", "spot", "hitbox", "radius", "region", "area", "aura", "glow" }
+	local ringWarned = {}
+	local function ringOf(kind, inst)
+		local roots = { inst }
+		local okMap, map = pcall(WC.GetMap)
+		local inter = okMap and typeof(map) == "Instance" and map:FindFirstChild("Interactive")
+		if inter then
+			for _, c in ipairs(inter:GetChildren()) do
+				if c ~= inst and matches(kind, c.Name) then roots[#roots + 1] = c end
+			end
+		end
+		local best, bs
+		local function consider(d)
+			if not d:IsA("BasePart") or math.max(d.Size.X, d.Size.Z) > 50 then return end
+			local n, sc = d.Name:lower(), 0
+			for _, w in ipairs(RING_WORDS) do
+				if n:find(w, 1, true) then sc += 3 break end
+			end
+			if d:FindFirstChildOfClass("TouchTransmitter") then sc += 2 end
+			if d.Size.Y <= 2 and math.max(d.Size.X, d.Size.Z) >= 6 then sc += 1 end
+			if d:IsA("Part") and d.Shape == Enum.PartType.Cylinder then sc += 1 end
+			if not d.CanCollide then sc += 1 end
+			if sc >= 3 and (not bs or sc > bs) then best, bs = d, sc end
+		end
+		for _, r in ipairs(roots) do
+			consider(r)
+			for _, d in ipairs(r:GetDescendants()) do consider(d) end
+		end
+		if not best and not ringWarned[kind] then
+			ringWarned[kind] = true
+			local names = {}
+			for _, r in ipairs(roots) do
+				for _, d in ipairs(r:GetDescendants()) do
+					if d:IsA("BasePart") and #names < 30 then
+						names[#names + 1] = string.format("%s(%s %.0fx%.0fx%.0f)", d.Name, d.ClassName, d.Size.X, d.Size.Y, d.Size.Z)
+					end
+				end
+			end
+			warn("[MachineTP] ring of the " .. kind .. " machine not found, parts: " .. table.concat(names, "; "))
+		end
+		return best
+	end
+
 	local function near(kind)
 		local inst = findInMap(kind)
 		local root = getRoot()
@@ -2234,11 +2278,12 @@ do
 	end
 
 	-- обычный режим: тп рядом с машиной (под неё, если включён Safe Teleport)
-	local function standNext(inst)
+	local function standNext(inst, kind)
 		local char = player.Character or player.CharacterAdded:Wait()
 		local root = char:WaitForChild("HumanoidRootPart")
 		pcall(function() player:RequestStreamAroundAsync(machinePos(inst)) end)
-		local stand = legitStandPoint(inst, SafeTP.real(root.Position))
+		local ring = ringOf(kind, inst)
+		local stand = ring and (ring.Position + Vector3.new(0, 3.5, 0)) or legitStandPoint(inst, SafeTP.real(root.Position))
 		local look = machinePos(inst)
 		char:PivotTo(SafeTP.dest(CFrame.lookAt(stand, Vector3.new(look.X, stand.Y, look.Z))))
 		stopVelocity(root)
@@ -2252,7 +2297,12 @@ do
 		local root = waitRoot(10)
 		if not root then return false, "character is not ready" end
 		local mpos = machinePos(inst)
-		if (root.Position - mpos).Magnitude <= MTP_NEAR then return true end
+		local ring = ringOf(kind, inst)
+		if ring then
+			if legitFlat(root.Position, ring.Position) <= 3 then return true end
+		elseif (root.Position - mpos).Magnitude <= MTP_NEAR then
+			return true
+		end
 		local best, bd = nearestAreaTo(curWorld(), mpos)
 		if best and bd and bd + 30 < (root.Position - mpos).Magnitude then
 			local ok, err = af.LegitTeleport(best, isBusy)
@@ -2260,9 +2310,14 @@ do
 			inst = findInMap(kind) or inst
 			root = waitRoot(10)
 			if not root then return false, "character is not ready" end
+			ring = ringOf(kind, inst)
 		end
 		pcall(function() player:RequestStreamAroundAsync(machinePos(inst)) end)
-		af.LegitWalk(legitStandPoint(inst, root.Position), 4, 120, isBusy)
+		if ring then
+			af.LegitWalk(ring.Position, 1.5, 120, isBusy) -- прямо в колечко
+		else
+			af.LegitWalk(legitStandPoint(inst, root.Position), 4, 120, isBusy)
+		end
 		root = getRoot()
 		if root and (root.Position - machinePos(inst)).Magnitude <= MTP_NEAR then return true end
 		return false, "could not walk to the machine"
@@ -2270,7 +2325,7 @@ do
 
 	local function arriveAt(kind, inst)
 		if legitTools() then return legitApproach(kind, inst) end
-		standNext(inst)
+		standNext(inst, kind)
 		return true
 	end
 
