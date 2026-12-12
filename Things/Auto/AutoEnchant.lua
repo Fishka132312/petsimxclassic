@@ -1,4 +1,4 @@
--- Auto Enchant: окно выбора петов и энчантов поверх настоящего инвентаря + панель в стиле игры; энчантит петов через remote "Enchant Pets".
+-- Auto Enchant: окно выбора петов и энчантов поверх настоящего инвентаря + панель в стиле игры; энчантит петов через remote "Enchant Pets".eqwewqewqe
 -- Открытие/закрытие: _G.AutoEnchantGui = true/false или _G.AutoEnchant.Open() / Close() / Toggle() / Stop() / IsOpen() / IsRunning().
 -- Энчант продолжается при закрытом окне и заканчивается только по Stop или когда все выбранные петы получили нужный энчант.
 -- Start Enchant сначала проверяет, что игрок у Enchant машины; иначе env.__MachineTP.go("enchant") (нужен загруженный Auto/AutoCrafting.lua).
@@ -12,8 +12,8 @@ local KEY, DATA_KEY = "__AutoEnchant", "__AutoEnchantData"
 -- PANEL_WIDTH: ширина панели в пикселях эталонного окна инвентаря 574x287; CHUNK: ячеек петов за раз при прокрутке;
 -- SKIP_RARITIES: этих редкостей энчантить нельзя (как в игре).
 local MAX_AT_ONCE   = 3
-local ROLL_DELAY    = 0.5
-local LEGIT_ROLL_DELAY = 4
+local ROLL_DELAY    = 2.5
+local LEGIT_ROLL_DELAY = 3
 local MAX_FAILS     = 3
 local PANEL_WIDTH   = 232
 local CHUNK         = 72
@@ -851,8 +851,14 @@ local function schedulePets()
 	end)
 end
 
+local function cancelTravel()
+	local tp = env.__MachineTP
+	if tp and tp.cancel then pcall(tp.cancel) end
+end
+
 local function stopEnchant(msg, color)
 	S.enchanting = false
+	cancelTravel()
 	S.active = {}
 	SafeTP.liftUp(function() return S.loopRunning end)
 	updateStartButton()
@@ -948,6 +954,7 @@ local function enchantLoopInner()
 			ok, res, msg = pcall(Library.Network.Invoke, "Enchant Pets", todo, true, wanted)
 		end
 		Library.Variables.UsingMachine = false
+		if not (S.alive and S.enchanting) then return end -- остановили во время энчанта: никуда не идём
 
 		if ok and res then
 			rolls += 1
@@ -995,6 +1002,7 @@ local function onStart()
 	if S.travelling then -- второе нажатие во время поездки к машине = отмена
 		S.travelId = (S.travelId or 0) + 1
 		S.travelling = false
+		cancelTravel()
 		updateStartButton()
 		setStatus("Stopped", THEME.White)
 		return
