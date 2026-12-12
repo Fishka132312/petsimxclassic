@@ -1,17 +1,19 @@
 -- Auto Enchant: окно выбора петов и энчантов поверх настоящего инвентаря + панель в стиле игры; энчантит петов через remote "Enchant Pets".
 -- Открытие/закрытие: _G.AutoEnchantGui = true/false или _G.AutoEnchant.Open() / Close() / Toggle() / Stop() / IsOpen() / IsRunning().
 -- Энчант продолжается при закрытом окне и заканчивается только по Stop или когда все выбранные петы получили нужный энчант.
--- Start Enchant сначала проверяет, что игрок у Enchant машины; иначе env.__MachineTP.go("enchant") (нужен загруженный Auto/MachineTP.lua).
+-- Start Enchant сначала проверяет, что игрок у Enchant машины; иначе env.__MachineTP.go("enchant") (нужен загруженный Auto/AutoCrafting.lua).we
 -- Выбор петов и энчантов хранится в env.__AutoEnchantData и переживает повторный запуск.
 -- Повторный запуск гасит прошлую копию (RUN_ID). Закрытие GUI: env.PetsSignal вызывает api.Destroy (стоп энчанта, подъём из коробки, закрытие окна).
 local env = (getgenv and getgenv()) or _G
 local KEY, DATA_KEY = "__AutoEnchant", "__AutoEnchantData"
 
+-- Legit Teleport (_G.LegitTeleport): один энчант раз в LEGIT_ROLL_DELAY сек (как у машин в AutoCrafting.lua).
 -- MAX_AT_ONCE: петов одновременно (в игре максимум 3); ROLL_DELAY: пауза после энчанта (сек); MAX_FAILS: неудач подряд до остановки;
 -- PANEL_WIDTH: ширина панели в пикселях эталонного окна инвентаря 574x287; CHUNK: ячеек петов за раз при прокрутке;
 -- SKIP_RARITIES: этих редкостей энчантить нельзя (как в игре).
 local MAX_AT_ONCE   = 3
 local ROLL_DELAY    = 2.5
+local LEGIT_ROLL_DELAY = 3
 local MAX_FAILS     = 3
 local PANEL_WIDTH   = 232
 local CHUNK         = 72
@@ -877,7 +879,7 @@ end
 
 local function ensureAtEnchant()
 	local tp = env.__MachineTP
-	if not tp then return false, "MachineTP.lua is not loaded" end
+	if not tp then return false, "AutoCrafting.lua is not loaded" end
 	if nearEnchant() then return true end
 	setStatus("Going to the Enchant Machine...", THEME.White)
 	return tp.go("enchant")
@@ -938,6 +940,7 @@ local function enchantLoopInner()
 		local todo = table.clone(S.active)
 		local wanted = table.clone(data.wanted)
 		local ok, res, msg
+		local tRoll = os.clock()
 		Library.Variables.UsingMachine = true
 		if remote then
 			ok, res, msg = pcall(function() return remote:InvokeServer(todo, true, wanted) end)
@@ -950,7 +953,11 @@ local function enchantLoopInner()
 			rolls += 1
 			fails, farTries = 0, 0
 			setStatus(string.format("Enchanting... rolls: %d", rolls), THEME.White)
-			task.wait(ROLL_DELAY)
+			if _G.LegitTeleport == true then
+				task.wait(math.max(0.1, LEGIT_ROLL_DELAY - (os.clock() - tRoll)))
+			else
+				task.wait(ROLL_DELAY)
+			end
 		elseif (env.__MachineTP and not nearEnchant()) and farTries < 3 then
 			farTries += 1
 			setStatus("Returning to the Enchant Machine...", THEME.White)
