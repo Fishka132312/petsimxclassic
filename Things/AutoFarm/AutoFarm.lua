@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).22
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -51,6 +51,14 @@ local CONFIG = {
 	RejectCooldown = 5,      -- sec a rejected coin is skipped
 	RejectMsgCooldown = 20,  -- same, if the server returned a text reason
 	MaxHitsPerTick = 150,    -- max FireServer calls per tick
+
+	-- LEGIT mode (AutoFarm.SetLegit(true)): only "Join Coin" is sent, one coin at a time with a human-like delay; no hit spam.
+	-- Hit remotes are used only as a fallback when a coin's Health has not dropped for LegitFallback seconds (0 = never).
+	LegitPetsPerCoin = 1,     -- pets sent per coin
+	LegitJoinExtra   = true,  -- idle pets join already taken coins
+	LegitClickDelay  = 0.4,   -- base delay between two coin requests (randomized +-20%)
+	LegitMode        = "Nearest", -- "Nearest" | "Biggest" | "Smallest"
+	LegitFallback    = 3,
 
 	-- ручная правка размера сундука, если авто-определение ошиблось.
 	-- Ключ = название монеты (с локацией или без, регистр не важен), значение = "Small" | "Medium" | "Large"
@@ -768,6 +776,28 @@ local lastHop = setmetatable({}, { __mode = "k" }) -- (устарело, ост�
 -- HOP: настоящая ротация. Пул монет с постоянными слотами; каждые HopTime сек ВСЕ петы одновременно сдвигаются на следующий слот.
 local Hop = { shift = 0, lastRotate = 0, lastForce = 0, petCoin = {}, slots = {}, origin = nil }
 
+-- Legit state and helpers: Legit.on switches Distribute/sendPets/hitAll to the legit behaviour.
+local Legit = { on = false }
+
+local function cfgMode()
+	if Legit.on then
+		local m = CONFIG.LegitMode
+		if m == "Biggest" or m == "Smallest" then return m end
+		return "Nearest"
+	end
+	return CONFIG.Mode
+end
+
+local function joinExtra()
+	if Legit.on then return CONFIG.LegitJoinExtra == true end
+	return CONFIG.JoinExtraPets
+end
+
+local function legitGap()
+	local base = math.max(0.05, tonumber(CONFIG.LegitClickDelay) or 0.4)
+	return base * (0.8 + math.random() * 0.4)
+end
+
 local function baseRadius()
 	if CONFIG.SearchRadius ~= "auto" then return CONFIG.SearchRadius end
 	if not Radius.current then
@@ -810,7 +840,7 @@ local function sendPets(coin, a, pets, isExtra)
 			end
 		end
 
-		if CONFIG.Mode == "Hop" and #acc > 0 then -- Hop: ответ мог прийти, когда пет уже ушёл дальше
+		if cfgMode() == "Hop" and #acc > 0 then -- Hop: ответ мог прийти, когда пет уже ушёл дальше
 			local fresh = {}
 			for _, id in ipairs(acc) do
 				if Hop.petCoin[id] == coin then fresh[#fresh + 1] = id end
@@ -828,7 +858,7 @@ local function sendPets(coin, a, pets, isExtra)
 				a.lastProgress = now
 				a.lastHealth = coin:GetAttribute("Health")
 			end
-			if CONFIG.InstantHit and assignments[coin] == a then -- сразу бьём, не ждём следующего тика hitAll
+			if CONFIG.InstantHit and not Legit.on and assignments[coin] == a then -- сразу бьём, не ждём следующего тика hitAll
 				for _, id in ipairs(acc) do netHit(a.id, id) end
 			end
 			local pos, origin = getPos(coin), getRootPos()
@@ -860,7 +890,10 @@ local function hitAll()
 	for coin, a in pairs(assignments) do
 		if a.accepted and coin.Parent then
 			local fire = false
-			if not a.started or Learn.needRepeat then
+			if Legit.on then
+				local fb = tonumber(CONFIG.LegitFallback) or 0
+				fire = fb > 0 and now - a.lastProgress > fb
+			elseif not a.started or Learn.needRepeat then
 				fire = true
 			elseif now - a.lastProgress > CONFIG.StallResume then
 				fire = true
@@ -886,7 +919,7 @@ local function hitAll()
 	if n == 0 then return end
 
 	local cap = math.max(1, tonumber(CONFIG.MaxHitsPerTick) or 100)
-	local reps = math.max(1, math.floor(tonumber(CONFIG.HitsPerPet) or 1))
+	local reps = Legit.on and 1 or math.max(1, math.floor(tonumber(CONFIG.HitsPerPet) or 1))
 	local start = hitCursor % n
 	local sent = 0
 	for _ = 1, reps do
@@ -924,7 +957,7 @@ local function trackProgress(coin, a, now)
 end
 
 function PetController.Distribute(locations)
-	if CONFIG.Mode == "Hop" then return end -- Hop живёт в PetController.HopStep
+	if cfgMode() == "Hop" then return end -- Hop живёт в PetController.HopStep
 	local pets = GetEquippedPets()
 	if #pets == 0 then return end
 
@@ -1015,7 +1048,7 @@ function PetController.Distribute(locations)
 	if probeRadius and not probed then Radius.lastProbe = now end
 
 	-- порядок монет по режиму
-	local mode = CONFIG.Mode
+	local mode = cfgMode()
 	if mode == "Biggest" or mode == "Smallest" then
 		for _, item in ipairs(targets) do
 			local hp = item.coin:GetAttribute("Health")
@@ -1033,8 +1066,17 @@ function PetController.Distribute(locations)
 	end
 
 	-- 3) pet <-> coin: for each coin (nearest first) take the closest free pet
-	local idx = 0
-	local perCoin = math.min(#pets, math.max(1, math.floor(tonumber(CONFIG.PetsPerCoin) or 1)))
+	local idx, legitT = 0, 0
+	local function nextDelay() -- fast: fixed SendDelay steps; legit: randomized human-like gaps
+		idx += 1
+		if Legit.on then
+			local d = legitT
+			legitT += legitGap()
+			return d
+		end
+		return (idx - 1) * CONFIG.SendDelay
+	end
+	local perCoin = math.min(#pets, math.max(1, math.floor(tonumber(Legit.on and CONFIG.LegitPetsPerCoin or CONFIG.PetsPerCoin) or 1)))
 	for _, item in ipairs(targets) do
 		if #free == 0 then break end
 		local group = {}
@@ -1062,14 +1104,13 @@ function PetController.Distribute(locations)
 		}
 		for _, pid in ipairs(group) do a.pending[pid] = true end -- FIX: занят с момента планирования, а не после SendDelay
 		assignments[coin] = a
-		idx += 1
-		task.delay((idx - 1) * CONFIG.SendDelay, function()
+		task.delay(nextDelay(), function()
 			if assignments[coin] == a then sendPets(coin, a, group, false) end
 		end)
 	end
 
 	-- 4) extra pets -> the "fattest" accepted coins
-	if CONFIG.JoinExtraPets and #free > 0 then
+	if joinExtra() and #free > 0 then
 		local cands = {}
 		for coin, a in pairs(assignments) do
 			if a.accepted and coin.Parent and (a.noExtraUntil or 0) < now then
@@ -1099,8 +1140,7 @@ function PetController.Distribute(locations)
 			end
 			for c, ids in pairs(batches) do
 				for _, pid in ipairs(ids) do c.a.pending[pid] = true end -- FIX
-				idx += 1
-				task.delay((idx - 1) * CONFIG.SendDelay, function()
+				task.delay(nextDelay(), function()
 					if assignments[c.coin] == c.a then sendPets(c.coin, c.a, ids, true) end
 				end)
 			end
@@ -1246,7 +1286,7 @@ local runId = 0
 
 -- общий вход "раздай петов заново": в Hop - форс-ротация без сдвига, в остальных режимах - обычная раздача
 local function redistribute(loc)
-	if CONFIG.Mode == "Hop" then
+	if cfgMode() == "Hop" then
 		PetController.HopStep(loc, true)
 	else
 		PetController.Distribute(loc)
@@ -1291,7 +1331,7 @@ function AutoFarm.Start(locations)
 	end
 	-- Hop: ротация по таймеру HopTime (каждый кадр проверяем, не пора ли)
 	table.insert(farmConnections, RunService.Heartbeat:Connect(function()
-		if CONFIG.Mode ~= "Hop" then return end
+		if cfgMode() ~= "Hop" then return end
 		pcall(PetController.HopStep, AutoFarm.Location)
 	end))
 	table.insert(farmConnections, CoinsFolder.ChildRemoved:Connect(function(c)
@@ -1350,6 +1390,15 @@ end
 
 function AutoFarm.SetLocation(locations)
 	AutoFarm.Location = locations
+end
+
+-- Legit flag survives Stop/Restart; call SetLegit before Start. Safe Farm always runs in fast mode.
+function AutoFarm.SetLegit(on)
+	Legit.on = on and true or false
+end
+
+function AutoFarm.IsLegit()
+	return Legit.on
 end
 
 -- то же самое, что выключить и включить чекбокс: сброс назначений и отказов, новые циклы.
@@ -1668,6 +1717,7 @@ function AutoFarm.SafeStart(locations)
 	Safe.Anchor, Safe.Loc = nil, nil
 
 	AutoFarm.Stop()
+	Legit.on = false
 	AutoFarm.Start(locations)
 
 	table.insert(Safe.Conns, RunService.Stepped:Connect(safeNoclip))
