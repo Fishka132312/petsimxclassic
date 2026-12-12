@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).55
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).11
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -2068,10 +2068,51 @@ do
 		return ok and res and true or false
 	end
 
+	-- Another world: let the game's own teleport load it (its Teleport function, then its area button handler).
+	local function changeWorld(area, world)
+		local function there()
+			local ok, w = pcall(Library.WorldCmds.Get)
+			return ok and w == world and padOf(area) ~= nil and not Library.Variables.Teleporting
+		end
+		local function waitThere(sec)
+			local t0 = os.clock()
+			while not there() and os.clock() - t0 < sec do task.wait(0.2) end
+			return there()
+		end
+		Library.Variables.Teleporting = false -- the game's function refuses while the flag is set
+
+		if getsenv then
+			for _, d in ipairs(LocalPlayer.PlayerScripts:GetDescendants()) do
+				if d.Name == "Teleport" and (d:IsA("LocalScript") or d:IsA("ModuleScript")) then
+					local ok, senv = pcall(getsenv, d)
+					if ok and type(senv) == "table" and type(senv.Teleport) == "function" then
+						local r = timed(40, senv.Teleport, area)
+						if not (r[1] and r[2]) then warn("[LegitEgg] game teleport: " .. tostring(r[3] or r[2])) end
+						if waitThere(5) then return true end
+						break
+					end
+				end
+			end
+		end
+
+		Library.Variables.Teleporting = false
+		local gui = Library.GUI and Library.GUI.Teleport
+		local btn = gui and gui.Holder and gui.Holder:FindFirstChild(area)
+		if btn and firesignal then
+			pcall(firesignal, btn.Activated)
+			if waitThere(25) then return true end
+		end
+		return false
+	end
+
 	local function doTeleport(area)
 		local WC = Library.WorldCmds
 		local a = Library.Directory.Areas[area]
-		if WC.Get() ~= a.world and not WC.Load(a.world) then return false, "world failed to load" end
+		if WC.Get() ~= a.world then
+			if changeWorld(area, a.world) then return true end
+			Library.Variables.Teleporting = true
+			if not WC.Load(a.world) then return false, "world failed to load" end
+		end
 		local pad = padOf(area)
 		if not pad then return false, "no teleport pad for the area" end
 		local hum, root = charParts()
