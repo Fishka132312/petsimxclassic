@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали q
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ыыыыыы
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -672,7 +672,7 @@ AutoFarmSection:Toggle({
 AutoFarmSection:Divider()
 
 do
-	local owned, prevNote = false, -1e9
+	local owned = false
 
 	local function releaseEggs()
 		local et = _G.EggTools
@@ -689,16 +689,33 @@ do
 		end)
 	end
 
+	local lastNote = {}
+	local function note(key, text)
+		if os.clock() - (lastNote[key] or -1e9) < 30 then return end
+		lastNote[key] = os.clock()
+		Library:Notification({ Title = "Eggs", Description = "AFK + TP (eggs): " .. text, Duration = 4 })
+	end
+
 	task.spawn(function()
 		while alive() do
 			task.wait(1)
-			pcall(function()
+			local okLoop, err = pcall(function()
+				local wanted = Library.Flags["FarmAfkTp"] and Library.Flags["PetsAutoFarm"]
 				local et, tools = _G.EggTools, _G.PetTools
-				if not (et and et.AutoOpen and et.SetHomeCF and tools and tools.AutoFarm) then return end
+				if not (et and et.AutoOpen and et.SetHomeCF and tools and tools.AutoFarm) then
+					if wanted then note("tools", "EggsOpen.lua / AutoFarm.lua not loaded or outdated") end
+					return
+				end
 				local auto, af = et.AutoOpen, tools.AutoFarm
 				local legit = af.IsLegit and af.IsLegit()
-				local want = Library.Flags["FarmAfkTp"] and Library.Flags["PetsAutoFarm"] and af.Enabled and not legit
+				local want = wanted and af.Enabled and not legit
 					and not Library.Flags["SafeFarm"] and not Library.Flags["AutoOpenEggs"]
+
+				if wanted and not owned then
+					if not af.Enabled then note("farm", "Pets Auto Farm is not running")
+					elseif Library.Flags["AutoOpenEggs"] then note("plain", "turn off Auto Open Eggs (Eggs tab), it has priority")
+					elseif Library.Flags["SafeFarm"] or legit then note("mode", "works only with Pets Auto Farm (Fast)") end
+				end
 
 				if owned then
 					if not auto.Enabled or not auto.Afk then -- stopped elsewhere or taken over by plain auto-open
@@ -718,14 +735,14 @@ do
 				if not want or auto.Enabled then return end
 				local egg = normalize(Library.Flags["EggSelected"])[1] or (et.GetLearnedEgg and et.GetLearnedEgg())
 				if not egg then
-					if os.clock() - prevNote > 30 then
-						prevNote = os.clock()
-						Library:Notification({ Title = "Eggs", Description = "AFK + TP (eggs): select an egg in the Eggs tab first", Duration = 4 })
-					end
+					note("egg", "select an egg in the Eggs tab first")
 					return
 				end
 				local anchor = af.GetAnchor and af.GetAnchor(af.Location)
-				if not anchor then return end -- coins of the location are not loaded yet
+				if not anchor then
+					note("anchor", "no coins of the selected location are loaded yet")
+					return
+				end
 				local amount = tonumber(normalize(Library.Flags["EggAmount"])[1]) or 1
 				_G.SafeTeleport = true
 				et.SetHomeCF(CFrame.new(anchor))
@@ -733,7 +750,12 @@ do
 				auto.Afk = true
 				auto.Start(egg, amount)
 				owned = auto.Enabled
+				if not owned then
+					auto.Afk = false
+					note("start", "could not start (egg not learned yet: open one egg by hand once)")
+				end
 			end)
+			if not okLoop then note("err", tostring(err)) end
 		end
 	end)
 end
