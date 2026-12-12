@@ -1,4 +1,4 @@
--- AutoMachines: Golden + Rainbow + Dark Matter + Fuse + Auto Craft по числу петов в одном файле.qje
+-- AutoMachines: Golden + Rainbow + Dark Matter + Fuse + Auto Craft по числу петов в одном файле.ww
 -- Управляется GUI (petsimx.lua) через глобальные переменные и объекты состояния в getgenv():
 --   _G.AutoGoldenCraft / AutoGoldenPets(1-6)    -> env.__AutoGolden.goToMachine()
 --   _G.AutoRainbowCraft / AutoRainbowPets(1-6)  -> env.__AutoRainbow.goToMachine()
@@ -2140,6 +2140,8 @@ local machineTP
 do
 	local MTP_NEAR, WAIT_MAP_SEC = 60, 12
 	local WORDS = { enchant = { "enchant" }, fuse = { "fuse" } }
+	-- в каком мире искать машину в первую очередь (часть имени мира), пока мир не запомнен: Enchant стоит в Fantasy, Fuse - в Town
+	local WORLD_HINT = { enchant = "fantasy", fuse = "town" }
 	local state = { active = true }
 	local function isBusy() return state.active end
 
@@ -2198,6 +2200,15 @@ do
 		local list, seen = {}, {}
 		local function add(w) if w and not seen[w] then seen[w] = true; list[#list + 1] = w end end
 		add(cache[kind])
+		local hint = WORLD_HINT[kind]
+		if hint then
+			local hinted = {}
+			for wn in pairs(Dir.Worlds) do
+				if tostring(wn):lower():find(hint, 1, true) then hinted[#hinted + 1] = wn end
+			end
+			table.sort(hinted, function(x, y) return tostring(x) < tostring(y) end)
+			for _, wn in ipairs(hinted) do add(wn) end
+		end
 		local ma = townArea()
 		add(ma and Dir.Areas[ma] and Dir.Areas[ma].world)
 		local rest = {}
