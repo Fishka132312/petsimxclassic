@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).12
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).55
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -1820,7 +1820,7 @@ local function safeGoTo(anchor)
 end
 
 local function safeNoclip()
-	if not (Safe.Enabled and Safe.Box) then return end
+	if not (Safe.Enabled and Safe.Box) or _G.RankTripBusy then return end
 	local ch = LocalPlayer.Character
 	if not ch then return end
 	for _, d in ipairs(ch:GetDescendants()) do
@@ -1832,6 +1832,7 @@ local function safeNoclip()
 end
 
 local function safeHold() -- каждый кадр: игрок не вылетает из коробки и не падает ниже пола
+	if _G.RankTripBusy then safeRelease() return end
 	safeNoclip()
 	local i = Safe.Info
 	local root = getRoot()
