@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали qййцц
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ц
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -888,7 +888,7 @@ local LegitEggToggle
 local syncLegitEgg
 LegitEggToggle = AutoFarmSection:Toggle({
 	Name = "Legit: farm + go to egg",
-	Tooltip = "Needs Legit Auto Farm. Farms coins; when you can afford enough opens of the egg selected in the Eggs tab, teleports to its area, walks to the egg and opens it until the coins run out, then teleports back to the farm location. Tune it in Farm Settings (Legit)",
+	Tooltip = "Needs Legit Auto Farm. Farms coins for the chosen time, then uses the teleporter to go to the area of the egg selected in the Eggs tab, walks to the egg and opens it for the chosen time (or until the coins run out), then uses the teleporter back to the first farm location. Tune it in Farm Settings (Legit)",
 	Flag = "LegitFarmEgg",
 	Default = false,
 	Callback = function(Value)
@@ -1316,11 +1316,11 @@ local LegitEggInfo = LegitSettings:Paragraph({
 
 LegitSettings:Slider({
 	Name = "Egg trip: farm time",
-	Tooltip = "Minimum seconds of farming before each egg trip",
+	Tooltip = "How long to farm coins in the first selected location between egg trips (1 minute to 1 hour)",
 	Flag = "LegitEggFarmTime",
-	Min = 5,
-	Max = 300,
-	Default = math.clamp(cfgDefault("LegitEggFarmTime", 15), 5, 300),
+	Min = 60,
+	Max = 3600,
+	Default = math.clamp(cfgDefault("LegitEggFarmTime", 300), 60, 3600),
 	Decimals = 1,
 	Suffix = " s",
 	Callback = function(Value)
@@ -1329,15 +1329,16 @@ LegitSettings:Slider({
 })
 
 LegitSettings:Slider({
-	Name = "Egg trip: min opens",
-	Tooltip = "The trip starts when your coins cover this many purchases of the selected egg (amount from the Eggs tab)",
-	Flag = "LegitEggMinOpens",
-	Min = 1,
-	Max = 100,
-	Default = math.clamp(cfgDefault("LegitEggMinOpens", 10), 1, 100),
+	Name = "Egg trip: open time",
+	Tooltip = "How long to open eggs per trip (1 minute to 10 hours). The trip ends earlier if the coins run out",
+	Flag = "LegitEggOpenTime",
+	Min = 60,
+	Max = 36000,
+	Default = math.clamp(cfgDefault("LegitEggOpenTime", 300), 60, 36000),
 	Decimals = 1,
+	Suffix = " s",
 	Callback = function(Value)
-		setCfg("LegitEggMinOpens", math.floor(Value))
+		setCfg("LegitEggOpenTime", Value)
 	end
 })
 
