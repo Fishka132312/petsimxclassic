@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ц
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали цйй
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -1498,6 +1498,9 @@ AutoEggToggle = EggSection:Toggle({
 		end
 	end
 })
+
+-- AutoFarm.lua (Legit: farm + go to egg) switches this toggle when it reaches the egg
+_G.SetAutoOpenEggs = function(on) AutoEggToggle:Set(on and true or false) end
 
 EggSection:Button({
 	Name = "Teleport to egg",
