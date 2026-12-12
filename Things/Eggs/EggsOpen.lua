@@ -1,23 +1,11 @@
---------------------------------------------------------------------------------цц
+--------------------------------------------------------------------------------
 -- CONFIG
 --------------------------------------------------------------------------------
 local CONFIG = {
 	TeleportDistance = 10, -- if teleport is on and you are farther than this from the egg, teleport to it
-	MaxFailures      = 5,  -- every N failures in a row -> a notification is shown (auto-open NEVER stops by itself)
-	FailDelay        = 1,  -- pause after a failed purchase
-	Parallel         = 3,    -- non-AFK: max purchase calls in flight at once (1 = old serial behaviour). The Delay slider = gap between sends
-	PipeCdWindow     = 2,    -- non-AFK: a refusal within this many sec after a success = server cooldown, not an error
-	PipeRefuseHold   = 0.05, -- non-AFK: pause after such a refusal
 	RescanInterval   = 15, -- how often to rescan eggs on the map
-	AfkAttempts      = 8,    -- AFK+TP: how many purchase attempts at the egg before giving up and going back
-	AfkRetryWait     = 0.05, -- AFK+TP: pause between attempts at the egg
-	AfkStartWait     = 1,    -- AFK+TP: max wait for the animation-start signal after a purchase
-	AfkMinCycle      = 0.35,  -- AFK+TP: minimum time of one full cycle (egg -> buy -> home). Needed with No Egg Animation, where the game's cooldown is ~0 and the teleports get too fast. Lower = faster
 	AfkCooldownMax   = 2,   -- AFK+TP: max wait for the egg-opening animation to finish
-	AfkHomeWait      = 0.35,  -- AFK+TP: minimum time to stand at Home after buying, before going to the egg again (on top of waiting for the animation). Lower = faster
 	AfkEggOffset     = Vector3.new(0, 3, 6), -- AFK+TP: where to stand relative to the egg center
-	AfkArriveWindow  = 0.3,  -- AFK+TP: how long (sec, + ping) to retry at the egg after arriving. After that a refusal = "cooldown not over" -> go Home right away
-	AfkCdMargin      = 0.1,  -- AFK+TP: safety margin added to the learned cooldown
 	AfkCdPrecision   = 0.15, -- AFK+TP: stop refining the cooldown when it is known this precisely
 	AfkSpamMax       = 15,   -- AFK+TP: if the server says "too fast", keep spamming at the egg for at most this many seconds (then go Home)
 	MoneyPoll        = 0.5,  -- how often (sec) to check the balance while waiting for money
@@ -616,7 +604,6 @@ local AutoOpen = {
 	Enabled = false,
 	Egg = nil,
 	Amount = 1,
-	Delay = 0.3,
 	Teleport = false,
 	WaitAnimation = false,
 	Afk = false,      -- AFK+TP: stand at Home, hop to the egg only for the purchase
@@ -801,34 +788,6 @@ end
 
 local RunService = game:GetService("RunService")
 
--- Wait while an animation is running (until its real end).
-local function waitAnimEnd(alive)
-	local t = os.clock()
-	while animActive() and alive() and os.clock() - t < CONFIG.AfkCooldownMax do
-		RunService.Heartbeat:Wait()
-	end
-end
-
--- After a successful purchase: wait for OUR animation to start, then (almost) to finish.
--- `startBefore` = startCount right before the purchase call.
--- Returns true if our animation actually started (= the purchase really went through).
-local function waitCooldown(startBefore, token)
-	local t = os.clock()
-	local function alive() return AutoOpen.Enabled and AutoOpen.Token == token end
-	local started = true
-	if signalsHooked then
-		while startCount <= startBefore and not isOpening()
-			and os.clock() - t < 1 and alive() do
-			RunService.Heartbeat:Wait()
-		end
-		started = (startCount > startBefore) or isOpening()
-	else
-		task.wait(0.15)
-	end
-	waitAnimEnd(alive)
-	return started
-end
-
 --------------------------------------------------------------------------------
 -- AFK+TP: LEARNING THE REAL PURCHASE COOLDOWN
 -- The end of the animation is NOT the end of the server cooldown, so the cooldown
@@ -852,20 +811,6 @@ local function cdGet(eggId, amount)
 		CdStore[key] = cd
 	end
 	return cd
-end
-
--- how many seconds after the last purchase to try again
-local function cdTarget(cd)
-	if not cd.last then return 0 end
-	local lo, up = cd.lower, cd.upper
-	if up then
-		if up - lo <= CONFIG.AfkCdPrecision then
-			return up + CONFIG.AfkCdMargin -- learned
-		end
-		return (lo + up) / 2 -- still refining: try in the middle
-	end
-	if lo <= 0 then return 0 end -- nothing known yet
-	return math.max(lo * 1.5, lo + 0.5) -- only refusals so far: try later
 end
 
 local function cdOnSuccess(cd, callTime)
@@ -989,21 +934,7 @@ local function afkOpenOnce(eggId, amount, token)
 		return false, "Character not ready"
 	end
 
-	-- 1) at Home: a previous animation still running? wait for it
-	if animActive() then
-		waitAnimEnd(alive)
-		if not alive() then return false, "stopped" end
-	end
-
-	-- 2) at Home: wait until the (learned) cooldown is over. Don't go to the egg too early.
 	local cd = cdGet(eggId, amount)
-	if cd.last then
-		local readyAt = cd.last + cdTarget(cd)
-		while os.clock() < readyAt and alive() do
-			task.wait(math.min(0.1, readyAt - os.clock()))
-		end
-		if not alive() then return false, "stopped" end
-	end
 
 	-- 2b) no money -> don't even go to the egg, just wait here
 	if affordable(eggId, amount) == false then
@@ -1023,17 +954,14 @@ local function afkOpenOnce(eggId, amount, token)
 	--    "not enough money"    -> go Home and wait for money (handled by the caller).
 	local ping = 0
 	pcall(function() ping = LocalPlayer:GetNetworkPing() end)
-	local cycleStart = os.clock()
 	env.__EggInCycle = true -- auto rank waits until we are back at Home
 	toEgg(center)
 
 	local ok, msg = false, "no attempt"
-	local startBefore = startCount
 	local callTime = os.clock()
 	local moneyRefused, lastIsCd = false, false
 	local deadline = os.clock() + CONFIG.AfkSpamMax
 	while true do
-		startBefore = startCount
 		callTime = os.clock()
 		local okCall, a, b = pcall(EggTools.OpenOnce, eggId, amount)
 		if okCall then ok, msg = a, b else ok, msg = false, tostring(a) end
@@ -1049,7 +977,7 @@ local function afkOpenOnce(eggId, amount, token)
 		if r and (SafeTP.real(r.Position) - center.Position).Magnitude > 12 then
 			toEgg(center) -- got pushed away / rubber-banded
 		end
-		task.wait(CONFIG.AfkRetryWait)
+		RunService.Heartbeat:Wait()
 		if blocked() then break end
 	end
 
@@ -1061,23 +989,9 @@ local function afkOpenOnce(eggId, amount, token)
 	-- 4) opened or no money (or gave up) -> go back to the spot
 	goHome()
 	env.__EggInCycle = false
-	local homeSince = os.clock()
-
-	if ok then
-		-- stand at Home until the animation is over
-		local started = waitCooldown(startBefore, token)
-		if not started and Captured.method == "FireServer" and signalsHooked then
-			-- FireServer can't report a refusal; no animation = the server refused
-			ok, msg = false, "no animation (refused)"
-		end
-	end
 
 	if ok then
 		cdOnSuccess(cd, callTime)
-		local homeRest = CONFIG.AfkHomeWait - (os.clock() - homeSince)
-		if homeRest > 0 and alive() then task.wait(homeRest) end
-		local rest = CONFIG.AfkMinCycle - (os.clock() - cycleStart)
-		if rest > 0 and alive() then task.wait(rest) end
 		return true, msg, false, false
 	end
 
@@ -1123,9 +1037,16 @@ function AutoOpen.Start(eggId, amount)
 		if not EggTools.IsLearned() then
 			pcall(EggTools.AutoLearn, AutoOpen.Egg)
 		end
-		local fails = 0
-		local pipe = { inflight = 0, lastSend = 0, lastOk = -1e9, holdUntil = 0, money = false }
+		local pipe = { money = false }
+		local lastNotify = 0
 		local function alive() return AutoOpen.Enabled and AutoOpen.Token == token end
+
+		local function failNotify(msg)
+			if os.clock() - lastNotify >= 5 then
+				lastNotify = os.clock()
+				notify("Error (still retrying): " .. tostring(msg))
+			end
+		end
 
 		-- One iteration of the loop. It is run under pcall below, so ANY error
 		-- inside it can't kill the auto-open thread.
@@ -1154,7 +1075,6 @@ function AutoOpen.Start(eggId, amount)
 					local rootPart = getRoot()
 					if rootPart then
 						rootPart.CFrame = SafeTP.dest(CFrame.new(center.Position + Vector3.new(0, 3, 6)))
-						task.wait(0.3)
 					end
 				end
 			end
@@ -1167,78 +1087,49 @@ function AutoOpen.Start(eggId, amount)
 			end
 
 			if not AutoOpen.Afk then
-				-- Pipelined purchases: a new call every AutoOpen.Delay, up to CONFIG.Parallel in flight (ping no longer adds to every cycle).
+				-- No delays: one purchase call is spawned every frame, nothing waits for the previous one.
 				if pipe.money then
 					pipe.money = false
-					fails = 0
 					waitForMoney(id, AutoOpen.Amount, token, false)
 					return
 				end
-				local hold = pipe.holdUntil - os.clock()
-				if hold > 0 then task.wait(hold) end
-				while pipe.inflight >= CONFIG.Parallel and alive() do RunService.Heartbeat:Wait() end
-				local gap = AutoOpen.Delay - (os.clock() - pipe.lastSend)
-				if gap > 0 then task.wait(gap) end
-				if not alive() then return end
-				pipe.lastSend = os.clock()
-				pipe.inflight += 1
 				local amountSent = AutoOpen.Amount
 				task.spawn(function()
 					local okCall, a, b = pcall(EggTools.OpenOnce, id, amountSent)
 					local ok, msg
 					if okCall then ok, msg = a, b else ok, msg = false, tostring(a) end
-					pipe.inflight -= 1
 					if not alive() then return end
-					local t = os.clock()
 					if ok then
-						pipe.lastOk = t
-						fails = 0
 						AutoOpen.Opened = AutoOpen.Opened + (tonumber(amountSent) or 1)
 					elseif isMoneyRefusal(msg, id, amountSent) then
 						pipe.money = true
-					elseif t - pipe.lastOk < CONFIG.PipeCdWindow then
-						pipe.holdUntil = t + CONFIG.PipeRefuseHold
-					else
-						fails = fails + 1
-						if fails % CONFIG.MaxFailures == 0 then
-							notify("Error (still retrying): " .. tostring(msg))
-						end
-						pipe.holdUntil = t + CONFIG.FailDelay
+					elseif not EggTools.IsLearned() then
+						failNotify(msg)
 					end
 				end)
-				if AutoOpen.Delay <= 0 then RunService.Heartbeat:Wait() end
+				RunService.Heartbeat:Wait()
 				return
 			end
 
 			local amountNow = AutoOpen.Amount
 			local ok, msg, isCd, isMoney = afkOpenOnce(id, amountNow, token)
 			if not ok and isMoney then
-				-- not enough currency: stand at the chosen spot until it accumulates (not a failure)
-				fails = 0
 				waitForMoney(id, amountNow, token, AutoOpen.Afk)
 			elseif ok then
-				fails = 0
 				AutoOpen.Opened = AutoOpen.Opened + (tonumber(amountNow) or 1)
-				task.wait(math.max(0.05, AutoOpen.Delay))
-			elseif isCd then
-				-- AFK+TP: cooldown simply wasn't over. Not an error: we are already at Home,
-				-- the next cycle waits there with the corrected cooldown.
-				task.wait(0.05)
+				RunService.Heartbeat:Wait()
+			elseif not isCd then
+				failNotify(msg)
+				RunService.Heartbeat:Wait()
 			else
-				-- Failure: NEVER stop auto-open. Just count it, notify once in a while and retry.
-				fails = fails + 1
-				if fails % CONFIG.MaxFailures == 0 then
-					notify("Error (still retrying): " .. tostring(msg))
-				end
-				task.wait(CONFIG.FailDelay)
+				RunService.Heartbeat:Wait()
 			end
 		end
 
 		while AutoOpen.Enabled and AutoOpen.Token == token do
 			local okStep, err = pcall(step)
 			if not okStep then
-				-- unexpected script error: wait and keep going
-				task.wait(CONFIG.FailDelay)
+				RunService.Heartbeat:Wait()
 			end
 		end
 		env.__EggInCycle = false
