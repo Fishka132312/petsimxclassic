@@ -1,16 +1,14 @@
--- Auto Enchant: окно выбора петов и энчантов поверх настоящего инвентаря + панель в стиле игры; энчантит петов через remote "Enchant Pets".eqwewqewqe
--- Открытие/закрытие: _G.AutoEnchantGui = true/false или _G.AutoEnchant.Open() / Close() / Toggle() / Stop() / IsOpen() / IsRunning().
--- Энчант продолжается при закрытом окне и заканчивается только по Stop или когда все выбранные петы получили нужный энчант.
--- Start Enchant сначала проверяет, что игрок у Enchant машины; иначе env.__MachineTP.go("enchant") (нужен загруженный Auto/AutoCrafting.lua).
--- Выбор петов и энчантов хранится в env.__AutoEnchantData и переживает повторный запуск.
--- Повторный запуск гасит прошлую копию (RUN_ID). Закрытие GUI: env.PetsSignal вызывает api.Destroy (стоп энчанта, подъём из коробки, закрытие окна).
+-- Auto Enchant: pet/enchant selection window over the real inventory; enchants via remote "Enchant Pets".
+-- API: _G.AutoEnchantGui = true/false, _G.AutoEnchant.Open/Close/Toggle/Stop/IsOpen/IsRunning().
+-- Enchanting continues with the window closed; ends on Stop or when every selected pet has a wanted enchant.
+-- Start requires being at the Enchant Machine, else env.__MachineTP.go("enchant") (needs AutoCrafting.lua loaded).
+-- Selection persists in env.__AutoEnchantData across re-runs.
+-- Re-running destroys the old copy (RUN_ID). env.PetsSignal calls api.Destroy on GUI close.
 local env = (getgenv and getgenv()) or _G
 local KEY, DATA_KEY = "__AutoEnchant", "__AutoEnchantData"
 
--- Legit Teleport (_G.LegitTeleport): один энчант раз в LEGIT_ROLL_DELAY сек (как у машин в AutoCrafting.lua).
--- MAX_AT_ONCE: петов одновременно (в игре максимум 3); ROLL_DELAY: пауза после энчанта (сек); MAX_FAILS: неудач подряд до остановки;
--- PANEL_WIDTH: ширина панели в пикселях эталонного окна инвентаря 574x287; CHUNK: ячеек петов за раз при прокрутке;
--- SKIP_RARITIES: этих редкостей энчантить нельзя (как в игре).
+-- LEGIT_ROLL_DELAY: seconds per enchant in Legit Teleport mode. MAX_AT_ONCE: game limit is 3.
+-- PANEL_WIDTH: pixels relative to the 574x287 inventory window. SKIP_RARITIES: cannot be enchanted (same as the game).
 local MAX_AT_ONCE   = 3
 local ROLL_DELAY    = 2.5
 local LEGIT_ROLL_DELAY = 3
@@ -36,9 +34,9 @@ local Library = require(RS:WaitForChild("Framework"):WaitForChild("Library"))
 while not Library.Loaded do RunService.Heartbeat:Wait() end
 if env.__AutoEnchantRun ~= RUN_ID then return end
 
--- Safe Teleport (_G.SafeTeleport, по умолчанию включён): телепорт скрипта через SafeTP.dest опускает игрока на DEPTH студов ниже цели,
--- внутрь невидимой закрытой коробки с ноуклипом; позиция зажимается внутри коробки каждый кадр. Если унесло далеко (респавн, смена мира) - ноуклип снимается.
--- Если сервер не принимает энчант на такой глубине - уменьшить DEPTH или задать _G.SafeTeleportDepth до запуска.
+-- Safe Teleport (_G.SafeTeleport, default on): SafeTP.dest puts the player DEPTH studs below the target in an invisible
+-- noclip box, clamped every frame; noclip is released if the player ends up far away (respawn, world change).
+-- If the server rejects enchants at that depth, lower DEPTH or set _G.SafeTeleportDepth before launch.
 local SafeTP = {
 	DEPTH = tonumber(_G.SafeTeleportDepth) or 30, SIZE = 16, HEIGHT = 12, THICK = 4, MAXBOXES = 8,
 	ORDER = {}, PARTS = {}, INFO = setmetatable({}, { __mode = "k" }), N = 0,
@@ -175,7 +173,7 @@ function SafeTP.standing(pos)
 	return false
 end
 
--- позиция над землёй (для расстояний до машины): если спрятан - поднимаем на DEPTH
+-- above-ground position (for machine distance): adds DEPTH if hidden
 function SafeTP.real(pos)
 	if SafeTP.on() and SafeTP.standing(pos) then
 		return pos + Vector3.new(0, SafeTP.DEPTH, 0)
@@ -274,7 +272,7 @@ do
 	SafeTP.conns = { c1, c2 }
 end
 
--- поднять игрока наверх (после Stop): ждёт busy() == false (до 5 с), снимает ноуклип, поднимает на DEPTH. Не под картой - ничего не делает
+-- lifts the player after Stop: waits for busy() == false (max 5s), releases noclip; no-op if not under the map
 function SafeTP.liftUp(busy)
 	if SafeTP.lifting then return end
 	SafeTP.lifting = true
@@ -296,7 +294,7 @@ end
 
 _G.AutoEnchantGui = false
 
--- data.pool: uid -> true (отмеченные петы), data.wanted: список названий нужных энчантов
+-- data.pool: uid -> true (selected pets); data.wanted: list of wanted enchant titles
 local data = env[DATA_KEY]
 if type(data) ~= "table" then
 	data = { pool = {}, wanted = {} }
@@ -305,7 +303,7 @@ end
 data.pool = data.pool or {}
 data.wanted = data.wanted or {}
 
--- состояние: active = uid в работе сейчас, done = получили нужный энчант за запуск, travelling = идёт телепорт к машине, cells/chips/visible = элементы GUI
+-- active = uids being enchanted, done = got a wanted enchant this run, travelling = teleport to machine in progress
 local S = {
 	alive = true,
 	open = false,
@@ -332,7 +330,6 @@ local S = {
 	emptyLbl = nil,
 }
 
--- цвета и картинки взяты из окон Inventory / EnchantPets игры
 local THEME = {
 	Stroke = Color3.fromRGB(28, 69, 82),
 	Accent = Color3.fromRGB(59, 177, 252),
@@ -408,7 +405,7 @@ local function dbgName(f)
 	return n
 end
 
--- помощник _remoteFunction(name) из upvalue-ов Network.Invoke отдаёт настоящий ремоут по имени и не проходит античит-проверку
+-- _remoteFunction(name), an upvalue of Network.Invoke, returns the real remote without the anticheat check
 local function findHelper(carrier, wantName)
 	if type(carrier) ~= "function" or not debug.getupvalues then return nil end
 	local okU, ups = pcall(debug.getupvalues, carrier)
@@ -432,7 +429,7 @@ local function safeResolve(helper, name)
 	return result
 end
 
--- запасной поиск: функция игры с константой UsingMachine и строкой со словом enchant среди констант
+-- fallback: game function with constant "UsingMachine" and a string containing "enchant"
 local function scanEnchant(helper)
 	if not getgc or not debug.getconstants then return nil end
 	local okG, funcs = pcall(getgc, false)
@@ -866,7 +863,7 @@ local function stopEnchant(msg, color)
 	refreshInfo()
 end
 
--- рядом с машиной: MachineTP.near("enchant") или мы спрятаны в своей коробке (она под машиной, на DEPTH ниже реальной позиции)
+-- at the machine: MachineTP.near("enchant") or hidden in our box (DEPTH below the real position)
 local function nearEnchant()
 	local tp = env.__MachineTP
 	if not tp then return false end
@@ -891,8 +888,8 @@ local function ensureAtEnchant()
 	return tp.go("enchant")
 end
 
--- цикл: 1) пет с нужным энчантом выходит из работы; 2) добор случайных из пула до MAX_AT_ONCE; 3) один энчант remote:InvokeServer(uids, true, wantedTitles).
--- Отошли от машины -> MachineTP.go и повтор (сбой не считается); MAX_FAILS сбоев подряд -> остановка.
+-- loop: 1) drop pets that got a wanted enchant; 2) refill randomly from pool up to MAX_AT_ONCE; 3) InvokeServer(uids, true, wantedTitles).
+-- Left the machine -> MachineTP.go and retry (not a failure); MAX_FAILS consecutive failures -> stop.
 local function enchantLoopInner()
 	S.enchanting = true
 	S.active, S.done, S.finished = {}, {}, 0
@@ -901,6 +898,8 @@ local function enchantLoopInner()
 	refreshInfo()
 
 	local fails, rolls, farTries = 0, 0, 0
+	local farm = _G.PetTools and _G.PetTools.AutoFarm
+	local startEpoch = farm and farm.WalkEpoch and farm.WalkEpoch()
 	while S.alive and S.enchanting do
 		local keep = {}
 		for _, uid in ipairs(S.active) do
@@ -954,7 +953,7 @@ local function enchantLoopInner()
 			ok, res, msg = pcall(Library.Network.Invoke, "Enchant Pets", todo, true, wanted)
 		end
 		Library.Variables.UsingMachine = false
-		if not (S.alive and S.enchanting) then return end -- остановили во время энчанта: никуда не идём
+		if not (S.alive and S.enchanting) then return end -- stopped during the roll: do not travel anywhere
 
 		if ok and res then
 			rolls += 1
@@ -967,8 +966,18 @@ local function enchantLoopInner()
 			end
 		elseif (env.__MachineTP and not nearEnchant()) and farTries < 3 then
 			farTries += 1
+			if startEpoch and farm.WalkEpoch() ~= startEpoch then -- the user went elsewhere: do not pull them back
+				stopEnchant("Stopped: the route was cancelled", THEME.White)
+				return
+			end
 			setStatus("Returning to the Enchant Machine...", THEME.White)
+			local af = _G.PetTools and _G.PetTools.AutoFarm
+			local epoch = af and af.WalkEpoch and af.WalkEpoch()
 			env.__MachineTP.go("enchant")
+			if epoch and af.WalkAborted(epoch) then
+				stopEnchant("Stopped: the route was cancelled", THEME.White)
+				return
+			end
 			task.wait(1)
 			sinkAtEnchant()
 		else
@@ -999,7 +1008,7 @@ local function enchantLoop()
 end
 
 local function onStart()
-	if S.travelling then -- второе нажатие во время поездки к машине = отмена
+	if S.travelling then -- second press while travelling = cancel
 		S.travelId = (S.travelId or 0) + 1
 		S.travelling = false
 		cancelTravel()
@@ -1034,12 +1043,19 @@ local function onStart()
 	S.travelId = (S.travelId or 0) + 1
 	local myId = S.travelId
 	updateStartButton()
+	local af = _G.PetTools and _G.PetTools.AutoFarm
+	if af and af.NewCommand then af.NewCommand() end
+	local epoch = af and af.WalkEpoch and af.WalkEpoch()
+	local function aborted() return epoch ~= nil and af.WalkAborted(epoch) end
 	task.spawn(function()
-		-- ошибка при телепорте к машине не останавливает энчант: ждём и пробуем снова, пока не получится или не нажмут Stop
+		-- a teleport error does not stop enchanting: retry until success or Stop
 		local ok, why
 		while S.alive and S.travelId == myId do
+			local t1 = os.clock()
+			while _G.RankTripBusy and not aborted() and os.clock() - t1 < 20 do task.wait(0.2) end -- let the cancelled trip finish
+			if aborted() then break end
 			ok, why = ensureAtEnchant()
-			if ok or S.travelId ~= myId then break end
+			if ok or S.travelId ~= myId or aborted() then break end
 			local wait = 5
 			setStatus("Can't reach the Enchant Machine: " .. tostring(why) .. ". Retrying in " .. wait .. "s...", THEME.Red)
 			local t0 = os.clock()
@@ -1048,12 +1064,16 @@ local function onStart()
 		if not S.alive or S.travelId ~= myId then return end
 		S.travelling = false
 		updateStartButton()
+		if not ok and aborted() then
+			setStatus("Stopped: the route was cancelled", THEME.White)
+			return
+		end
 		sinkAtEnchant()
 		enchantLoop()
 	end)
 end
 
--- панель рисуется в пикселях окна инвентаря 574x287 и масштабируется UIScale под него
+-- panel is laid out in 574x287 inventory pixels and scaled with UIScale
 local REF_H = 287
 local function buildPanel()
 	local guiOk, ignoreInset = pcall(function() return inv.Gui.IgnoreGuiInset end)
@@ -1268,7 +1288,7 @@ local function openGui()
 	end
 end
 
--- закрытие окна НЕ останавливает энчант: он идёт, пока не нажат Stop
+-- closing the window does NOT stop enchanting
 local function closeGui()
 	if not (S.open or S.scroll or S.gui) then return end
 	S.open = false
