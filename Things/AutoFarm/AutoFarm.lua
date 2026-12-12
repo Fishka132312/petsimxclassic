@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).11
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -68,7 +68,8 @@ local CONFIG = {
 	LegitEggStandDist     = 6,    -- studs from the egg center to stand at
 	LegitEggNearDist      = 60,   -- closer than this to the egg (or to selected coins on return) = no teleport needed
 	LegitEggWalkTimeout   = 120,  -- sec to walk to the egg
-	LegitEggOpenDelay     = 0.1,  -- extra pause after each egg animation
+	LegitEggLeaveDist     = 12,   -- studs to walk away from the egg when done
+	LegitEggLeaveWait     = 1.5,  -- sec to wait after walking away, before the teleport
 	LegitEggRetryCooldown = 60,   -- sec before another trip after a failed one
 
 	-- ручная правка размера сундука, если авто-определение ошиблось.
@@ -2404,6 +2405,22 @@ do
 
 			local r = openEggs(egg, want, center, alive, os.clock() + (tonumber(CONFIG.LegitEggOpenTime) or 300))
 			result = (r == "broke" or r == "timeout" or r == "stopped") and "ok" or "failed"
+
+			-- done: step away from the egg, wait, and only then teleport back
+			if r ~= "failed" and alive() then
+				LegitEgg.status = "Leaving the egg"
+				local t0 = os.clock()
+				while alive() and (tonumber(Library.Variables.OpeningEgg) or 0) > 0 and os.clock() - t0 < 10 do
+					task.wait(0.1)
+				end
+				local _, root = charParts()
+				if root then
+					local away = (root.Position - center.Position) * Vector3.new(1, 0, 1)
+					away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
+					walkTo(root.Position + away * (tonumber(CONFIG.LegitEggLeaveDist) or 12), 3, 6, alive)
+				end
+				task.wait(tonumber(CONFIG.LegitEggLeaveWait) or 1.5)
+			end
 		end)
 		if not ok then result = "failed" end
 
