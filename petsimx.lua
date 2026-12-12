@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали q
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали qйй
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -596,7 +596,7 @@ typeStable.add(getTypeItems())
 startListSync(CoinTypeDropdown, typeStable, function() return selectedTypes end, getTypeItems)
 
 local farmGuiReady = false -- true после загрузки GUI и конфига (до этого без уведомлений)
-local SafeFarmToggle -- создаётся ниже; Pets Auto Farm и Safe Farm включаются только по одному
+local AfkTpToggle, TpUnderToggle -- created below; AFK + TP (eggs) and TP under zone exclude each other
 local PetsFarmToggle
 local LegitFarmToggle
 local toggleSwitching = false -- защита от рекурсии, когда один тоггл сам выключает другой
@@ -617,16 +617,11 @@ PetsFarmToggle = AutoFarmSection:Toggle({
 		end
 
 		if Value then
-			-- Safe Farm включён -> выключаем его (вернёт игрока наверх), потом обычный фарм
+			-- leave the hidden state (TP under zone) before restarting the farm; the manager below hides the player again
 			if tools.AutoFarm.SafeStop then pcall(tools.AutoFarm.SafeStop) end
 			if not toggleSwitching and LegitFarmToggle and Library.Flags["LegitFarm"] then
 				toggleSwitching = true
 				pcall(function() LegitFarmToggle:Set(false) end)
-				toggleSwitching = false
-			end
-			if not toggleSwitching and SafeFarmToggle and Library.Flags["SafeFarm"] then
-				toggleSwitching = true
-				pcall(function() SafeFarmToggle:Set(false) end)
 				toggleSwitching = false
 			end
 			if #selectedLocations == 0 then
@@ -649,7 +644,9 @@ PetsFarmToggle = AutoFarmSection:Toggle({
 			if tools.AutoFarm.SetLegit then tools.AutoFarm.SetLegit(false) end
 			tools.AutoFarm.Start(selectedLocations)
 		else
-			if not (tools.AutoFarm.IsSafe and tools.AutoFarm.IsSafe()) and not (tools.AutoFarm.IsLegit and tools.AutoFarm.IsLegit()) then -- Safe Farm сам владеет фармом
+			if tools.AutoFarm.IsSafe and tools.AutoFarm.IsSafe() then
+				pcall(tools.AutoFarm.SafeStop) -- also stops the farm, lifts the player back up
+			elseif not (tools.AutoFarm.IsLegit and tools.AutoFarm.IsLegit()) then
 				tools.AutoFarm.Stop()
 			end
 		end
@@ -661,12 +658,32 @@ PetsFarmToggle = AutoFarmSection:Toggle({
 -- Home of the egg AFK+TP = the spot above the middle of the selected farm location (Safe Teleport is forced on while it runs,
 -- so you hide under that location and only hop to the egg for the purchase).
 -- Plain "Auto Open Eggs" (Eggs tab) has priority: while it is on, this does nothing.
-AutoFarmSection:Toggle({
+-- Mutually exclusive with TP under zone: turning one on turns the other off.
+AfkTpToggle = AutoFarmSection:Toggle({
 	Name = "AFK + TP (eggs)",
-	Tooltip = "Works only while Pets Auto Farm (Fast) is on. Opens the egg selected in the Eggs tab: you stay hidden under the farm location, hop to the egg only to buy, then return under the location. Not used if Auto Open Eggs (Eggs tab) is on",
+	Tooltip = "Works only while Pets Auto Farm (Fast) is on. Opens the egg selected in the Eggs tab: you stay hidden under the farm location, hop to the egg only to buy, then return under the location. Not used if Auto Open Eggs (Eggs tab) is on. Turns TP under zone off",
 	Flag = "FarmAfkTp",
 	Default = false,
-	Callback = function() end
+	Callback = function(Value)
+		if Value and TpUnderToggle and Library.Flags["FarmTpUnder"] then
+			pcall(function() TpUnderToggle:Set(false) end)
+		end
+	end
+})
+
+-- ===== TP UNDER ZONE WHILE PETS AUTO FARM (FAST) RUNS =====
+-- Hides the player under the selected farm location (AutoFarm.SafeStart: invisible closed box + noclip) while the fast farm runs.
+-- The manager loop below starts/stops it; the farm itself is owned by the Pets Auto Farm (Fast) toggle and its guard.
+TpUnderToggle = AutoFarmSection:Toggle({
+	Name = "TP under zone",
+	Tooltip = "Works only while Pets Auto Farm (Fast) is on. You are teleported under the selected farm location and hidden inside an invisible closed box (noclip). Turning it off brings you back up. Turns AFK + TP (eggs) off",
+	Flag = "FarmTpUnder",
+	Default = false,
+	Callback = function(Value)
+		if Value and AfkTpToggle and Library.Flags["FarmAfkTp"] then
+			pcall(function() AfkTpToggle:Set(false) end)
+		end
+	end
 })
 
 AutoFarmSection:Divider()
@@ -709,12 +726,13 @@ do
 				local auto, af = et.AutoOpen, tools.AutoFarm
 				local legit = af.IsLegit and af.IsLegit()
 				local want = wanted and af.Enabled and not legit
-					and not Library.Flags["SafeFarm"] and not Library.Flags["AutoOpenEggs"]
+					and not Library.Flags["FarmTpUnder"] and not Library.Flags["AutoOpenEggs"]
 
 				if wanted and not owned then
 					if not af.Enabled then note("farm", "Pets Auto Farm is not running")
 					elseif Library.Flags["AutoOpenEggs"] then note("plain", "turn off Auto Open Eggs (Eggs tab), it has priority")
-					elseif Library.Flags["SafeFarm"] or legit then note("mode", "works only with Pets Auto Farm (Fast)") end
+					elseif Library.Flags["FarmTpUnder"] then note("under", "turn off TP under zone")
+					elseif legit then note("mode", "works only with Pets Auto Farm (Fast)") end
 				end
 
 				if owned then
@@ -760,96 +778,38 @@ do
 	end)
 end
 
--- ===== SAFE AUTO FARM =====
--- То же, что Pets Auto Farm, но игрока телепортирует в выбранную локацию и прячет под землю (коробка + ноуклип).
--- Включил один из двух тогглов - второй выключается сам.
-SafeFarmToggle = AutoFarmSection:Toggle({
-	Name = "Safe Auto Farm",
-	Tooltip = "Pets farm like Pets Auto Farm, but you are teleported to the selected location and hidden under the ground inside an invisible closed box (noclip). Turning it on turns Pets Auto Farm off and vice versa. Turning it off brings you back up",
-	Flag = "SafeFarm",
-	Default = false,
-	Callback = function(Value)
-		local tools = _G.PetTools
-		if not (tools and tools.AutoFarm and tools.AutoFarm.SafeStart) then
-			if Value and farmGuiReady then
-				Library:Notification({
-					Title = "Pets Farm",
-					Description = "AutoFarm.lua is outdated (no Safe Farm). Update it on GitHub",
-					Duration = 5
-				})
-			end
-			return
-		end
-
-		if Value then
-			-- обычный автофарм выключаем
-			if not toggleSwitching and PetsFarmToggle and Library.Flags["PetsAutoFarm"] then
-				toggleSwitching = true
-				pcall(function() PetsFarmToggle:Set(false) end)
-				toggleSwitching = false
-			end
-			if not toggleSwitching and LegitFarmToggle and Library.Flags["LegitFarm"] then
-				toggleSwitching = true
-				pcall(function() LegitFarmToggle:Set(false) end)
-				toggleSwitching = false
-			end
-			if #selectedLocations == 0 then
-				selectedLocations = normalize(Library.Flags["FarmLocations"])
-			end
-			if #selectedLocations == 0 then
-				if farmGuiReady then
-					Library:Notification({
-						Title = "Pets Farm",
-						Description = "Select at least one location",
-						Duration = 3
-					})
-				end
-				return -- при загрузке конфига локации могут прийти позже: тогда подхватит страж ниже
-			end
-			tools.AutoFarm.Stop()
-			if tools.AutoFarm.SetCoinTypes then tools.AutoFarm.SetCoinTypes(selectedTypes) end
-			tools.AutoFarm.SafeStart(selectedLocations)
-		else
-			tools.AutoFarm.SafeStop()
-		end
-	end
-})
-
--- страж Safe Farm: чекбокс включён, а фарм не идёт (конфиг применился поздно, локации пришли поздно)
+-- ===== TP UNDER ZONE MANAGER =====
+-- Active only while TP under zone is on, Pets Auto Farm (Fast) is running and Legit is off.
+-- SafeStart restarts the farm once (Stop + Start) and keeps the player in the box; SafeStop lifts the player back up and
+-- stops the farm, after which the Pets Auto Farm guard below restarts it if its toggle is still on.
 task.spawn(function()
 	while alive() do
 		task.wait(1)
 		pcall(function()
-			if not Library.Flags["SafeFarm"] then return end
 			local tools = _G.PetTools
-			if not (tools and tools.AutoFarm and tools.AutoFarm.SafeStart) or (tools.AutoFarm.IsSafe and tools.AutoFarm.IsSafe()) then return end
-			if not toggleSwitching and LegitFarmToggle and Library.Flags["LegitFarm"] then
-				toggleSwitching = true
-				pcall(function() LegitFarmToggle:Set(false) end)
-				toggleSwitching = false
+			if not (tools and tools.AutoFarm and tools.AutoFarm.SafeStart and tools.AutoFarm.IsSafe) then return end
+			local af = tools.AutoFarm
+			if Library.Flags["FarmTpUnder"] and Library.Flags["FarmAfkTp"] and TpUnderToggle then
+				pcall(function() TpUnderToggle:Set(false) end) -- both loaded on from the config: AFK + TP (eggs) wins
 			end
-			if Library.Flags["PetsAutoFarm"] and PetsFarmToggle and not toggleSwitching then
-				toggleSwitching = true
-				pcall(function() PetsFarmToggle:Set(false) end)
-				toggleSwitching = false
+			local legit = af.IsLegit and af.IsLegit()
+			local want = Library.Flags["FarmTpUnder"] and not Library.Flags["FarmAfkTp"] and Library.Flags["PetsAutoFarm"]
+				and af.Enabled and not legit
+			if want and not af.IsSafe() then
+				local locs = af.Location
+				if not locs or #locs == 0 then locs = selectedLocations end
+				if #locs == 0 then return end
+				af.SafeStart(locs)
+			elseif not want and af.IsSafe() then
+				af.SafeStop()
 			end
-			local locs = normalize(Library.Flags["FarmLocations"])
-			if #locs == 0 then locs = selectedLocations end
-			if #locs == 0 then return end
-			selectedLocations = locs
-			local types = normalize(Library.Flags["FarmCoinTypes"])
-			if #types == 0 then types = selectedTypes end
-			selectedTypes = types
-			tools.AutoFarm.Stop()
-			if tools.AutoFarm.SetCoinTypes then tools.AutoFarm.SetCoinTypes(types) end
-			tools.AutoFarm.SafeStart(locs)
 		end)
 	end
 end)
 
 -- ===== LEGIT AUTO FARM =====
 -- Pets go to coins by Join Coin requests only (one coin at a time, human-like delays), no hit spam.
--- Coin Types and Farm Locations are shared with the other farms. Only one of the three farm toggles is on at a time.
+-- Coin Types and Farm Locations are shared with the other farms. Legit and Pets Auto Farm (Fast) are never on together.
 LegitFarmToggle = AutoFarmSection:Toggle({
 	Name = "Legit Auto Farm",
 	Tooltip = "Pets farm that looks like manual play: sends pets to the selected coin types in the selected locations with small delays between coins and no hit spam. Tune it in Farm Settings (Legit)",
@@ -873,11 +833,6 @@ LegitFarmToggle = AutoFarmSection:Toggle({
 			if not toggleSwitching and PetsFarmToggle and Library.Flags["PetsAutoFarm"] then
 				toggleSwitching = true
 				pcall(function() PetsFarmToggle:Set(false) end)
-				toggleSwitching = false
-			end
-			if not toggleSwitching and SafeFarmToggle and Library.Flags["SafeFarm"] then
-				toggleSwitching = true
-				pcall(function() SafeFarmToggle:Set(false) end)
 				toggleSwitching = false
 			end
 			if #selectedLocations == 0 then
@@ -911,7 +866,7 @@ task.spawn(function()
 		task.wait(1)
 		pcall(function()
 			if not Library.Flags["LegitFarm"] then return end
-			if Library.Flags["SafeFarm"] or Library.Flags["PetsAutoFarm"] then return end
+			if Library.Flags["PetsAutoFarm"] then return end
 			local tools = _G.PetTools
 			if not (tools and tools.AutoFarm and tools.AutoFarm.SetLegit) or tools.AutoFarm.Enabled then return end
 			local locs = normalize(Library.Flags["FarmLocations"])
@@ -940,7 +895,6 @@ task.spawn(function()
 		task.wait(1)
 		pcall(function()
 			if not Library.Flags["PetsAutoFarm"] then return end
-			if Library.Flags["SafeFarm"] then return end -- работает Safe Farm
 			local tools = _G.PetTools
 			if not (tools and tools.AutoFarm) or tools.AutoFarm.Enabled then return end
 			local locs = normalize(Library.Flags["FarmLocations"])
