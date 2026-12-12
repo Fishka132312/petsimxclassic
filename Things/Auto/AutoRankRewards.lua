@@ -448,10 +448,99 @@ local function pauseIndex()
 	return true
 end
 
+-- LEGIT (_G.LegitRankCollect): телепорт игры -> пешком к сундуку -> action -> телепорт назад -> пешком на то же место.
+-- Ходьба и телепорт берутся из AutoFarm.lua (_G.PetTools.AutoFarm.LegitTeleport / LegitWalk).
+local function legitTrip(action)
+	local af = _G.PetTools and _G.PetTools.AutoFarm
+	if not (af and af.LegitTeleport and af.LegitWalk) then
+		warn("[RankTrip] Legit Collect needs the new AutoFarm.lua")
+		return false
+	end
+	local function alive() return state.active end
+
+	-- ждём, пока фарм к яйцу дойдёт/телепортируется (открытие яиц прерывать можно)
+	local t0 = os.clock()
+	while af.IsMoving() and os.clock() - t0 < 180 do task.wait(0.3) end
+	if af.IsMoving() then return false end
+
+	_G.RankTripBusy = true -- legit фарм и яйца встают на паузу
+	local wasAuto, egg, amount = false, nil, nil
+	local result = false
+	local ok, err = pcall(function()
+		task.wait(1)
+		local auto = _G.EggTools and _G.EggTools.AutoOpen
+		if auto and auto.Enabled then -- Auto Open Eggs включён вручную
+			wasAuto, egg, amount = true, auto.Egg, auto.Amount
+			if _G.SetAutoOpenEggs then pcall(_G.SetAutoOpenEggs, false) end
+			task.wait(0.3)
+			if auto.Enabled then auto.Stop() end
+		end
+		local w0 = os.clock()
+		while (Library.Variables.Teleporting or (Library.Variables.OpeningEgg or 0) > 0
+			or Library.Variables.UsingMachine) and os.clock() - w0 < 12 do
+			task.wait(0.1)
+		end
+
+		local root = getRoot()
+		if not root then return end
+		local S = safeTP()
+		local pos = S and S.real(root.Position) or root.Position
+		local homeArea = nearestArea()
+		if not homeArea then return end
+		releaseSafe()
+
+		local area = savedSpot and savedSpot.area or RANK_AREA
+		local okTp, why = af.LegitTeleport(area, alive)
+		if not okTp then
+			log("legit teleport failed:", why)
+			return
+		end
+
+		local target
+		if savedSpot then
+			target = CFrame.new(table.unpack(savedSpot.cf)).Position
+		else
+			local obj = findRankObject()
+			if obj then target = obj:IsA("Model") and obj:GetPivot().Position or obj.Position end
+		end
+		if target then
+			log("walk to the reward", af.LegitWalk(target, 6, 60, alive))
+		end
+		task.wait(1)
+		result = action()
+		log("action result", tostring(result))
+		task.wait(1)
+
+		local back = af.LegitTeleport(homeArea, alive)
+		if back then
+			log("walk back", af.LegitWalk(pos, 3, 120, alive))
+		end
+		log("returned", tostring(back))
+	end)
+	if not ok then warn("[RankTrip] " .. tostring(err)) end
+
+	if wasAuto and state.active then
+		if _G.SetAutoOpenEggs then
+			pcall(_G.SetAutoOpenEggs, true)
+			task.wait(0.3)
+		end
+		local auto = _G.EggTools and _G.EggTools.AutoOpen
+		if auto and not auto.Enabled then auto.Start(egg, amount) end
+	end
+	_G.RankTripBusy = false
+	return result
+end
+
 -- запомнить место -> съездить -> выполнить action -> вернуться (возврат выполняется в любом случае)
 local function trip(action)
 	state.busy = true
 	local wasIndex = pauseIndex()
+	if _G.LegitRankCollect then
+		local res = legitTrip(action)
+		if wasIndex then _G.AutoIndexFarm = true end
+		state.busy = false
+		return res
+	end
 	local t0 = os.clock()
 	while (Library.Variables.Teleporting or (Library.Variables.OpeningEgg or 0) > 0
 		or Library.Variables.UsingMachine or env.__EggInCycle) and os.clock() - t0 < 12 do
@@ -625,6 +714,8 @@ function state.Destroy()
 	if env.__AutoRankRewardsRun == RUN_ID then
 		_G.AutoRankReward = false
 		_G.AutoVipReward = false
+		_G.LegitRankCollect = nil
+		_G.RankTripBusy = nil
 		if _G.SetRankSpot == setRankSpot then _G.SetRankSpot = nil end
 		_G.RankTimer = nil
 		_G.TestRankTrip = nil
