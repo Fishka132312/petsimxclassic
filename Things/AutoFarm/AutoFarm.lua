@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).1122
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).11111
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -2193,9 +2193,42 @@ do
 		return Vector3.new(p.X, y, p.Z)
 	end
 
-	-- Walks with Humanoid:MoveTo along a computed path; jumps on Jump waypoints and whenever the character stops making progress.
+	-- Jump only from the ground, so it never turns into a mid-air jump.
+	local function jump(hum)
+		if hum.FloorMaterial == Enum.Material.Air then return end
+		hum.Jump = true
+		pcall(hum.ChangeState, hum, Enum.HumanoidStateType.Jumping)
+	end
+
+	-- Is there a solid object right in front of the legs on the way to "goal"?
+	local function blocked(hum, root, goal)
+		local dir = (goal - root.Position) * Vector3.new(1, 0, 1)
+		if dir.Magnitude < 1 then return false end
+		dir = dir.Unit
+		local ignore = { LocalPlayer.Character, CoinsFolder }
+		if PetsFolder then ignore[#ignore + 1] = PetsFolder end
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = ignore
+		params.RespectCanCollide = true
+		local feet = root.Position.Y - (hum.HipHeight + root.Size.Y / 2)
+		local side = Vector3.new(-dir.Z, 0, dir.X) * 0.9
+		for _, height in ipairs({ 0.6, 2 }) do
+			local from = Vector3.new(root.Position.X, feet + height, root.Position.Z)
+			for _, offset in ipairs({ Vector3.zero, side, -side }) do
+				local hit = Workspace:Raycast(from + offset, dir * 4, params)
+				-- a sloped surface is walkable, only steep ones need a jump
+				if hit and hit.Normal.Y < 0.6 then return true end
+			end
+		end
+		return false
+	end
+
+	-- Walks with Humanoid:MoveTo along a computed path. Jumps on Jump waypoints, in front of obstacles and when
+	-- progress stalls; if jumping doesn't help, steps aside and builds a new path.
 	local function walkTo(target, stop, timeout, alive)
 		local t0 = os.clock()
+		local stalls, sideSign = 0, 1
 		while alive() and os.clock() - t0 < timeout do
 			local hum, root = charParts()
 			if not hum then return false end
@@ -2213,9 +2246,10 @@ do
 			local replan = false
 			for i = first, #points do
 				local wp = points[i]
-				if wp.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+				if wp.Action == Enum.PathWaypointAction.Jump then jump(hum) end
 				hum:MoveTo(wp.Position)
-				local s, lastPos, lastMove = os.clock(), root.Position, os.clock()
+				local s = os.clock()
+				local checkPos, checkAt, lastJump = root.Position, os.clock(), 0
 				while alive() and os.clock() - t0 < timeout do
 					RunService.Heartbeat:Wait()
 					local h2, r2 = charParts()
@@ -2227,13 +2261,36 @@ do
 					end
 					if flat(root.Position, wp.Position) <= 3 then break end
 					local now = os.clock()
-					if (root.Position - lastPos).Magnitude > 0.5 then
-						lastPos, lastMove = root.Position, now
-					elseif now - lastMove > 0.6 then
-						hum.Jump = true
-						lastMove = now
+					if now - lastJump > 0.45 and blocked(hum, root, wp.Position) then
+						jump(hum)
+						lastJump = now
 					end
-					if now - s > 3 then replan = true break end
+					-- less than 40% of the normal speed (horizontal only, jumping in place doesn't count) = stuck
+					if now - checkAt >= 0.4 then
+						if flat(root.Position, checkPos) < hum.WalkSpeed * (now - checkAt) * 0.4 then
+							stalls += 1
+							jump(hum)
+							lastJump = now
+						else
+							stalls = 0
+						end
+						checkPos, checkAt = root.Position, now
+					end
+					if stalls >= 3 then
+						local dir = (wp.Position - root.Position) * Vector3.new(1, 0, 1)
+						if dir.Magnitude > 0.1 then
+							dir = dir.Unit
+							local aside = Vector3.new(-dir.Z, 0, dir.X) * sideSign
+							hum:MoveTo(root.Position + aside * 8 - dir * 2)
+							jump(hum)
+							task.wait(0.6)
+						end
+						sideSign = -sideSign
+						stalls = 0
+						replan = true
+						break
+					end
+					if now - s > 4 then replan = true break end
 				end
 				if replan or not alive() then break end
 			end
