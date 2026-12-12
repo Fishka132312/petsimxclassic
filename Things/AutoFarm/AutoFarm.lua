@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).22
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -52,9 +52,10 @@ local CONFIG = {
 	RejectMsgCooldown = 20,  -- same, if the server returned a text reason
 	MaxHitsPerTick = 150,    -- max FireServer calls per tick
 
-	-- LEGIT mode (AutoFarm.SetLegit(true)): only "Join Coin" is sent, one coin at a time with a human-like delay; no hit spam.
-	-- Hit remotes are used only as a fallback when a coin's Health has not dropped for LegitFallback seconds (0 = never).
-	LegitPetsPerCoin = 1,     -- pets sent per coin
+	-- LEGIT mode (AutoFarm.SetLegit(true)): coins are selected through the game's own click logic (Signal "Select Coin"),
+	-- so pets run to the coin and hit it themselves. One coin request at a time with a human-like delay.
+	-- Hit remotes are only a fallback when a coin's Health has not dropped for LegitFallback seconds (0 = never).
+	LegitPetsPerCoin = 1,     -- pets sent per coin (ignored if the game setting PetsControl is group select: then one click = all pets)
 	LegitJoinExtra   = true,  -- idle pets join already taken coins
 	LegitClickDelay  = 0.4,   -- base delay between two coin requests (randomized +-20%)
 	LegitMode        = "Nearest", -- "Nearest" | "Biggest" | "Smallest"
@@ -776,8 +777,8 @@ local lastHop = setmetatable({}, { __mode = "k" }) -- (устарело, ост�
 -- HOP: настоящая ротация. Пул монет с постоянными слотами; каждые HopTime сек ВСЕ петы одновременно сдвигаются на следующий слот.
 local Hop = { shift = 0, lastRotate = 0, lastForce = 0, petCoin = {}, slots = {}, origin = nil }
 
--- Legit state and helpers: Legit.on switches Distribute/sendPets/hitAll to the legit behaviour.
-local Legit = { on = false }
+-- Legit state: requested[coinId] = time of the last click we made; hooked = Join Coin calls can be observed.
+local Legit = { on = false, requested = {}, nextAt = 0, hooked = (hookmetamethod and getnamecallmethod and newcclosure and checkcaller) ~= nil }
 
 local function cfgMode()
 	if Legit.on then
@@ -786,11 +787,6 @@ local function cfgMode()
 		return "Nearest"
 	end
 	return CONFIG.Mode
-end
-
-local function joinExtra()
-	if Legit.on then return CONFIG.LegitJoinExtra == true end
-	return CONFIG.JoinExtraPets
 end
 
 local function legitGap()
@@ -840,7 +836,7 @@ local function sendPets(coin, a, pets, isExtra)
 			end
 		end
 
-		if cfgMode() == "Hop" and #acc > 0 then -- Hop: ответ мог прийти, когда пет уже ушёл дальше
+		if CONFIG.Mode == "Hop" and #acc > 0 then -- Hop: ответ мог прийти, когда пет уже ушёл дальше
 			local fresh = {}
 			for _, id in ipairs(acc) do
 				if Hop.petCoin[id] == coin then fresh[#fresh + 1] = id end
@@ -858,7 +854,7 @@ local function sendPets(coin, a, pets, isExtra)
 				a.lastProgress = now
 				a.lastHealth = coin:GetAttribute("Health")
 			end
-			if CONFIG.InstantHit and not Legit.on and assignments[coin] == a then -- сразу бьём, не ждём следующего тика hitAll
+			if CONFIG.InstantHit and assignments[coin] == a then -- сразу бьём, не ждём следующего тика hitAll
 				for _, id in ipairs(acc) do netHit(a.id, id) end
 			end
 			local pos, origin = getPos(coin), getRootPos()
@@ -942,6 +938,8 @@ local PetController = {}
 function PetController.Reset()
 	assignments = {}
 	table.clear(manualPets)
+	table.clear(Legit.requested)
+	Legit.nextAt = 0
 	Hop.shift, Hop.lastRotate, Hop.lastForce, Hop.petCoin, Hop.slots, Hop.origin = 0, 0, 0, {}, {}, nil
 end
 
@@ -957,7 +955,8 @@ local function trackProgress(coin, a, now)
 end
 
 function PetController.Distribute(locations)
-	if cfgMode() == "Hop" then return end -- Hop живёт в PetController.HopStep
+	if Legit.on then return PetController.LegitStep(locations) end
+	if CONFIG.Mode == "Hop" then return end -- Hop живёт в PetController.HopStep
 	local pets = GetEquippedPets()
 	if #pets == 0 then return end
 
@@ -1048,7 +1047,7 @@ function PetController.Distribute(locations)
 	if probeRadius and not probed then Radius.lastProbe = now end
 
 	-- порядок монет по режиму
-	local mode = cfgMode()
+	local mode = CONFIG.Mode
 	if mode == "Biggest" or mode == "Smallest" then
 		for _, item in ipairs(targets) do
 			local hp = item.coin:GetAttribute("Health")
@@ -1066,17 +1065,8 @@ function PetController.Distribute(locations)
 	end
 
 	-- 3) pet <-> coin: for each coin (nearest first) take the closest free pet
-	local idx, legitT = 0, 0
-	local function nextDelay() -- fast: fixed SendDelay steps; legit: randomized human-like gaps
-		idx += 1
-		if Legit.on then
-			local d = legitT
-			legitT += legitGap()
-			return d
-		end
-		return (idx - 1) * CONFIG.SendDelay
-	end
-	local perCoin = math.min(#pets, math.max(1, math.floor(tonumber(Legit.on and CONFIG.LegitPetsPerCoin or CONFIG.PetsPerCoin) or 1)))
+	local idx = 0
+	local perCoin = math.min(#pets, math.max(1, math.floor(tonumber(CONFIG.PetsPerCoin) or 1)))
 	for _, item in ipairs(targets) do
 		if #free == 0 then break end
 		local group = {}
@@ -1104,13 +1094,14 @@ function PetController.Distribute(locations)
 		}
 		for _, pid in ipairs(group) do a.pending[pid] = true end -- FIX: занят с момента планирования, а не после SendDelay
 		assignments[coin] = a
-		task.delay(nextDelay(), function()
+		idx += 1
+		task.delay((idx - 1) * CONFIG.SendDelay, function()
 			if assignments[coin] == a then sendPets(coin, a, group, false) end
 		end)
 	end
 
 	-- 4) extra pets -> the "fattest" accepted coins
-	if joinExtra() and #free > 0 then
+	if CONFIG.JoinExtraPets and #free > 0 then
 		local cands = {}
 		for coin, a in pairs(assignments) do
 			if a.accepted and coin.Parent and (a.noExtraUntil or 0) < now then
@@ -1140,12 +1131,144 @@ function PetController.Distribute(locations)
 			end
 			for c, ids in pairs(batches) do
 				for _, pid in ipairs(ids) do c.a.pending[pid] = true end -- FIX
-				task.delay(nextDelay(), function()
+				idx += 1
+				task.delay((idx - 1) * CONFIG.SendDelay, function()
 					if assignments[c.coin] == c.a then sendPets(c.coin, c.a, ids, true) end
 				end)
 			end
 		end
 	end
+end
+
+-- LEGIT step: the game's own click logic does the work. Signal "Select Coin" makes the game call Join Coin itself,
+-- set the pet's local target (so pets really run to the coin) and send Farm Coin when they arrive.
+-- Our hook (OnManualJoin) sees those Join Coin calls and records which pets went to which coin.
+-- One coin request per step, spaced by legitGap(). Never click a coin when all pets already sit on it (the game would toggle them off).
+local function legitPerClick(total)
+	local ok, v = pcall(function() return Library.Save.Get().Settings.PetsControl end)
+	if ok and v == 2 then return total end -- group-select setting: one click sends every pet
+	return 1
+end
+
+function PetController.LegitStep(locations)
+	if not (Library and Library.Signal and Library.Signal.Fire) then return end
+	local pets = GetEquippedPets()
+	local total = #pets
+	if total == 0 then return end
+	local origin = getRootPos()
+	if not origin then return end
+
+	local filter = makeFilter(locations)
+	local now = os.clock()
+	local used = 0
+
+	for coin, a in pairs(assignments) do
+		local release, penalize = false, false
+		if not coin.Parent or not getPos(coin) then
+			release = true
+		elseif filter and not filter[coinLocation(coin)] then
+			release = true
+		else
+			local hp = trackProgress(coin, a, now)
+			if hp ~= nil and hp <= 0 then
+				release = true
+			elseif not a.accepted and Legit.hooked and now - a.firedAt > 2.5 then
+				release, penalize = true, true -- no Join Coin seen: the game refused or ignored the click
+			elseif hp ~= nil then
+				local limit = a.started and CONFIG.StuckTimeout or CONFIG.TravelGrace
+				if now - a.lastProgress > limit then release, penalize = true, true end
+			elseif now - a.assignedAt > CONFIG.MaxAssignTime then
+				release, penalize = true, true
+			end
+		end
+		if release then
+			assignments[coin] = nil
+			if penalize then CoinManager.Reject(coin, a.started and 1.5 or nil) end
+		else
+			used += math.max(#a.pets, a.fired)
+		end
+	end
+
+	local skip = table.clone(assignments)
+	for petId, m in pairs(manualPets) do
+		local c = m.coin
+		local hp = c.Parent and c:GetAttribute("Health")
+		if now > m.untilT or not c.Parent or (hp ~= nil and hp <= 0) then
+			manualPets[petId] = nil
+		else
+			used += 1
+			skip[c] = true
+		end
+	end
+
+	local free = total - used
+	if free <= 0 or now < Legit.nextAt then return end
+
+	local per = legitPerClick(total)
+	local want = math.min(free, math.max(1, math.floor(tonumber(CONFIG.LegitPetsPerCoin) or 1)))
+	local clicks = math.max(1, math.ceil(want / per))
+
+	local list = CoinManager.GetCoins(locations, origin, baseRadius(), skip)
+	local mode = cfgMode()
+	if mode == "Biggest" or mode == "Smallest" then
+		for _, item in ipairs(list) do
+			local hp = item.coin:GetAttribute("Health")
+			if type(hp) == "number" and hp > (maxHp[item.coin] or 0) then maxHp[item.coin] = hp end
+			item.size = maxHp[item.coin] or 0
+		end
+		local big = mode == "Biggest"
+		table.sort(list, function(x, y)
+			if x.size ~= y.size then
+				if big then return x.size > y.size end
+				return x.size < y.size
+			end
+			return x.dist < y.dist
+		end)
+	end
+
+	local target, a
+	if list[1] then
+		target = list[1].coin
+		a = {
+			id = coinId(target),
+			pets = {}, pending = {},
+			accepted = false,
+			assignedAt = now,
+			lastHealth = target:GetAttribute("Health"),
+			lastProgress = now,
+			started = false,
+			quiet = false,
+			fired = math.min(total, clicks * per),
+			firedAt = now,
+		}
+		assignments[target] = a
+	elseif CONFIG.LegitJoinExtra == true and per < total then
+		local bestScore
+		for coin, as in pairs(assignments) do
+			local hp = coin:GetAttribute("Health")
+			local load = math.max(#as.pets, as.fired)
+			if as.accepted and coin.Parent and hp and hp > 0 and load < CONFIG.MaxPetsPerCoin then
+				local score = hp / (load + 1)
+				if not bestScore or score > bestScore then target, a, bestScore = coin, as, score end
+			end
+		end
+		if not target then return end
+		clicks = 1
+		a.fired = math.min(total, math.max(#a.pets, a.fired) + per)
+	else
+		return
+	end
+
+	Legit.nextAt = now + legitGap() * clicks
+	local id = a.id
+	task.spawn(function()
+		for i = 1, clicks do
+			if i > 1 then task.wait(legitGap() * 0.5) end
+			if not Legit.on or assignments[target] ~= a then return end
+			Legit.requested[id] = os.clock()
+			pcall(Library.Signal.Fire, "Select Coin", target)
+		end
+	end)
 end
 
 -- HOP-ротация. Пример: 12 монет, 12 петов, PetsPerCoin = 1 -> каждые HopTime сек КАЖДЫЙ пет перелетает на следующую монету
@@ -1286,7 +1409,7 @@ local runId = 0
 
 -- общий вход "раздай петов заново": в Hop - форс-ротация без сдвига, в остальных режимах - обычная раздача
 local function redistribute(loc)
-	if cfgMode() == "Hop" then
+	if CONFIG.Mode == "Hop" and not Legit.on then
 		PetController.HopStep(loc, true)
 	else
 		PetController.Distribute(loc)
@@ -1331,7 +1454,7 @@ function AutoFarm.Start(locations)
 	end
 	-- Hop: ротация по таймеру HopTime (каждый кадр проверяем, не пора ли)
 	table.insert(farmConnections, RunService.Heartbeat:Connect(function()
-		if cfgMode() ~= "Hop" then return end
+		if CONFIG.Mode ~= "Hop" or Legit.on then return end
 		pcall(PetController.HopStep, AutoFarm.Location)
 	end))
 	table.insert(farmConnections, CoinsFolder.ChildRemoved:Connect(function(c)
@@ -1465,6 +1588,25 @@ function AutoFarm.OnManualJoin(cid, pets)
 	local target
 	for coin in pairs(CoinManager.AllCoins) do
 		if coinId(coin) == cid then target = coin break end
+	end
+	-- Legit: this Join Coin was made by the game for our own click -> record the pets on that assignment, not a manual hold
+	if Legit.on and target and Legit.requested[cid] and os.clock() - Legit.requested[cid] < 8 then
+		local a = assignments[target]
+		if a then
+			local now = os.clock()
+			local have = {}
+			for _, id in ipairs(a.pets) do have[id] = true end
+			for id in pairs(petSet) do
+				if not have[id] then a.pets[#a.pets + 1] = id end
+			end
+			if not a.accepted then
+				a.accepted = true
+				a.acceptedAt = now
+				a.lastProgress = now
+				a.lastHealth = target:GetAttribute("Health")
+			end
+			return
+		end
 	end
 	local holdUntil = os.clock() + (tonumber(CONFIG.ManualHold) or 20)
 	for coin, a in pairs(assignments) do
