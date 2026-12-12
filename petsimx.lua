@@ -654,14 +654,15 @@ PetsFarmToggle = AutoFarmSection:Toggle({
 })
 
 -- ===== AFK + TP (EGGS) WHILE PETS AUTO FARM (FAST) RUNS =====
--- Works only while Pets Auto Farm (Fast) is running. Egg and amount come from the Eggs tab flags.
--- Home of the egg AFK+TP = the spot above the middle of the selected farm location (Safe Teleport is forced on while it runs,
--- so you hide under that location and only hop to the egg for the purchase).
+-- Runs as long as its toggle is on; farm toggles never stop it. Egg and amount come from the Eggs tab flags.
+-- Home of the egg AFK+TP = the spot above the middle of the selected farm location while the fast farm runs, otherwise the
+-- spot where the player stood when it started (Safe Teleport is forced on while it runs, so you hide under Home and only
+-- hop to the egg for the purchase).
 -- Plain "Auto Open Eggs" (Eggs tab) has priority: while it is on, this does nothing.
 -- Mutually exclusive with TP under zone: turning one on turns the other off.
 AfkTpToggle = AutoFarmSection:Toggle({
 	Name = "AFK + TP (eggs)",
-	Tooltip = "Works only while Pets Auto Farm (Fast) is on. Opens the egg selected in the Eggs tab: you stay hidden under the farm location, hop to the egg only to buy, then return under the location. Not used if Auto Open Eggs (Eggs tab) is on. Turns TP under zone off",
+	Tooltip = "Opens the egg selected in the Eggs tab and stays on until you turn it off (farm toggles do not stop it). You stay hidden under the farm location while Pets Auto Farm (Fast) runs (otherwise under the spot where you stood when it started), hop to the egg only to buy, then return. Not used if Auto Open Eggs (Eggs tab) is on. Turns TP under zone off",
 	Flag = "FarmAfkTp",
 	Default = false,
 	Callback = function(Value)
@@ -717,22 +718,18 @@ do
 		while alive() do
 			task.wait(1)
 			local okLoop, err = pcall(function()
-				local wanted = Library.Flags["FarmAfkTp"] and Library.Flags["PetsAutoFarm"]
+				local wanted = Library.Flags["FarmAfkTp"]
 				local et, tools = _G.EggTools, _G.PetTools
 				if not (et and et.AutoOpen and et.SetHomeCF and tools and tools.AutoFarm) then
 					if wanted then note("tools", "EggsOpen.lua / AutoFarm.lua not loaded or outdated") end
 					return
 				end
 				local auto, af = et.AutoOpen, tools.AutoFarm
-				local legit = af.IsLegit and af.IsLegit()
-				local want = wanted and af.Enabled and not legit
-					and not Library.Flags["FarmTpUnder"] and not Library.Flags["AutoOpenEggs"]
+				local want = wanted and not Library.Flags["FarmTpUnder"] and not Library.Flags["AutoOpenEggs"]
 
 				if wanted and not owned then
-					if not af.Enabled then note("farm", "Pets Auto Farm is not running")
-					elseif Library.Flags["AutoOpenEggs"] then note("plain", "turn off Auto Open Eggs (Eggs tab), it has priority")
-					elseif Library.Flags["FarmTpUnder"] then note("under", "turn off TP under zone")
-					elseif legit then note("mode", "works only with Pets Auto Farm (Fast)") end
+					if Library.Flags["AutoOpenEggs"] then note("plain", "turn off Auto Open Eggs (Eggs tab), it has priority")
+					elseif Library.Flags["FarmTpUnder"] then note("under", "turn off TP under zone") end
 				end
 
 				if owned then
@@ -743,7 +740,7 @@ do
 						auto.Stop()
 						owned = false
 						releaseEggs()
-					elseif af.GetAnchor then
+					elseif af.Enabled and af.GetAnchor then
 						local anchor = af.GetAnchor(af.Location)
 						if anchor then et.SetHomeCF(CFrame.new(anchor)) end -- follows a changed farm location
 					end
@@ -756,14 +753,15 @@ do
 					note("egg", "select an egg in the Eggs tab first")
 					return
 				end
-				local anchor = af.GetAnchor and af.GetAnchor(af.Location)
-				if not anchor then
+				local anchor = af.Enabled and af.GetAnchor and af.GetAnchor(af.Location)
+				if af.Enabled and not anchor then
 					note("anchor", "no coins of the selected location are loaded yet")
 					return
 				end
 				local amount = tonumber(normalize(Library.Flags["EggAmount"])[1]) or 1
 				_G.SafeTeleport = true
-				et.SetHomeCF(CFrame.new(anchor))
+				-- farm running: Home = spot above the farm location; otherwise Home = where the player stands now
+				et.SetHomeCF(anchor and CFrame.new(anchor) or nil)
 				auto.Amount = amount
 				auto.Afk = true
 				auto.Start(egg, amount)
