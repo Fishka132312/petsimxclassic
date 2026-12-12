@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ыыыыыы
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали q
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -1791,7 +1791,7 @@ LBSection:Textbox({
 	Flag = "LbNick",
 	Placeholder = "Search nickname",
 	Finished = true,
-	Callback = function() task.spawn(function() LB.UpdateFound() end) end
+	Callback = function() task.spawn(function() if LB.UpdateFound then LB.UpdateFound() end end) end
 })
 local LBFound = LBSection:Paragraph({ Name = "Searched player", Text = "-" })
 
