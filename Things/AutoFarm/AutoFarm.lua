@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).11
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -1941,14 +1941,13 @@ end
 --   Cycle: teleporter to the first farm location -> farm CONFIG.LegitEggFarmTime -> pause pet control, teleporter to the first
 --   location of the egg's world (only by pressing buttons in the game's teleport window), walk to the egg like a character (pathfinding + jumps),
 --   open eggs until the balance can't pay for one purchase -> teleport back to the farm area, resume Legit farm.
---   AutoFarm.SetLegitEgg(on, egg, amount) / AutoFarm.GetLegitEggStatus(). Egg purchase goes through _G.EggTools.OpenOnce.
+--   AutoFarm.SetLegitEgg(on, egg, amount) / AutoFarm.GetLegitEggStatus(). Eggs are opened by the Eggs tab's Auto Open Eggs.
 --   While Legit.paused is true, LegitStep and the hit fallback do nothing (pets just follow the player).
 --------------------------------------------------------------------------------
 local LegitEgg = { on = false, egg = nil, amount = 1, token = 0, status = "Off", opened = 0, retryAt = {} }
 
 do
 	local PathfindingService = game:GetService("PathfindingService")
-	local MONEY_WORDS = { "enough", "afford", "insufficient", "need more", "too poor" }
 	local teleportFn, teleportFnSearched = nil, false
 
 	local function timed(sec, fn, ...)
@@ -2042,77 +2041,14 @@ do
 		return best
 	end
 
-	-- ===== teleporter: only the game's teleport window, like a player =====
-	-- Open the window (left "Teleport" button) -> scroll to the area -> press it -> close the window.
-	-- A real mouse click, so the game handles its button in its own thread exactly as for a player.
-	-- (Firing the button's signal from the executor can leave the game's teleport script stuck.)
-	local function press(button)
-		if not (button and button:IsA("GuiObject")) then return false end
-		local okV, VIM = pcall(game.GetService, game, "VirtualInputManager")
-		if not okV or not VIM then return false end
-		local screen = button:FindFirstAncestorWhichIsA("ScreenGui")
-		local pos = button.AbsolutePosition + button.AbsoluteSize / 2
-		if screen and not screen.IgnoreGuiInset then
-			pos += game:GetService("GuiService"):GetGuiInset()
-		end
-
-		-- hide the script menus that cover this point, otherwise the click lands on them
-		local hidden = {}
-		pcall(function()
-			local host = gethui and gethui() or game:GetService("CoreGui")
-			for _, g in ipairs(host:GetChildren()) do
-				if g:IsA("ScreenGui") and g.Enabled and g.Name ~= "RobloxGui" then
-					local shift = g.IgnoreGuiInset and Vector2.zero or game:GetService("GuiService"):GetGuiInset()
-					for _, o in ipairs(g:GetDescendants()) do
-						if o:IsA("GuiObject") and o.Visible and (o.BackgroundTransparency < 1 or o:IsA("GuiButton")) then
-							local shown, parent = true, o.Parent
-							while parent and parent ~= g do
-								if parent:IsA("GuiObject") and not parent.Visible then shown = false break end
-								parent = parent.Parent
-							end
-							local tl = o.AbsolutePosition + shift
-							local br = tl + o.AbsoluteSize
-							if shown and pos.X >= tl.X and pos.X <= br.X and pos.Y >= tl.Y and pos.Y <= br.Y then
-								g.Enabled = false
-								hidden[#hidden + 1] = g
-								break
-							end
-						end
-					end
-				end
-			end
-		end)
-
-		local ok = pcall(function()
-			VIM:SendMouseMoveEvent(pos.X, pos.Y, game)
-			task.wait(0.05)
-			VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
-			task.wait(0.08)
-			VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
-			task.wait(0.05)
-		end)
-		for _, g in ipairs(hidden) do g.Enabled = true end
-		return ok
-	end
-
-	local function padPos(area)
+	-- ===== teleporter: the game's own teleport without its window =====
+	-- The game has no "teleport me" remote: its Teleport LocalScript moves the character to the area's teleport pad
+	-- and then tells the server with the "Performed Teleport" remote. The same steps are repeated here.
+	local function padOf(area)
 		local okM, map = pcall(Library.WorldCmds.GetMap)
 		if not (okM and typeof(map) == "Instance") then return nil end
 		local tps = map:FindFirstChild("Teleports")
-		local tp = tps and tps:FindFirstChild(area)
-		if not tp then return nil end
-		if tp:IsA("BasePart") then return tp.Position end
-		if tp:IsA("Model") then return tp:GetPivot().Position end
-		return nil
-	end
-
-	local function arrivedAt(area)
-		if Library.Variables.Teleporting then return false end
-		local a = Library.Directory.Areas[area]
-		local okW, w = pcall(Library.WorldCmds.Get)
-		if not a or not okW or w ~= a.world then return false end
-		local pad, p = padPos(area), getRootPos()
-		return pad ~= nil and p ~= nil and flat(p, pad) < 40
+		return tps and tps:FindFirstChild(area)
 	end
 
 	local function canAct()
@@ -2130,46 +2066,24 @@ do
 		return ok and res and true or false
 	end
 
-	local function clickTeleport(area, alive)
-		local gui = Library.GUI and Library.GUI.Teleport
-		local holder = gui and gui.Holder
-		local btn = holder and holder:FindFirstChild(area)
-		if not btn then return false, "area button not found" end
-
-		if not gui.Gui.Enabled then
-			local tools = Library.GUI.Main and Library.GUI.Main.Left and Library.GUI.Main.Left.Tools
-			press(tools and tools:FindFirstChild("Teleport"))
-			task.wait(0.3)
-			if not gui.Gui.Enabled then return false, "teleport window did not open" end
-		end
-		task.wait(0.4)
-
-		pcall(function()
-			local y = btn.AbsolutePosition.Y - holder.AbsolutePosition.Y + holder.CanvasPosition.Y
-			holder.CanvasPosition = Vector2.new(0, math.max(0, y - holder.AbsoluteSize.Y / 2))
-		end)
-		task.wait(0.4)
-
-		local ok, err = false, "stopped"
-		if alive() then
-			if press(btn) then
-				local t0 = os.clock()
-				task.wait(0.8)
-				while os.clock() - t0 < 30 do
-					if arrivedAt(area) then ok, err = true, nil break end
-					task.wait(0.2)
-				end
-				if not ok then err = "teleport did not happen" end
-			else
-				err = "VirtualInputManager unavailable"
-			end
-		end
-
-		task.wait(0.3)
-		if gui.Gui.Enabled then
-			press(gui.Close)
-		end
-		return ok, err
+	local function doTeleport(area)
+		local WC = Library.WorldCmds
+		local a = Library.Directory.Areas[area]
+		if WC.Get() ~= a.world and not WC.Load(a.world) then return false, "world failed to load" end
+		local pad = padOf(area)
+		if not pad then return false, "no teleport pad for the area" end
+		local hum, root = charParts()
+		if not hum then return false, "character not ready" end
+		-- the real remote: Library.Network.Fire is blocked for executor threads
+		local remote = findRemote(Library.Network.Fire, "_remoteEvent", "RemoteEvent", "Performed Teleport")
+		if not remote then return false, "Performed Teleport remote not found" end
+		pcall(Library.Signal.Fire, "Teleporting")
+		task.wait(0.25)
+		local cf = pad.CFrame
+		root.Parent:PivotTo(cf + cf.UpVector * (hum.HipHeight + root.Size.Y / 2))
+		remote:FireServer(area)
+		task.wait(0.25)
+		return true
 	end
 
 	local function teleportToArea(area, alive)
@@ -2177,15 +2091,20 @@ do
 		if not areaUsable(area) then return false, "area not available" end
 		local lastErr = "unknown"
 		for _ = 1, 3 do
-			if not alive() then return false, "stopped" end
 			local w0 = os.clock()
-			while alive() and not canAct() and os.clock() - w0 < 20 do task.wait(0.1) end
-			local okCall, ok, err = pcall(clickTeleport, area, alive)
-			if okCall and ok then
-				task.wait(0.5)
-				return true
+			while alive() and (Library.Variables.Teleporting or not canAct()) and os.clock() - w0 < 20 do task.wait(0.1) end
+			if not alive() then return false, "stopped" end
+			if not Library.Variables.Teleporting then
+				Library.Variables.Teleporting = true
+				local okCall, ok, err = pcall(doTeleport, area)
+				Library.Variables.Teleporting = false -- always, otherwise the game's own teleport would stay locked
+				if okCall and ok then
+					task.wait(0.5)
+					return true
+				end
+				lastErr = tostring(okCall and err or ok)
+				warn("[LegitEgg] teleport to " .. area .. " failed: " .. lastErr)
 			end
-			lastErr = tostring(okCall and err or ok)
 			task.wait(1)
 		end
 		return false, lastErr
@@ -2331,53 +2250,52 @@ do
 		return root ~= nil and flat(root.Position, target) <= stop
 	end
 
-	-- ===== opening =====
-	local function waitEggAnim(alive)
-		local v = Library and Library.Variables
-		if not v then task.wait(0.5) return end
-		local t0 = os.clock()
-		while alive() and (tonumber(v.OpeningEgg) or 0) == 0 and os.clock() - t0 < 0.8 do task.wait(0.05) end
-		t0 = os.clock()
-		while alive() and (tonumber(v.OpeningEgg) or 0) > 0 and os.clock() - t0 < 20 do task.wait(0.05) end
-	end
-
+	-- ===== opening: the "Auto Open Eggs" toggle of the Eggs tab =====
 	-- returns "broke" (balance used up) | "timeout" | "failed" | "stopped"
 	local function openEggs(egg, want, center, alive, deadline)
-		local et = _G.EggTools
-		if not (et and et.OpenOnce) then return "failed" end
-		local fails, lastError = 0, nil
-		while alive() do
-			if os.clock() >= deadline then return "timeout" end
-			local amount = pickAmount(egg, want)
-			if not amount then return "broke" end
-			local hum, root = charParts()
-			if not hum then return "failed" end
-			local tooFar = flat(root.Position, center.Position) > (tonumber(CONFIG.LegitEggStandDist) or 6) + 10
-			if (fails > 0 and fails % 4 == 0) or tooFar then
-				walkTo(standPoint(center), 3, 12, alive)
+		local auto = _G.EggTools and _G.EggTools.AutoOpen
+		if not auto then return "failed" end
+
+		local function setAuto(on)
+			if _G.SetAutoOpenEggs then -- switches the toggle in the GUI
+				pcall(_G.SetAutoOpenEggs, on)
+				task.wait(0.3)
 			end
-			LegitEgg.status = "Opening " .. egg .. " x" .. amount .. (lastError and (" | error: " .. lastError) or "")
-			local okCall, ok, msg = pcall(et.OpenOnce, egg, amount)
-			if not okCall then ok, msg = false, ok end
-			if ok then
-				fails, lastError = 0, nil
-				LegitEgg.opened += amount
-				waitEggAnim(alive)
-				task.wait(math.max(0, tonumber(CONFIG.LegitEggOpenDelay) or 0.1))
-			else
-				local text = tostring(msg or ""):lower()
-				for _, w in ipairs(MONEY_WORDS) do
-					if text:find(w, 1, true) then return "broke" end
-				end
-				-- don't give up: keep trying until the open time ends, and show why it fails
-				fails += 1
-				lastError = tostring(msg or "no message")
-				if fails % 10 == 1 then warn("[LegitEgg] open failed: " .. lastError) end
-				LegitEgg.status = "Egg not opening | error: " .. lastError
-				task.wait(1)
+			if on and not auto.Enabled then -- old petsimx.lua: start without the toggle
+				auto.Afk = false
+				auto.Start(egg, want)
+			elseif not on and auto.Enabled then
+				auto.Stop()
 			end
 		end
-		return "stopped"
+
+		if auto.Enabled then setAuto(false) end
+		if not pickAmount(egg, want) then return "broke" end
+		setAuto(true)
+		if not auto.Enabled then return "failed" end
+
+		local before, counted = LegitEgg.opened, 0
+		local result = "stopped"
+		pcall(function()
+			while alive() and auto.Enabled do
+				if os.clock() >= deadline then result = "timeout" break end
+				local amount = pickAmount(egg, want)
+				if not amount then result = "broke" break end
+				auto.Egg, auto.Amount = egg, amount
+				local hum, root = charParts()
+				if hum and flat(root.Position, center.Position) > (tonumber(CONFIG.LegitEggStandDist) or 6) + 10 then
+					walkTo(standPoint(center), 3, 12, alive)
+				end
+				counted = math.max(counted, auto.Opened)
+				LegitEgg.opened = before + counted
+				local left = math.max(0, math.ceil(deadline - os.clock()))
+				LegitEgg.status = string.format("Auto Open Eggs: %s x%d, %d:%02d left", egg, amount, math.floor(left / 60), left % 60)
+				task.wait(0.5)
+			end
+		end)
+		LegitEgg.opened = before + math.max(counted, auto.Opened)
+		setAuto(false)
+		return result
 	end
 
 	-- ===== farm area bookkeeping =====
