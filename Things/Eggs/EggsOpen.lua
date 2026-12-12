@@ -1,8 +1,8 @@
---------------------------------------------------------------------------------ццц
+--------------------------------------------------------------------------------цццqq
 -- CONFIG
 --------------------------------------------------------------------------------
 local CONFIG = {
-	TeleportDistance = 10, -- if teleport is on and you are farther than this from the egg, teleport to itчччч
+	TeleportDistance = 10, -- if teleport is on and you are farther than this from the egg, teleport to it
 	MaxFailures      = 5,  -- every N failures in a row -> a notification is shown (auto-open NEVER stops by itself)
 	FailDelay        = 0,  -- pause after a failed purchase
 	SpamPerFrame     = 4,    -- plain auto-open (no AFK+TP): purchase calls fired per frame. There are NO delays in this mode
@@ -1467,9 +1467,9 @@ do
 
 	local RARITY_ORDER = { "Basic", "Rare", "Epic", "Legendary", "Mythical", "Secret", "Exclusive", "Event" }
 	local RARITY_COLOR = {
-		Basic = 0xB0B0B0, Rare = 0x3498DB, Epic = 0x9B59B6, Legendary = 0xF1C40F,
-		Mythical = 0xE74C3C, Secret = 0x1ABC9C, Exclusive = 0xE91E63, Event = 0xFF9800,
-		Huge = 0xFF5252, Titanic = 0xFF1744,
+		Basic = 0x9E9E9E, Rare = 0x2ECC71, Epic = 0xF1C40F, Legendary = 0xFF69B4,
+		Mythical = 0xFF8C00, Secret = 0x010101, Exclusive = 0x9B59B6, Event = 0x00BCD4,
+		Huge = 0x9B59B6, Titanic = 0x7B1FA2,
 	}
 	local DEFAULT_COLOR = 0x95A5A6
 
@@ -1611,7 +1611,7 @@ do
 		end
 		local img = thumbUrl(asset)
 		if img then embed.thumbnail = { url = img } end
-		return { username = "Pet Drops", embeds = { embed } }
+		return { embeds = { embed } }
 	end
 
 	local function wanted(dir)
