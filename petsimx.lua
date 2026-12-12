@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ww
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали йй
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -1132,6 +1132,21 @@ EggSection:Dropdown({
 	end
 })
 
+EggSection:Slider({
+	Name = "AFK + TP delay",
+	Tooltip = "Pause after each cycle in AFK + TP mode only. Plain auto-open has no delay",
+	Flag = "EggDelay",
+	Min = 0.05,
+	Max = 2,
+	Default = 0.3,
+	Decimals = 0.05,
+	Suffix = " s",
+	Callback = function(Value)
+		local tools = _G.EggTools
+		if tools then tools.AutoOpen.Delay = Value end
+	end
+})
+
 EggSection:Toggle({
 	Name = "AFK + TP",
 	Tooltip = "Remembers where you stand when turned on; hops to the egg only to buy, then returns and waits for the cooldown",
@@ -1175,6 +1190,7 @@ AutoEggToggle = EggSection:Toggle({
 			end
 			auto.Stop()
 			auto.Amount = selectedAmount
+			auto.Delay = Library.Flags["EggDelay"] or auto.Delay
 			auto.Afk = Library.Flags["EggAfkTp"] and true or false
 			auto.Start(egg, selectedAmount)
 		else
