@@ -448,12 +448,12 @@ local function pauseIndex()
 	return true
 end
 
--- LEGIT (_G.LegitRankCollect): телепорт игры -> пешком к сундуку -> action -> телепорт назад -> пешком на то же место.
+-- LEGIT (_G.LegitTeleport): телепорт игры -> пешком к сундуку -> action -> телепорт назад -> пешком на то же место.
 -- Ходьба и телепорт берутся из AutoFarm.lua (_G.PetTools.AutoFarm.LegitTeleport / LegitWalk).
 local function legitTrip(action)
 	local af = _G.PetTools and _G.PetTools.AutoFarm
 	if not (af and af.IsMoving and af.LegitWalk) then
-		warn("[RankTrip] Legit Collect needs the new AutoFarm.lua")
+		warn("[RankTrip] Legit Teleport needs the new AutoFarm.lua")
 		return false
 	end
 	local function alive() return state.active end
@@ -531,7 +531,7 @@ end
 local function trip(action)
 	state.busy = true
 	local wasIndex = pauseIndex()
-	if _G.LegitRankCollect then
+	if _G.LegitTeleport then
 		local res = legitTrip(action)
 		if wasIndex then _G.AutoIndexFarm = true end
 		state.busy = false
@@ -710,7 +710,6 @@ function state.Destroy()
 	if env.__AutoRankRewardsRun == RUN_ID then
 		_G.AutoRankReward = false
 		_G.AutoVipReward = false
-		_G.LegitRankCollect = nil
 		_G.RankTripBusy = nil
 		if _G.SetRankSpot == setRankSpot then _G.SetRankSpot = nil end
 		_G.RankTimer = nil
