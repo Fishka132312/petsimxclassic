@@ -3,7 +3,7 @@ local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
 -- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ц12
--- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
+-- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.qqweqe
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
 genv0.__PetsGuiGen = (genv0.__PetsGuiGen or 0) + 1
@@ -809,8 +809,8 @@ end)
 -- Pets go to coins by Join Coin requests only (one coin at a time, human-like delays), no hit spam.
 -- Coin Types and Farm Locations are shared with the other farms. Legit and Pets Auto Farm (Fast) are never on together.
 LegitFarmToggle = AutoFarmSection:Toggle({
-	Name = "Legit Auto Farm",
-	Tooltip = "Pets farm that looks like manual play: sends pets to the selected coin types in the selected locations with small delays between coins and no hit spam. Tune it in Farm Settings (Legit)",
+	Name = "Legit Farm + Go to Egg (needs Legit Teleport)",
+	Tooltip = "Needs Legit Teleport (General tab). Pets farm that looks like manual play: sends pets to the selected coin types in the selected locations with small delays between coins and no hit spam. Then, every chosen time, uses the teleporter to go to the area of the egg selected in the Eggs tab, walks to the egg, opens it for the chosen time (or until the coins run out), and uses the teleporter back to the first farm location. Without a selected egg it only farms. Tune it in Farm Settings (Legit)",
 	Flag = "LegitFarm",
 	Default = false,
 	Callback = function(Value)
@@ -827,6 +827,17 @@ LegitFarmToggle = AutoFarmSection:Toggle({
 		end
 
 		if Value then
+			if farmGuiReady and not toggleSwitching and not Library.Flags["LegitTeleport"] then
+				Library:Notification({
+					Title = "Pets Farm",
+					Description = "Turn on Legit Teleport first (General tab)",
+					Duration = 4
+				})
+				toggleSwitching = true
+				pcall(function() LegitFarmToggle:Set(false) end)
+				toggleSwitching = false
+				return
+			end
 			if tools.AutoFarm.SafeStop then pcall(tools.AutoFarm.SafeStop) end
 			if not toggleSwitching and PetsFarmToggle and Library.Flags["PetsAutoFarm"] then
 				toggleSwitching = true
@@ -882,19 +893,9 @@ task.spawn(function()
 	end
 end)
 
--- Legit + egg trip: AutoFarm.SetLegitEgg (AutoFarm.lua section 6) runs the cycle farm -> teleport -> walk -> open -> teleport back.
+-- Legit + egg trip (part of the "Legit Farm + Go to Egg" toggle): AutoFarm.SetLegitEgg (AutoFarm.lua section 6) runs the cycle farm -> teleport -> walk -> open -> teleport back.
 -- The egg and amount come from the Eggs tab flags; syncLegitEgg (defined in Farm Settings (Legit)) pushes the state every second.
-local LegitEggToggle
 local syncLegitEgg
-LegitEggToggle = AutoFarmSection:Toggle({
-	Name = "Legit: farm + go to egg",
-	Tooltip = "Needs Legit Auto Farm. Farms coins for the chosen time, then uses the teleporter to go to the area of the egg selected in the Eggs tab, walks to the egg and opens it for the chosen time (or until the coins run out), then uses the teleporter back to the first farm location. Tune it in Farm Settings (Legit)",
-	Flag = "LegitFarmEgg",
-	Default = false,
-	Callback = function(Value)
-		if syncLegitEgg then syncLegitEgg(Value and true or false) end
-	end
-})
 
 -- Постоянный "страж" автофарма.
 -- Раньше автозапуск делал ~20 проверок за 10 сек и выходил, если флаг ещё false: конфиг применяется
@@ -1346,9 +1347,7 @@ syncLegitEgg = function(forcedOn)
 	local tools = _G.PetTools
 	local af = tools and tools.AutoFarm
 	if not (af and af.SetLegitEgg) then return end
-	local wantEgg = forcedOn
-	if wantEgg == nil then wantEgg = Library.Flags["LegitFarmEgg"] and true or false end
-	local on = wantEgg and Library.Flags["LegitFarm"] and true or false
+	local on = Library.Flags["LegitFarm"] and Library.Flags["LegitTeleport"] and true or false
 	local et = _G.EggTools
 	local egg = normalize(Library.Flags["EggSelected"])[1] or (et and et.GetLearnedEgg and et.GetLearnedEgg())
 	local amount = tonumber(normalize(Library.Flags["EggAmount"])[1]) or 1
@@ -1394,6 +1393,8 @@ local MainPage = Window:Page({
 
 local TeleportSection = MainPage:Section({ Name = "Teleport", Side = 2, Icon = "https://files.catbox.moe/ibf7ki.png" })
 
+local tpSwitching = false
+local LegitTeleportToggle
 -- Safe Teleport: сама логика (невидимая коробка + ноуклип) лежит в Eggs/EggsOpen.lua и Auto/AutoIndex.lua, тут только флаг
 local SafeTeleportToggle = TeleportSection:Toggle({
 	Name = "Safe Teleport",
@@ -1402,6 +1403,28 @@ local SafeTeleportToggle = TeleportSection:Toggle({
 	Default = false,
 	Callback = function(Value)
 		_G.SafeTeleport = Value and true or false
+		if Value and not tpSwitching and LegitTeleportToggle and Library.Flags["LegitTeleport"] then
+			tpSwitching = true
+			pcall(function() LegitTeleportToggle:Set(false) end)
+			tpSwitching = false
+		end
+	end
+})
+
+-- Legit Teleport: the scripts do not teleport you, the character only walks by hand (Legit Rank Reward trips, egg trips of Legit Farm).
+-- Safe Teleport and Legit Teleport exclude each other: turning one on turns the other off.
+LegitTeleportToggle = TeleportSection:Toggle({
+	Name = "Legit Teleport",
+	Tooltip = "Rank Reward trips and the egg trips of Legit Farm are done like a player: game teleporter, then the character walks. Turns Safe Teleport off",
+	Flag = "LegitTeleport",
+	Default = false,
+	Callback = function(Value)
+		_G.LegitTeleport = Value and true or false
+		if Value and not tpSwitching and Library.Flags["SafeTeleport"] then
+			tpSwitching = true
+			pcall(function() SafeTeleportToggle:Set(false) end)
+			tpSwitching = false
+		end
 	end
 })
 
@@ -2890,21 +2913,11 @@ RewardsSection:Divider()
 
 local AutoRankToggle = RewardsSection:Toggle({
 	Name = "Auto Rank Reward",
-	Tooltip = "Collects the Rank reward every time its cooldown ends",
+	Tooltip = "Collects the Rank reward every time its cooldown ends. Legit Teleport (General tab) on = game teleporter and walking by hand, otherwise it follows Safe Teleport",
 	Flag = "AutoRankReward",
 	Default = false,
 	Callback = function(Value)
 		_G.AutoRankReward = Value
-	end
-})
-
-RewardsSection:Toggle({
-	Name = "Legit Collect",
-	Tooltip = "Rank Reward trips are done like a player: game teleport, walk to the reward, teleport back and walk to where you were. Needs Auto Rank Reward on",
-	Flag = "LegitRankCollect",
-	Default = false,
-	Callback = function(Value)
-		_G.LegitRankCollect = Value and true or false
 	end
 })
 
