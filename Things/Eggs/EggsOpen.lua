@@ -753,10 +753,19 @@ end
 function EggTools.SetAfk(value)
 	value = value and true or false
 	AutoOpen.Afk = value
-	if value then
+	if value and not AutoOpen.HomeFixed then
 		if not EggTools.SetHome() then AutoOpen.Home = nil end
 	end
 	return value
+end
+
+-- Fixed Home (set by the GUI: the spot above the farm location). While AutoOpen.HomeFixed is true, Start and SetAfk keep it
+-- instead of taking the current position. SetHomeCF(nil) releases it.
+function EggTools.SetHomeCF(cf)
+	AutoOpen.Home = cf
+	AutoOpen.World = curWorld()
+	AutoOpen.HomeFixed = cf ~= nil
+	return cf ~= nil
 end
 
 -- The game's real cooldown = the egg opening animation.
@@ -1114,7 +1123,7 @@ function AutoOpen.Start(eggId, amount)
 	AutoOpen.Token = token
 	AutoOpen.Enabled = true
 	AutoOpen.Opened = 0
-	if AutoOpen.Afk then EggTools.SetHome() end -- return to where you stand NOW
+	if AutoOpen.Afk and not AutoOpen.HomeFixed then EggTools.SetHome() end -- return to where you stand NOW (unless Home was fixed by SetHomeCF)
 	AutoOpen.Origin = currentRealCF()
 	AutoOpen.World = curWorld()
 	AutoOpen.Paused = false
