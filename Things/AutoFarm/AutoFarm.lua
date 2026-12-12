@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).11
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -61,13 +61,13 @@ local CONFIG = {
 	LegitMode        = "Nearest", -- "Nearest" | "Biggest" | "Smallest"
 	LegitFallback    = 3,
 
-	-- Legit egg trip (AutoFarm.SetLegitEgg): farm first, go to the egg when the balance covers LegitEggMinOpens purchases
-	LegitEggFarmTime      = 15,   -- min seconds of farming after (re)start / after a trip before the next trip
-	LegitEggMinOpens      = 10,   -- trip starts when balance >= egg cost * amount * this
+	-- Legit egg trip (AutoFarm.SetLegitEgg): teleporter to the first farm location -> farm LegitEggFarmTime -> teleporter to the egg
+	-- -> walk -> open eggs for LegitEggOpenTime (or until the balance is spent) -> teleporter back to the first farm location
+	LegitEggFarmTime      = 300,  -- sec of farming between egg trips (GUI: 1 min .. 1 h)
+	LegitEggOpenTime      = 300,  -- max sec spent opening eggs per trip (GUI: 1 min .. 10 h)
 	LegitEggStandDist     = 6,    -- studs from the egg center to stand at
 	LegitEggNearDist      = 60,   -- closer than this to the egg (or to selected coins on return) = no teleport needed
-	LegitEggWalkTimeout   = 30,   -- sec to walk to the egg before the fallback
-	LegitEggWalkFallbackTP = true, -- walking failed -> place the character next to the egg
+	LegitEggWalkTimeout   = 30,   -- sec per walking attempt to the egg
 	LegitEggOpenDelay     = 0.1,  -- extra pause after each egg animation
 	LegitEggRetryCooldown = 60,   -- sec before another trip after a failed one
 
@@ -1938,8 +1938,8 @@ end
 
 --------------------------------------------------------------------------------
 -- 6. LEGIT EGG TRIP (only while Legit farm is on)
---   Cycle: farm coins -> balance covers CONFIG.LegitEggMinOpens purchases -> pause pet control, teleport to the egg's area
---   with the game's own teleporter (same strategies as AutoIndex), walk to the egg like a character (pathfinding + jumps),
+--   Cycle: teleporter to the first farm location -> farm CONFIG.LegitEggFarmTime -> pause pet control, teleporter to the egg's area
+--   with the game's own teleporter (game Teleport function, then the teleport window button), walk to the egg like a character (pathfinding + jumps),
 --   open eggs until the balance can't pay for one purchase -> teleport back to the farm area, resume Legit farm.
 --   AutoFarm.SetLegitEgg(on, egg, amount) / AutoFarm.GetLegitEggStatus(). Egg purchase goes through _G.EggTools.OpenOnce.
 --   While Legit.paused is true, LegitStep and the hit fallback do nothing (pets just follow the player).
@@ -2013,12 +2013,6 @@ do
 			if m <= want and have >= cost * m then return m end
 		end
 		return nil
-	end
-
-	local function readyForTrip(egg, want)
-		local cost, have = moneyInfo(egg)
-		if not (cost and have) then return true end
-		return have >= cost * want * math.max(1, tonumber(CONFIG.LegitEggMinOpens) or 1)
 	end
 
 	-- ===== egg lookup =====
@@ -2133,17 +2127,6 @@ do
 		return true
 	end
 
-	local function viaForce(area)
-		local a = Library.Directory.Areas[area]
-		if not (a and Library.WorldCmds.HasAccess(a.world) and Library.WorldCmds.HasArea(area)) then
-			return false, "no access to the area"
-		end
-		local r = timed(20, Library.Network.Invoke, "Force Teleport", area)
-		if not r[1] then return false, tostring(r[2]) end
-		if r[2] == false then return false, tostring(r[3]) end
-		return true
-	end
-
 	local function arrivedAt(area)
 		local a = Library.Directory.Areas[area]
 		local okW, w = pcall(Library.WorldCmds.Get)
@@ -2218,7 +2201,8 @@ do
 		return ok and res and true or false
 	end
 
-	local STRATEGIES = { { "game", viaGame }, { "window", viaUI }, { "force", viaForce } }
+	-- Only the game's own teleporter: its Teleport function (or its exact replica), then the button of the teleport window.
+	local STRATEGIES = { { "game", viaGame }, { "window", viaUI } }
 
 	local function teleportToArea(area, alive)
 		if not (Library and area and Library.Directory and Library.Directory.Areas) then return false, "no library" end
@@ -2329,11 +2313,12 @@ do
 	end
 
 	-- returns "broke" (balance used up) | "failed" | "stopped"
-	local function openEggs(egg, want, center, alive)
+	local function openEggs(egg, want, center, alive, deadline)
 		local et = _G.EggTools
 		if not (et and et.OpenOnce) then return "failed" end
 		local fails = 0
 		while alive() do
+			if os.clock() >= deadline then return "timeout" end
 			local amount = pickAmount(egg, want)
 			if not amount then return "broke" end
 			local hum, root = charParts()
@@ -2389,6 +2374,24 @@ do
 		return filter and next(filter) or nil
 	end
 
+	-- First selected farm location in the game's order; cached per selection because the other world's coins vanish during a trip
+	local function homeArea()
+		local filter = makeFilter(AutoFarm.Location)
+		if not filter then return currentFarmArea() end
+		local keys = {}
+		for k in pairs(filter) do keys[#keys + 1] = k end
+		table.sort(keys)
+		local sig = table.concat(keys, "|")
+		if LegitEgg.home and LegitEgg.homeSig == sig then return LegitEgg.home end
+		for _, name in ipairs(CoinManager.GetLocationNames()) do
+			if filter[name] then
+				LegitEgg.home, LegitEgg.homeSig = name, sig
+				return name
+			end
+		end
+		return keys[1]
+	end
+
 	local function returnToFarm(area, alive)
 		if farmNearby() then return true end
 		if not area then return false end
@@ -2411,7 +2414,7 @@ do
 
 		local egg, want = LegitEgg.egg, LegitEgg.amount
 		local def = eggDef(egg)
-		local farmArea = currentFarmArea()
+		local farmArea = homeArea()
 		local result = "failed"
 		Legit.paused = true
 
@@ -2436,22 +2439,11 @@ do
 
 			LegitEgg.status = "Walking to " .. egg
 			local target = standPoint(center)
-			local reached = walkTo(target, 3, tonumber(CONFIG.LegitEggWalkTimeout) or 30, alive)
-			if not reached and alive() and CONFIG.LegitEggWalkFallbackTP then
-				local _, root = charParts()
-				if root then
-					root.CFrame = CFrame.new(target)
-					pcall(function()
-						root.AssemblyLinearVelocity = Vector3.zero
-						root.AssemblyAngularVelocity = Vector3.zero
-					end)
-					task.wait(0.3)
-				end
-			end
+			walkTo(target, 3, tonumber(CONFIG.LegitEggWalkTimeout) or 30, alive)
 			if not alive() then return end
 
-			local r = openEggs(egg, want, center, alive)
-			result = (r == "broke" or r == "stopped") and "ok" or "failed"
+			local r = openEggs(egg, want, center, alive, os.clock() + (tonumber(CONFIG.LegitEggOpenTime) or 300))
+			result = (r == "broke" or r == "timeout" or r == "stopped") and "ok" or "failed"
 		end)
 		if not ok then result = "failed" end
 
@@ -2465,14 +2457,24 @@ do
 		return result
 	end
 
+	local function goHome(tok)
+		local function farmAlive()
+			return LegitEgg.on and LegitEgg.token == tok and AutoFarm.Enabled and Legit.on
+		end
+		Legit.paused = true
+		pcall(returnToFarm, homeArea(), farmAlive)
+		PetController.Reset()
+		Legit.paused = false
+	end
+
 	local function manager(tok)
 		local function mine() return LegitEgg.on and LegitEgg.token == tok end
-		local farmSince = os.clock()
+		local farmSince, homed, homeRetryAt = os.clock(), false, 0
 		while mine() do
 			task.wait(0.5)
 			local okLoop = pcall(function()
 				if not (AutoFarm.Enabled and Legit.on) then
-					farmSince = os.clock()
+					farmSince, homed = os.clock(), false
 					LegitEgg.status = "Waiting for Legit Auto Farm"
 					return
 				end
@@ -2485,9 +2487,18 @@ do
 					LegitEgg.status = "Game library not ready"
 					return
 				end
-				local waitLeft = (tonumber(CONFIG.LegitEggFarmTime) or 15) - (os.clock() - farmSince)
+				if not homed then
+					if os.clock() < homeRetryAt then return end
+					LegitEgg.status = "Teleporting to the farm location"
+					goHome(tok)
+					homed = farmNearby()
+					homeRetryAt = os.clock() + 15
+					farmSince = os.clock()
+					return
+				end
+				local waitLeft = (tonumber(CONFIG.LegitEggFarmTime) or 300) - (os.clock() - farmSince)
 				if waitLeft > 0 then
-					LegitEgg.status = string.format("Farming (egg trip allowed in %ds)", math.ceil(waitLeft))
+					LegitEgg.status = string.format("Farming, egg trip in %d:%02d", math.floor(waitLeft / 60), math.ceil(waitLeft) % 60)
 					return
 				end
 				local retry = LegitEgg.retryAt[egg]
@@ -2495,12 +2506,10 @@ do
 					LegitEgg.status = string.format("Egg trip failed, retry in %ds", math.ceil(retry - os.clock()))
 					return
 				end
-				if not readyForTrip(egg, LegitEgg.amount) then
-					LegitEgg.status = "Farming: saving up for " .. egg
-					return
-				end
 				local res = runTrip(tok)
 				farmSince = os.clock()
+				homed = farmNearby()
+				homeRetryAt = os.clock() + 15
 				if res ~= "ok" then
 					LegitEgg.retryAt[egg] = os.clock() + (tonumber(CONFIG.LegitEggRetryCooldown) or 60)
 				end
