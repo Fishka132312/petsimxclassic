@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).1
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -1854,6 +1854,12 @@ end
 
 function AutoFarm.IsSafe()
 	return Safe.Enabled
+end
+
+-- Point above the middle of the selected location (the same spot Safe Farm hides under); returns nil while no coins of it are loaded.
+function AutoFarm.GetAnchor(locations)
+	local anchor, loc = safePickAnchor(locations)
+	return anchor, loc
 end
 
 function AutoFarm.SafeStart(locations)
