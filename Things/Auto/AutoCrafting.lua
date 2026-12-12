@@ -1,4 +1,4 @@
--- AutoMachines: Golden + Rainbow + Dark Matter + Fuse + Auto Craft по числу петов в одном файле.meow
+-- AutoMachines: Golden + Rainbow + Dark Matter + Fuse + Auto Craft по числу петов в одном файле.eqwqe
 -- Управляется GUI (petsimx.lua) через глобальные переменные и объекты состояния в getgenv():
 --   _G.AutoGoldenCraft / AutoGoldenPets(1-6)    -> env.__AutoGolden.goToMachine()
 --   _G.AutoRainbowCraft / AutoRainbowPets(1-6)  -> env.__AutoRainbow.goToMachine()
@@ -2143,7 +2143,8 @@ do
 	-- в каком мире искать машину в первую очередь (часть имени мира), пока мир не запомнен: Enchant стоит в Fantasy, Fuse - в Town
 	local WORLD_HINT = { enchant = "fantasy", fuse = "town" }
 	local state = { active = true }
-	local function isBusy() return state.active end
+	local cancelled = false -- api.cancel(): прервать идущий телепорт/ходьбу к машине
+	local function isBusy() return state.active and not cancelled end
 
 	if env.__MachineTP and env.__MachineTP.Destroy then pcall(env.__MachineTP.Destroy) end
 
@@ -2265,7 +2266,7 @@ do
 	local function waitForMachine(kind, sec)
 		local t0, last = os.clock(), 0
 		local inst = findInMap(kind)
-		while not inst and os.clock() - t0 < sec and state.active do
+		while not inst and os.clock() - t0 < sec and isBusy() do
 			if os.clock() - last > 3 then
 				last = os.clock()
 				local root = getRoot()
@@ -2348,7 +2349,7 @@ do
 
 		local tried = {}
 		for _, w in ipairs(worldOrderList(kind)) do
-			if not state.active then return false, "stopped" end
+			if not isBusy() then return false, "stopped" end
 			if w ~= curWorld() then
 				local area = firstAreaOfWorld(w)
 				if area then
@@ -2378,6 +2379,7 @@ do
 		if not state.active then return false, "stopped" end
 		if not WORDS[kind] then return false, "unknown machine: " .. tostring(kind) end
 		if busy or tpBusy then return false, "already teleporting" end
+		cancelled = false
 		busy, tpBusy = true, true
 		local af = legitTools()
 		if af then
@@ -2393,6 +2395,15 @@ do
 	end
 
 	function api.busy() return busy end
+
+	-- прерывает идущий go(): ходьба и телепорт останавливаются, персонаж остаётся где есть
+	function api.cancel()
+		if not busy then return end
+		cancelled = true
+		local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+		local root = getRoot()
+		if hum and root then pcall(function() hum:MoveTo(root.Position) end) end
+	end
 
 	function api.Destroy()
 		if not state.active then return end
