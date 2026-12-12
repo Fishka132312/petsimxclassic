@@ -2,8 +2,8 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ц12
--- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.qqweqe
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали ц12qje
+-- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
 genv0.__PetsGuiGen = (genv0.__PetsGuiGen or 0) + 1
@@ -83,7 +83,6 @@ local scripts = {
   'Eggs/EggsOpen.lua',
   'Eggs/JustAutoOpen.lua',
   'Auto/AutoCrafting.lua',
-  'Auto/AutoFuse.lua',
   'Auto/AutoIndex.lua',
   'Auto/AutoEnchant.lua',
   'Auto/AutoRankRewards.lua',
@@ -1946,12 +1945,12 @@ local CraftSection = MachinesPage:Section({ Name = "Crafting", Side = 1, Icon = 
 -- Golden и Rainbow можно включить вместе: каждый крафтит, только пока ты рядом со своей машиной (к ней ведут кнопки TP)
 local AutoGoldenToggle, AutoRainbowToggle
 
--- Телепорт к Enchant / Fuse машине (делает Auto/MachineTP.lua: сам ищет нужный мир и встаёт рядом с машиной)
+-- Телепорт к Enchant / Fuse машине (делает Auto/AutoCrafting.lua, env.__MachineTP: сам ищет нужный мир и встаёт рядом с машиной)
 local function tpMachine(kind, title)
 	local genv = (getgenv and getgenv()) or _G
 	local tp = genv.__MachineTP
 	if not tp then
-		Library:Notification({ Title = title, Description = "MachineTP script is not loaded", Duration = 3 })
+		Library:Notification({ Title = title, Description = "AutoCrafting.lua is not loaded", Duration = 3 })
 		return
 	end
 	Library:Notification({ Title = title, Description = "Teleporting...", Duration = 2 })
@@ -2153,7 +2152,7 @@ _G.AutoCraftPetCount = _G.AutoCraftPetCount or 500
 
 local AutoCraftByInvToggle = CraftSection:Toggle({
 	Name = "Auto Craft at selected pet count",
-	Tooltip = "As soon as you have the number of pets set on the slider below, you are teleported to every machine switched on above (Golden -> Fuse -> Rainbow -> Dark Matter, switched-off ones are skipped), it crafts there, and then you are teleported back to the same world and spot. Does not wait for Safe Teleport. No need to press the TP buttons. While this is on, the toggles above only choose which machines to use",
+	Tooltip = "As soon as you have the number of pets set on the slider below, you are teleported to every machine switched on above (Golden -> Fuse -> Rainbow -> Dark Matter, switched-off ones are skipped), it crafts there, and then you are teleported back to the same world and spot. Does not wait for Safe Teleport. With Legit Teleport on, the game teleporter is used (nearest area to each machine), you walk to the machine by hand, one craft every 3 seconds, then teleporter back and walk to the same spot. No need to press the TP buttons. While this is on, the toggles above only choose which machines to use",
 	Flag = "AutoCraftByInventory",
 	Default = false,
 	Callback = function(Value)
