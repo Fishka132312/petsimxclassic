@@ -469,7 +469,7 @@ local function legitTrip(action)
 	local ok, err = pcall(function()
 		task.wait(1)
 		local auto = _G.EggTools and _G.EggTools.AutoOpen
-		if auto and auto.Enabled then -- Auto Open Eggs включён вручную
+		if auto and auto.Enabled and not auto.Afk then -- Auto Open Eggs включён вручную (AFK+TP сам встаёт на паузу)
 			wasAuto, egg, amount = true, auto.Egg, auto.Amount
 			if _G.SetAutoOpenEggs then pcall(_G.SetAutoOpenEggs, false) end
 			task.wait(0.3)
