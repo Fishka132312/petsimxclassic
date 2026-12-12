@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали 
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали wwwwww
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -1347,19 +1347,20 @@ task.spawn(function()
 end)
 
 -- PSX Classic leaderboard. BIG Games public API (no auth), board id copied from the site's own request.
--- GET /v1/leaderboards/:id?page&pageSize (max 100) and /:id/players/:userId. Responses are cached 60s server-side.
-local LB = { Board = "PSXRebornEggs", Base = "https://ps99.biggamesapi.io/v1/leaderboards/", Rows = 20, Busy = false, Top = nil, Ids = {} }
+-- GET /v1/leaderboards/:id?page&pageSize (max 100) and /:id/players/:userId. The API caches responses for 60s,
+-- so polling more often than that can return the same numbers.
+local LB = { Board = "PSXRebornEggs", Base = "https://ps99.biggamesapi.io/v1/leaderboards/", Rows = 25, Interval = 20, Top = nil, Ids = {}, Selected = nil }
 local LBHttp = game:GetService("HttpService")
 
 local LBSection = EggsPage:Section({ Name = "PSX Leaderboard", Side = 2, Icon = "https://files.catbox.moe/61a2kb.png" })
-local LBMe = LBSection:Paragraph({ Name = "Your place", Text = "-" })
+local LBMe = LBSection:Paragraph({ Name = LocalPlayer.Name .. " (you)", Text = "-" })
 local LBTop = LBSection:Paragraph({ Name = "Top", Text = "-" })
 
 local function lbGet(path)
 	local ok, body = pcall(function() return game:HttpGet(LB.Base .. path) end)
-	if not ok then return nil, tostring(body) end
+	if not ok then return nil end
 	local okJ, json = pcall(LBHttp.JSONDecode, LBHttp, body)
-	if not okJ or type(json) ~= "table" or json.status ~= "ok" then return nil, "bad response" end
+	if not okJ or type(json) ~= "table" or json.status ~= "ok" then return nil end
 	return json.data
 end
 
@@ -1369,9 +1370,26 @@ local function lbNum(n)
 	return (r:gsub("^,", ""))
 end
 
-local function lbTarget()
-	local name = tostring(Library.Flags["LbNick"] or ""):gsub("%s", "")
-	if name == "" then return LocalPlayer.UserId end
+local function lbSet(paragraph, text)
+	pcall(function() paragraph:SetText(text) end)
+end
+
+-- "#rank - score" for a UserID; withGap adds how much is needed to pass the player above
+local function lbPlayerText(userId, withGap)
+	local data = lbGet(LB.Board .. "/players/" .. userId)
+	local entry = data and data.entry
+	if not entry then return "Not in the top 10,000 (or request failed)" end
+	local text = "#" .. entry.Rank .. "  -  " .. lbNum(entry.Value)
+	if withGap and entry.Rank > 1 then
+		-- pageSize 1 + page = rank-1 gives exactly the row above
+		local above = lbGet(LB.Board .. "?page=" .. (entry.Rank - 1) .. "&pageSize=1")
+		local row = above and above.entries and above.entries[1]
+		if row then text = text .. "\nTo pass #" .. row.Rank .. ": " .. lbNum(row.Value - entry.Value + 1) end
+	end
+	return text
+end
+
+local function lbUserIdByName(name)
 	local key = name:lower()
 	if LB.Ids[key] then return LB.Ids[key] end
 	local ok, id = pcall(function() return Players:GetUserIdFromNameAsync(name) end)
@@ -1382,95 +1400,109 @@ local function lbTarget()
 	return nil
 end
 
-local function lbRender(targetId)
-	local top = LB.Top
-	if not top then return end
-	local lines = {}
-	for i = 1, math.min(LB.Rows, #top.entries) do
-		local e = top.entries[i]
-		local nm = e.DisplayName or e.Name or tostring(e.UserID)
-		lines[#lines + 1] = string.format("#%d  %s  -  %s%s", e.Rank, nm, lbNum(e.Value), e.UserID == targetId and "  <" or "")
+local function lbUpdateTop()
+	local top = lbGet(LB.Board .. "?page=1&pageSize=" .. LB.Rows)
+	if not (top and type(top.entries) == "table") then
+		lbSet(LBTop, "Request failed")
+		return
 	end
-	pcall(function() LBTop:SetText(table.concat(lines, "\n")) end)
+	local lines = {}
+	for _, e in ipairs(top.entries) do
+		local nm = e.DisplayName or e.Name or tostring(e.UserID)
+		lines[#lines + 1] = string.format("#%d  %s  -  %s%s", e.Rank, nm, lbNum(e.Value), e.UserID == LocalPlayer.UserId and "  <" or "")
+	end
+	lbSet(LBTop, table.concat(lines, "\n"))
 end
 
-local function lbRefresh()
-	if LB.Busy then return end
-	LB.Busy = true
-	task.spawn(function()
-		local targetId = lbTarget()
-		local top = lbGet(LB.Board .. "?page=1&pageSize=100")
-		if top and type(top.entries) == "table" then
-			LB.Top = top
-			lbRender(targetId)
-		else
-			pcall(function() LBTop:SetText("Request failed") end)
-		end
-
-		local me = "Player not found"
-		if targetId then
-			local data = lbGet(LB.Board .. "/players/" .. targetId)
-			local entry = data and data.entry
-			if entry then
-				me = "#" .. entry.Rank .. "  -  " .. lbNum(entry.Value)
-				if entry.Rank > 1 then
-					-- pageSize 1 + page = rank-1 gives exactly the row above
-					local above = lbGet(LB.Board .. "?page=" .. (entry.Rank - 1) .. "&pageSize=1")
-					local row = above and above.entries and above.entries[1]
-					if row then me = me .. "\nTo pass #" .. row.Rank .. ": " .. lbNum(row.Value - entry.Value + 1) end
-				end
-			else
-				me = "Not in the top 10,000 (or request failed)"
-			end
-		end
-		pcall(function() LBMe:SetText(me) end)
-		LB.Busy = false
-	end)
+local function lbUpdateMe()
+	lbSet(LBMe, lbPlayerText(LocalPlayer.UserId, true))
 end
+
+LBSection:Divider()
 
 LBSection:Textbox({
 	Flag = "LbNick",
-	Placeholder = "Nickname (empty = you)",
+	Placeholder = "Search nickname",
 	Finished = true,
-	Callback = function() lbRefresh() end
+	Callback = function() task.spawn(function() LB.UpdateFound() end) end
 })
+local LBFound = LBSection:Paragraph({ Name = "Searched player", Text = "-" })
 
-LBSection:Slider({
-	Name = "Rows shown",
-	Tooltip = "How many rows of the top 100 to show",
-	Flag = "LbRows",
-	Min = 5,
-	Max = 100,
-	Default = 20,
-	Decimals = 1,
+function LB.UpdateFound()
+	local name = tostring(Library.Flags["LbNick"] or ""):gsub("%s", "")
+	if name == "" then
+		lbSet(LBFound, "-")
+		return
+	end
+	local id = lbUserIdByName(name)
+	lbSet(LBFound, id and (name .. ": " .. lbPlayerText(id, false)) or "Player not found")
+end
+
+LBSection:Divider()
+
+local function lbPlayerNames()
+	local names = {}
+	for _, p in ipairs(Players:GetPlayers()) do names[#names + 1] = p.Name end
+	table.sort(names)
+	return names
+end
+
+local LBPickedInfo
+local LBDropdown = LBSection:Dropdown({
+	Name = "Players on server",
+	Tooltip = "Pick a player to see his leaderboard score",
+	Flag = "LbPlayer",
+	Items = lbPlayerNames(),
+	Multi = false,
 	Callback = function(Value)
-		LB.Rows = math.floor(Value)
-		lbRender(lbTarget())
+		LB.Selected = normalize(Value)[1]
+		task.spawn(function() LB.UpdatePicked() end)
 	end
 })
+LBPickedInfo = LBSection:Paragraph({ Name = "Selected player", Text = "-" })
 
-LBSection:Toggle({
-	Name = "Auto refresh",
-	Tooltip = "Refreshes every 60 s (the API caches for 60 s)",
-	Flag = "LbAuto",
-	Default = false,
-	Callback = function() end
-})
+function LB.UpdatePicked()
+	if not LB.Selected then
+		lbSet(LBPickedInfo, "-")
+		return
+	end
+	local p = Players:FindFirstChild(LB.Selected)
+	if not p then
+		lbSet(LBPickedInfo, LB.Selected .. ": left the server")
+		return
+	end
+	lbSet(LBPickedInfo, p.Name .. ": " .. lbPlayerText(p.UserId, false))
+end
 
-LBSection:Button({
-	Name = "Refresh",
-	Callback = function() lbRefresh() end
-})
-
+-- one loop: refresh scores every LB.Interval sec, keep the player list in sync every 3 sec
 task.spawn(function()
-	local t = 0
+	local sinceScores, sinceList = LB.Interval, 0
+	local lastSig = table.concat(lbPlayerNames(), "|")
+	local listDirty = false
 	while alive() do
-		task.wait(1)
-		t += 1
-		if t >= 60 then
-			t = 0
-			if Library.Flags["LbAuto"] then lbRefresh() end
+		if sinceScores >= LB.Interval then
+			sinceScores = 0
+			pcall(lbUpdateTop)
+			pcall(lbUpdateMe)
+			pcall(LB.UpdateFound)
+			pcall(LB.UpdatePicked)
 		end
+		if sinceList >= 3 then
+			sinceList = 0
+			local names = lbPlayerNames()
+			local sig = table.concat(names, "|")
+			if sig ~= lastSig then
+				lastSig = sig
+				listDirty = true
+			end
+			if listDirty and not LBDropdown.IsOpen then
+				listDirty = false
+				pushItems(LBDropdown, names)
+			end
+		end
+		task.wait(1)
+		sinceScores += 1
+		sinceList += 1
 	end
 end)
 
