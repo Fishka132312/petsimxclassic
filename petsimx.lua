@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== ТОКЕН ЗАПУСКА =====
--- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали q
+-- Раньше при повторном запуске GUI старые циклы (while true) не умирали и продолжали q11
 -- со СТАРЫМИ флагами: перезапускали фарм со старыми локациями и воевали с новым GUI.
 -- Теперь каждый запуск получает номер, а все циклы живут только пока он актуален.
 local genv0 = (getgenv and getgenv()) or _G
@@ -598,10 +598,11 @@ startListSync(CoinTypeDropdown, typeStable, function() return selectedTypes end,
 local farmGuiReady = false -- true после загрузки GUI и конфига (до этого без уведомлений)
 local SafeFarmToggle -- создаётся ниже; Pets Auto Farm и Safe Farm включаются только по одному
 local PetsFarmToggle
+local LegitFarmToggle
 local toggleSwitching = false -- защита от рекурсии, когда один тоггл сам выключает другой
 PetsFarmToggle = AutoFarmSection:Toggle({
-	Name = "Pets Auto Farm",
-	Tooltip = "Sends pets to coins in selected locations",
+	Name = "Pets Auto Farm (Fast)",
+	Tooltip = "Sends pets to coins in selected locations and spams hit requests (fast, not legit)",
 	Flag = "PetsAutoFarm",
 	Default = false,
 	Callback = function(Value)
@@ -618,6 +619,11 @@ PetsFarmToggle = AutoFarmSection:Toggle({
 		if Value then
 			-- Safe Farm включён -> выключаем его (вернёт игрока наверх), потом обычный фарм
 			if tools.AutoFarm.SafeStop then pcall(tools.AutoFarm.SafeStop) end
+			if not toggleSwitching and LegitFarmToggle and Library.Flags["LegitFarm"] then
+				toggleSwitching = true
+				pcall(function() LegitFarmToggle:Set(false) end)
+				toggleSwitching = false
+			end
 			if not toggleSwitching and SafeFarmToggle and Library.Flags["SafeFarm"] then
 				toggleSwitching = true
 				pcall(function() SafeFarmToggle:Set(false) end)
@@ -640,9 +646,10 @@ PetsFarmToggle = AutoFarmSection:Toggle({
 				return
 			end
 			tools.AutoFarm.Stop()
+			if tools.AutoFarm.SetLegit then tools.AutoFarm.SetLegit(false) end
 			tools.AutoFarm.Start(selectedLocations)
 		else
-			if not (tools.AutoFarm.IsSafe and tools.AutoFarm.IsSafe()) then -- Safe Farm сам владеет фармом
+			if not (tools.AutoFarm.IsSafe and tools.AutoFarm.IsSafe()) and not (tools.AutoFarm.IsLegit and tools.AutoFarm.IsLegit()) then -- Safe Farm сам владеет фармом
 				tools.AutoFarm.Stop()
 			end
 		end
@@ -677,6 +684,11 @@ SafeFarmToggle = AutoFarmSection:Toggle({
 				pcall(function() PetsFarmToggle:Set(false) end)
 				toggleSwitching = false
 			end
+			if not toggleSwitching and LegitFarmToggle and Library.Flags["LegitFarm"] then
+				toggleSwitching = true
+				pcall(function() LegitFarmToggle:Set(false) end)
+				toggleSwitching = false
+			end
 			if #selectedLocations == 0 then
 				selectedLocations = normalize(Library.Flags["FarmLocations"])
 			end
@@ -707,6 +719,11 @@ task.spawn(function()
 			if not Library.Flags["SafeFarm"] then return end
 			local tools = _G.PetTools
 			if not (tools and tools.AutoFarm and tools.AutoFarm.SafeStart) or (tools.AutoFarm.IsSafe and tools.AutoFarm.IsSafe()) then return end
+			if not toggleSwitching and LegitFarmToggle and Library.Flags["LegitFarm"] then
+				toggleSwitching = true
+				pcall(function() LegitFarmToggle:Set(false) end)
+				toggleSwitching = false
+			end
 			if Library.Flags["PetsAutoFarm"] and PetsFarmToggle and not toggleSwitching then
 				toggleSwitching = true
 				pcall(function() PetsFarmToggle:Set(false) end)
@@ -722,6 +739,88 @@ task.spawn(function()
 			tools.AutoFarm.Stop()
 			if tools.AutoFarm.SetCoinTypes then tools.AutoFarm.SetCoinTypes(types) end
 			tools.AutoFarm.SafeStart(locs)
+		end)
+	end
+end)
+
+-- ===== LEGIT AUTO FARM =====
+-- Pets go to coins by Join Coin requests only (one coin at a time, human-like delays), no hit spam.
+-- Coin Types and Farm Locations are shared with the other farms. Only one of the three farm toggles is on at a time.
+LegitFarmToggle = AutoFarmSection:Toggle({
+	Name = "Legit Auto Farm",
+	Tooltip = "Pets farm that looks like manual play: sends pets to the selected coin types in the selected locations with small delays between coins and no hit spam. Tune it in Farm Settings (Legit)",
+	Flag = "LegitFarm",
+	Default = false,
+	Callback = function(Value)
+		local tools = _G.PetTools
+		if not (tools and tools.AutoFarm and tools.AutoFarm.SetLegit) then
+			if Value and farmGuiReady then
+				Library:Notification({
+					Title = "Pets Farm",
+					Description = "AutoFarm.lua is outdated (no Legit Farm). Update it on GitHub",
+					Duration = 5
+				})
+			end
+			return
+		end
+
+		if Value then
+			if tools.AutoFarm.SafeStop then pcall(tools.AutoFarm.SafeStop) end
+			if not toggleSwitching and PetsFarmToggle and Library.Flags["PetsAutoFarm"] then
+				toggleSwitching = true
+				pcall(function() PetsFarmToggle:Set(false) end)
+				toggleSwitching = false
+			end
+			if not toggleSwitching and SafeFarmToggle and Library.Flags["SafeFarm"] then
+				toggleSwitching = true
+				pcall(function() SafeFarmToggle:Set(false) end)
+				toggleSwitching = false
+			end
+			if #selectedLocations == 0 then
+				selectedLocations = normalize(Library.Flags["FarmLocations"])
+			end
+			if #selectedLocations == 0 then
+				if farmGuiReady then
+					Library:Notification({
+						Title = "Pets Farm",
+						Description = "Select at least one location",
+						Duration = 3
+					})
+				end
+				return -- the guard below starts it once locations are loaded
+			end
+			tools.AutoFarm.Stop()
+			if tools.AutoFarm.SetCoinTypes then tools.AutoFarm.SetCoinTypes(selectedTypes) end
+			tools.AutoFarm.SetLegit(true)
+			tools.AutoFarm.Start(selectedLocations)
+		else
+			if not toggleSwitching and tools.AutoFarm.IsLegit and tools.AutoFarm.IsLegit() then
+				tools.AutoFarm.Stop()
+			end
+		end
+	end
+})
+
+-- Legit guard: toggle is on but the farm is not running (config applied late, locations loaded late)
+task.spawn(function()
+	while alive() do
+		task.wait(1)
+		pcall(function()
+			if not Library.Flags["LegitFarm"] then return end
+			if Library.Flags["SafeFarm"] or Library.Flags["PetsAutoFarm"] then return end
+			local tools = _G.PetTools
+			if not (tools and tools.AutoFarm and tools.AutoFarm.SetLegit) or tools.AutoFarm.Enabled then return end
+			local locs = normalize(Library.Flags["FarmLocations"])
+			if #locs == 0 then locs = selectedLocations end
+			if #locs == 0 then return end
+			selectedLocations = locs
+			local types = normalize(Library.Flags["FarmCoinTypes"])
+			if #types == 0 then types = selectedTypes end
+			selectedTypes = types
+			tools.AutoFarm.Stop()
+			if tools.AutoFarm.SetCoinTypes then tools.AutoFarm.SetCoinTypes(types) end
+			tools.AutoFarm.SetLegit(true)
+			tools.AutoFarm.Start(locs)
 		end)
 	end
 end)
@@ -749,6 +848,7 @@ task.spawn(function()
 			selectedTypes = types
 			tools.AutoFarm.Stop()
 			if tools.AutoFarm.SetCoinTypes then tools.AutoFarm.SetCoinTypes(types) end
+			if tools.AutoFarm.SetLegit then tools.AutoFarm.SetLegit(false) end
 			tools.AutoFarm.Start(locs)
 		end)
 	end
@@ -829,7 +929,7 @@ end
 local PetCountAtStart = math.max(getPetCount(), math.floor(tonumber(cfgDefault("PetsPerCoin", 1)) or 1), 2)
 
 local FarmSettings = EventPage:Section({
-	Name = "Farm Settings",
+	Name = "Farm Settings (Fast)",
 	Description = "Pets count and speed (applies instantly)",
 	Side = 2,
 	Icon = "https://files.catbox.moe/3giadu.png"
@@ -1056,6 +1156,97 @@ FarmSettings:Slider({
 		setCfg("HopTime", Value)
 	end
 })
+
+-- ===== FARM SETTINGS (LEGIT) =====
+-- Written into _G.PetTools.Config (Legit* keys), read by AutoFarm.lua only while Legit Auto Farm is on.
+local LegitSettings = EventPage:Section({
+	Name = "Farm Settings (Legit)",
+	Description = "Settings for Legit Auto Farm (applies instantly)",
+	Side = 2,
+	Icon = "https://files.catbox.moe/3giadu.png"
+})
+
+local LegitPetsSlider
+LegitPetsSlider = LegitSettings:Slider({
+	Name = "Pets per coin",
+	Tooltip = "How many pets are sent to each coin request",
+	Flag = "FarmLegitPetsPerCoin",
+	Min = 1,
+	Max = PetCountAtStart,
+	Default = math.clamp(cfgDefault("LegitPetsPerCoin", 1), 1, PetCountAtStart),
+	Decimals = 1,
+	Callback = function(Value)
+		setCfg("LegitPetsPerCoin", math.floor(Value))
+	end
+})
+
+LegitSettings:Toggle({
+	Name = "Send extra pets",
+	Tooltip = "Idle pets (when coins are fewer than pets) join already taken coins",
+	Flag = "FarmLegitJoinExtra",
+	Default = cfgDefault("LegitJoinExtra", true) and true or false,
+	Callback = function(Value)
+		setCfg("LegitJoinExtra", Value and true or false)
+	end
+})
+
+LegitSettings:Slider({
+	Name = "Click delay",
+	Tooltip = "Pause between two coin requests (randomized by about 20%). Higher = looks more manual, slower farm",
+	Flag = "FarmLegitClickDelay",
+	Min = 0.1,
+	Max = 2,
+	Default = math.clamp(cfgDefault("LegitClickDelay", 0.4), 0.1, 2),
+	Decimals = 0.05,
+	Suffix = " s",
+	Callback = function(Value)
+		setCfg("LegitClickDelay", Value)
+	end
+})
+
+local LEGIT_MODES = {
+	["Nearest"] = "Nearest",
+	["Biggest first"] = "Biggest",
+	["Smallest first"] = "Smallest",
+}
+
+LegitSettings:Dropdown({
+	Name = "Farm mode",
+	Tooltip = "Nearest = closest coins. Biggest/Smallest first = by coin health",
+	Flag = "FarmLegitMode",
+	Items = { "Nearest", "Biggest first", "Smallest first" },
+	Default = "Nearest",
+	Multi = false,
+	Callback = function(Value)
+		local mode = LEGIT_MODES[normalize(Value)[1] or ""]
+		if mode then setCfg("LegitMode", mode) end
+	end
+})
+
+LegitSettings:Slider({
+	Name = "Hit fallback",
+	Tooltip = "If a coin's health has not dropped for this many seconds, pets get hit requests too. 0 = never send hit requests",
+	Flag = "FarmLegitFallback",
+	Min = 0,
+	Max = 10,
+	Default = math.clamp(cfgDefault("LegitFallback", 3), 0, 10),
+	Decimals = 0.5,
+	Suffix = " s",
+	Callback = function(Value)
+		setCfg("LegitFallback", Value)
+	end
+})
+
+local legitAppliedMax = PetCountAtStart
+task.spawn(function()
+	while alive() do
+		task.wait(1)
+		local n = math.max(getPetCount(), 2)
+		if n > legitAppliedMax and setSliderMax(LegitPetsSlider, n) then
+			legitAppliedMax = n
+		end
+	end
+end)
 
 -------------------------Main-----------------------
 
