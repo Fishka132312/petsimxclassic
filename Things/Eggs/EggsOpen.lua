@@ -2,7 +2,7 @@
 -- CONFIG
 --------------------------------------------------------------------------------
 local CONFIG = {
-	TeleportDistance = 10, -- if teleport is on and you are farther than this from the egg, teleport to it
+	TeleportDistance = 10, -- if teleport is on and you are farther than this from the egg, teleport to itчччч
 	MaxFailures      = 5,  -- every N failures in a row -> a notification is shown (auto-open NEVER stops by itself)
 	FailDelay        = 0,  -- pause after a failed purchase
 	SpamPerFrame     = 4,    -- plain auto-open (no AFK+TP): purchase calls fired per frame. There are NO delays in this mode
@@ -1450,6 +1450,295 @@ task.spawn(function()
 end)
 
 task.spawn(getLib)
+
+--------------------------------------------------------------------------------
+-- 5. PET WEBHOOK
+-- Config lives in _G.PetWebhookCfg (written by the GUI): Enabled, Url, Rarities (list), OnlyHatched.
+-- New pets are detected by new uids in Save.Pets. "Hatched" = an egg signal happened around the moment the pet appeared.
+--------------------------------------------------------------------------------
+do
+	local HttpService = game:GetService("HttpService")
+
+	local Cfg = _G.PetWebhookCfg
+	if type(Cfg) ~= "table" then
+		Cfg = { Enabled = false, Url = "", Rarities = {}, OnlyHatched = true }
+		_G.PetWebhookCfg = Cfg
+	end
+
+	local RARITY_ORDER = { "Basic", "Rare", "Epic", "Legendary", "Mythical", "Secret", "Exclusive", "Event" }
+	local RARITY_COLOR = {
+		Basic = 0xB0B0B0, Rare = 0x3498DB, Epic = 0x9B59B6, Legendary = 0xF1C40F,
+		Mythical = 0xE74C3C, Secret = 0x1ABC9C, Exclusive = 0xE91E63, Event = 0xFF9800,
+		Huge = 0xFF5252, Titanic = 0xFF1744,
+	}
+	local DEFAULT_COLOR = 0x95A5A6
+
+	local Webhook = { Cfg = Cfg }
+
+	function Webhook.GetRarities()
+		local seen, list = {}, {}
+		local dir = Lib and Lib.Directory and Lib.Directory.Pets
+		if type(dir) == "table" then
+			for _, d in pairs(dir) do
+				if type(d) == "table" and type(d.rarity) == "string" then seen[d.rarity] = true end
+			end
+		end
+		for _, r in ipairs(RARITY_ORDER) do
+			if seen[r] then
+				list[#list + 1] = r
+				seen[r] = nil
+			end
+		end
+		local rest = {}
+		for r in pairs(seen) do rest[#rest + 1] = r end
+		table.sort(rest)
+		for _, r in ipairs(rest) do list[#list + 1] = r end
+		list[#list + 1] = "Huge"
+		list[#list + 1] = "Titanic"
+		return list
+	end
+
+	local function normalizeUrl(url)
+		url = tostring(url or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		if url == "" then return "" end
+		if url:match("^%d+/[%w_%-]+$") then
+			url = "https://discord.com/api/webhooks/" .. url
+		end
+		if not url:match("^https?://") then url = "https://" .. url end
+		if not url:find("/api/webhooks/", 1, true) then return "" end
+		return url
+	end
+
+	local function proxyUrl(url)
+		local rest = url:match("webhooks/(.+)")
+		return rest and ("https://webhook.lewisakura.moe/api/webhooks/" .. rest) or nil
+	end
+
+	local function httpRequest()
+		return (syn and syn.request) or (http and http.request) or http_request or request
+	end
+
+	local function post(url, body)
+		local req = httpRequest()
+		if not req then return false, 0 end
+		local ok, res = pcall(req, {
+			Url = url,
+			Method = "POST",
+			Headers = { ["Content-Type"] = "application/json" },
+			Body = body,
+		})
+		if not ok or type(res) ~= "table" then return false, 0 end
+		local code = tonumber(res.StatusCode) or 0
+		return code >= 200 and code < 300, code
+	end
+
+	-- direct first, then the proxy (some executors block discord.com)
+	local function deliver(url, payload)
+		local body = HttpService:JSONEncode(payload)
+		for attempt = 1, 3 do
+			local ok, code = post(url, body)
+			if ok then return true end
+			if code == 429 then
+				task.wait(3)
+			else
+				local alt = proxyUrl(url)
+				if alt and url:find("discord", 1, true) then
+					local ok2 = post(alt, body)
+					if ok2 then return true end
+				end
+				return false
+			end
+		end
+		return false
+	end
+
+	local thumbCache = {}
+	local function thumbUrl(asset)
+		local id = tostring(asset or ""):match("%d+")
+		if not id then return nil end
+		if thumbCache[id] then return thumbCache[id] end
+		local ok, body = pcall(function()
+			return game:HttpGet("https://thumbnails.roblox.com/v1/assets?assetIds=" .. id .. "&size=420x420&format=Png")
+		end)
+		if ok and body then
+			local ok2, data = pcall(function() return HttpService:JSONDecode(body) end)
+			local row = ok2 and data and data.data and data.data[1]
+			if row and row.imageUrl then
+				thumbCache[id] = row.imageUrl
+				return row.imageUrl
+			end
+		end
+		return nil
+	end
+
+	local function petKind(p)
+		if p.dm then return "Dark Matter" end
+		if p.r then return "Rainbow" end
+		if p.g then return "Golden" end
+		return "Normal"
+	end
+
+	local function buildPayload(p, dir, title)
+		local name = dir and dir.name or tostring(p.id)
+		local rarity = dir and dir.rarity or "Unknown"
+		local kind = petKind(p)
+		if p.sh then kind = kind .. " Shiny" end
+
+		local tag = rarity
+		if dir and dir.titanic then tag = "Titanic" elseif dir and dir.huge then tag = "Huge" end
+
+		local asset
+		if dir then
+			if p.dm then asset = dir.darkMatterThumbnail
+			elseif p.r then asset = dir.rainbowThumbnail
+			elseif p.g then asset = dir.goldenThumbnail end
+			asset = asset or dir.thumbnail
+		end
+
+		local embed = {
+			title = title or "New pet hatched!",
+			color = RARITY_COLOR[tag] or RARITY_COLOR[rarity] or DEFAULT_COLOR,
+			fields = {
+				{ name = "Pet", value = "`" .. name .. "`", inline = true },
+				{ name = "Rarity", value = "`" .. rarity .. "`", inline = true },
+				{ name = "Type", value = "`" .. kind .. "`", inline = true },
+				{ name = "Account", value = "||" .. LocalPlayer.Name .. "||", inline = false },
+			},
+			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+		}
+		if tag ~= rarity then
+			table.insert(embed.fields, 3, { name = "Class", value = "`" .. tag .. "`", inline = true })
+		end
+		local img = thumbUrl(asset)
+		if img then embed.thumbnail = { url = img } end
+		return { username = "Pet Drops", embeds = { embed } }
+	end
+
+	local function wanted(dir)
+		if not dir then return false end
+		local sel = Cfg.Rarities
+		if type(sel) ~= "table" then return false end
+		local set = {}
+		for _, v in pairs(sel) do
+			if type(v) == "string" then set[v] = true end
+		end
+		if dir.titanic and set.Titanic then return true end
+		if dir.huge and set.Huge then return true end
+		return set[dir.rarity] == true
+	end
+
+	local queue = {}
+	local function push(payload)
+		queue[#queue + 1] = payload
+	end
+
+	-- Test: sends a random real pet from the game's directory. Trigger: _G.PetWebhookTest = true
+	-- (or call _G.EggTools.Webhook.Test()). Ignores the toggle and the rarity filter.
+	function Webhook.Test()
+		local url = normalizeUrl(Cfg.Url)
+		if url == "" then return false, "Webhook URL is empty or invalid" end
+		local dir = Lib and Lib.Directory and Lib.Directory.Pets
+		if type(dir) ~= "table" then return false, "Pet directory not loaded" end
+		local ids = {}
+		for id, d in pairs(dir) do
+			if type(d) == "table" and d.name and d.thumbnail then ids[#ids + 1] = id end
+		end
+		if #ids == 0 then return false, "No pets found in the directory" end
+		local id = ids[math.random(#ids)]
+		local d = dir[id]
+		local pet = { id = id, sh = math.random() < 0.3 }
+		local roll = math.random(4)
+		if roll == 2 then pet.g = true elseif roll == 3 then pet.r = true elseif roll == 4 then pet.dm = true end
+		local ok = deliver(url, buildPayload(pet, d, "Webhook test"))
+		return ok, ok and ("Sent: " .. tostring(d.name)) or "Delivery failed"
+	end
+
+	-- sender: one message per second at most (Discord rate limit)
+	task.spawn(function()
+		while _G.EggToolsGen == myGen do
+			if _G.PetWebhookTest then
+				_G.PetWebhookTest = false
+				task.spawn(function()
+					local ok, msg = Webhook.Test()
+					notify("Webhook test: " .. tostring(msg))
+				end)
+			end
+			local item = table.remove(queue, 1)
+			if item then
+				local url = normalizeUrl(Cfg.Url)
+				if url ~= "" then pcall(deliver, url, item) end
+				task.wait(1)
+			else
+				task.wait(0.3)
+			end
+		end
+	end)
+
+	-- watcher: new uids in Save.Pets
+	task.spawn(function()
+		local known, pending = {}, {}
+		local inited = false
+		local t0 = os.clock()
+		local lastEggAt = -1e9
+		local lastSum = startCount + doneCount
+
+		while _G.EggToolsGen == myGen do
+			pcall(function()
+				local lib = getLib()
+				local save = lib and lib.Save and lib.Save.Get()
+				local pets = save and save.Pets
+				if type(pets) ~= "table" then return end
+
+				local sum = startCount + doneCount
+				if sum ~= lastSum or isOpening() then
+					lastSum = sum
+					lastEggAt = os.clock()
+				end
+
+				if not inited then
+					if #pets == 0 and os.clock() - t0 < 20 then return end
+					for _, p in ipairs(pets) do
+						if p.uid then known[p.uid] = true end
+					end
+					inited = true
+					return
+				end
+
+				local now = os.clock()
+				for _, p in ipairs(pets) do
+					local uid = p.uid
+					if uid and not known[uid] then
+						known[uid] = true
+						pending[#pending + 1] = { pet = p, at = now, eggAt = lastEggAt }
+					end
+				end
+
+				local i = 1
+				while i <= #pending do
+					local item = pending[i]
+					if now - item.at >= 1.5 then
+						table.remove(pending, i)
+						local hatched = (not Cfg.OnlyHatched) or (not signalsHooked)
+							or math.max(item.eggAt, lastEggAt) >= item.at - 4
+						local dir = lib.Directory and lib.Directory.Pets and lib.Directory.Pets[item.pet.id]
+						if Cfg.Enabled and hatched and wanted(dir) and normalizeUrl(Cfg.Url) ~= "" then
+							local p, d = item.pet, dir
+							task.spawn(function()
+								local ok, payload = pcall(buildPayload, p, d)
+								if ok then push(payload) end
+							end)
+						end
+					else
+						i += 1
+					end
+				end
+			end)
+			task.wait(0.25)
+		end
+	end)
+
+	EggTools.Webhook = Webhook
+end
 
 --------------------------------------------------------------------------------
 -- UNLOAD
