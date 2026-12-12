@@ -1946,6 +1946,21 @@ local CraftSection = MachinesPage:Section({ Name = "Crafting", Side = 1, Icon = 
 local AutoGoldenToggle, AutoRainbowToggle
 
 -- Телепорт к Enchant / Fuse машине (делает Auto/AutoCrafting.lua, env.__MachineTP: сам ищет нужный мир и встаёт рядом с машиной)
+local function userCommand(fn)
+	local af = _G.PetTools and _G.PetTools.AutoFarm
+	if af and af.NewCommand then af.NewCommand() end
+	local epoch = af and af.WalkEpoch and af.WalkEpoch()
+	local t0 = os.clock()
+	while _G.RankTripBusy and os.clock() - t0 < 20 do task.wait(0.2) end
+	while true do
+		if epoch and af.WalkEpoch() ~= epoch then return false, "cancelled" end
+		local ok, why = fn()
+		local busy = why == "busy" or why == "already teleporting" or why == "another teleport is already running"
+		if ok or not busy or os.clock() - t0 > 20 then return ok, why end
+		task.wait(0.3)
+	end
+end
+
 local function tpMachine(kind, title)
 	local genv = (getgenv and getgenv()) or _G
 	local tp = genv.__MachineTP
@@ -1955,7 +1970,7 @@ local function tpMachine(kind, title)
 	end
 	Library:Notification({ Title = title, Description = "Teleporting...", Duration = 2 })
 	task.spawn(function()
-		local ok, why = tp.go(kind)
+		local ok, why = userCommand(function() return tp.go(kind) end)
 		Library:Notification({
 			Title = title,
 			Description = ok and "Teleported next to the machine" or ("Failed: " .. tostring(why)),
@@ -1973,7 +1988,7 @@ local function tpToMachine(stateKey, title)
 		return
 	end
 	task.spawn(function()
-		local ok, why = st.goToMachine()
+		local ok, why = userCommand(st.goToMachine)
 		Library:Notification({
 			Title = title,
 			Description = ok and "Teleported next to the machine" or ("Failed: " .. tostring(why)),
@@ -2054,7 +2069,7 @@ CraftSection:Button({
 		end
 		Library:Notification({ Title = "Dark Matter", Description = "Teleporting...", Duration = 2 })
 		task.spawn(function()
-			local ok, why = st.goToMachine()
+			local ok, why = userCommand(st.goToMachine)
 			Library:Notification({
 				Title = "Dark Matter",
 				Description = ok and "Teleported next to the Dark Matter Machine" or ("Failed: " .. tostring(why)),
@@ -2936,7 +2951,7 @@ RewardsSection:Button({
 	Callback = function()
 		local f = _G.TestRankTrip
 		if f then
-			pcall(f)
+			task.spawn(userCommand, f)
 		else
 			Library:Notification({ Title = "Rewards", Description = "AutoRankRewards is not loaded", Duration = 3 })
 		end
