@@ -4,7 +4,7 @@
 local CONFIG = {
 	TeleportDistance = 10, -- if teleport is on and you are farther than this from the egg, teleport to it
 	MaxFailures      = 5,  -- every N failures in a row -> a notification is shown (auto-open NEVER stops by itself)
-	FailDelay        = 1,  -- pause after a failed purchase
+	FailDelay        = 0.3,  -- pause after a failed purchase
 	SpamPerFrame     = 4,    -- plain auto-open (no AFK+TP): purchase calls fired per frame. There are NO delays in this mode
 	SpamMaxInflight  = 64,   -- plain auto-open: safety cap of calls waiting for a server reply (only stops runaway thread growth)
 	PipeCdWindow     = 2,    -- plain auto-open: a refusal within this many sec after a success = server cooldown, not an error (not counted)
