@@ -1,14 +1,12 @@
--- AutoMachines: Golden + Rainbow + Dark Matter + Fuse + Auto Craft по числу петов в одном файле.eqwqe
--- Управляется GUI (petsimx.lua) через глобальные переменные и объекты состояния в getgenv():
---   _G.AutoGoldenCraft / AutoGoldenPets(1-6)    -> env.__AutoGolden.goToMachine()
---   _G.AutoRainbowCraft / AutoRainbowPets(1-6)  -> env.__AutoRainbow.goToMachine()
---   _G.AutoDarkMatter / AutoDarkMatterPets(1-6) -> env.__AutoDarkMatter.goToMachine() / GetStatus() / GetAutoCraftStatus() / collectNow()
---   _G.AutoFuse / AutoFusePets(3-12), _G.AutoCraftByInventory / AutoCraftPetCount(100-1000), _G.SafeTeleport
--- Также здесь живёт MachineTP (кнопки TP to Fuse / Enchant Machine, env.__MachineTP) - отдельный AutoFuse.lua больше не нужен.
--- Legit Teleport (_G.LegitTeleport): вместо Safe Teleport / прямого тепа к машине - телепорт игры в ближайшую к машине локацию, дальше персонаж идёт пешком,
---   крафт раз в 3 сек, потом телепорт обратно в свою локацию и пешком на то же место (ходьба/телепорт берутся из AutoFarm.lua: LegitTeleport / LegitWalk).
--- Повторный запуск: env.__AutoMachines.Destroy() гасит прошлую копию (RUN_ID отсекает наложение запусков).
--- Закрытие GUI: env.PetsSignal вызывает Destroy (потоки, коннекты, коробки Safe Teleport, флаги).
+-- AutoMachines: Golden + Rainbow + Dark Matter + Fuse + Auto Craft by pet count. Controlled by petsimx.lua via _G and getgenv() state:
+-- _G.AutoGoldenCraft / AutoGoldenPets(1-6) -> env.__AutoGolden.goToMachine()
+-- _G.AutoRainbowCraft / AutoRainbowPets(1-6) -> env.__AutoRainbow.goToMachine()
+-- _G.AutoDarkMatter / AutoDarkMatterPets(1-6) -> env.__AutoDarkMatter.goToMachine() / GetStatus() / GetAutoCraftStatus() / collectNow()
+-- _G.AutoFuse / AutoFusePets(3-12), _G.AutoCraftByInventory / AutoCraftPetCount(100-1000), _G.SafeTeleport
+-- MachineTP (Fuse / Enchant Machine, env.__MachineTP) also lives here.
+-- Legit Teleport (_G.LegitTeleport): game teleport to the area nearest the machine, walk there, craft every 3s,
+-- then teleport home and walk back (AutoFarm.lua: LegitTeleport / LegitWalk).
+-- Re-running calls env.__AutoMachines.Destroy() (RUN_ID blocks overlap). env.PetsSignal calls Destroy on GUI close.
 local env = (getgenv and getgenv()) or _G
 local UMB_KEY, HOOK_KEY = "__AutoMachines", "__AutoMachinesHook"
 
@@ -42,7 +40,7 @@ local function stopCrafterState(s)
 	if wasRunning then pcall(function() Library.Variables.UsingMachine = false end) end
 end
 
--- замок телепорта: одновременно возит игрока только один модуль
+-- teleport lock: only one module moves the player at a time
 local tpBusy = false
 
 local function timed(sec, fn, ...)
@@ -78,9 +76,9 @@ local function stopVelocity(root)
 	end)
 end
 
--- Safe Teleport (_G.SafeTeleport): телепорт к машине опускает игрока на SAFE_DEPTH студов ниже неё,
--- в невидимую закрытую коробку с ноуклипом. Коробки называются MachineSafeBox, чтобы другие скрипты
--- не принимали их за укрытие от яиц. Если машина не принимает действия на такой глубине - уменьшить SAFE_DEPTH.
+-- Safe Teleport (_G.SafeTeleport): the player is put SAFE_DEPTH studs below the machine in an invisible noclip box.
+-- Boxes are named MachineSafeBox so other scripts don't treat them as egg hideouts.
+-- If the machine rejects actions at that depth, lower SAFE_DEPTH.
 local SAFE_DEPTH = 15
 local SafeTP = {
 	DEPTH = SAFE_DEPTH, SIZE = 16, HEIGHT = 12, THICK = 4, MAXBOXES = 6,
@@ -193,7 +191,7 @@ function SafeTP.box(pos)
 	return floor
 end
 
--- настоящая цель -> CFrame на DEPTH ниже + коробка. Safe Teleport выключен -> cf как есть
+-- real target -> CFrame DEPTH lower + box; unchanged if Safe Teleport is off
 function SafeTP.dest(cf)
 	if not SafeTP.on() then
 		if next(SafeTP.PARTS) then SafeTP.clear() end
@@ -218,7 +216,7 @@ function SafeTP.standing(pos)
 	return false
 end
 
--- при остановке: если игрок в коробке, поднимает его обратно, чтобы не упал под карту
+-- on stop: lift the player out of the box so they don't fall under the map
 function SafeTP.shutdown()
 	local ch = player.Character
 	local root = ch and ch:FindFirstChild("HumanoidRootPart")
@@ -230,7 +228,7 @@ function SafeTP.shutdown()
 	SafeTP.clear()
 end
 
--- позиция над землёй (для расстояния до машины): внутри коробки добавляем DEPTH
+-- above-ground position (for machine distance): adds DEPTH inside the box
 function SafeTP.real(pos)
 	if SafeTP.standing(pos) then return pos + Vector3.new(0, SafeTP.DEPTH, 0) end
 	return pos
@@ -347,7 +345,7 @@ local function machinePos(inst)
 	return inst.Position
 end
 
--- ctx = { exact = имя в map.Interactive, match = function(lowerName) -> bool, cache }
+-- ctx = { exact = name in map.Interactive, match = function(lowerName) -> bool, cache }
 local function findModel(ctx, area)
 	if not inMachineWorld(area) then ctx.cache = nil; return nil end
 	local c = ctx.cache
@@ -522,7 +520,7 @@ local function waitLanded(area, startPos, sec)
 	return false
 end
 
--- способы телепорта по порядку; успех = мир реально сменился и персонаж приземлился
+-- teleport methods in order; success = world actually changed and the character landed
 local TELEPORT_STRATEGIES = {
 	{ "game function", function(area)
 		local r = timed(40, TeleportFn, area)
@@ -597,7 +595,7 @@ local function dbgName(f)
 	return n
 end
 
--- достаёт из upvalue-ов Network.Invoke помощник _remoteFunction(name) -> RemoteFunction (Network.Invoke для поиска вызывать нельзя: блокирует и логирует)
+-- gets _remoteFunction(name) -> RemoteFunction from Network.Invoke upvalues (calling Network.Invoke itself gets blocked and logged)
 local function getResolver(carrier, wantName)
 	if type(carrier) ~= "function" or not debug.getupvalues then return nil end
 	local okU, ups = pcall(debug.getupvalues, carrier)
@@ -608,12 +606,12 @@ local function getResolver(carrier, wantName)
 	return type(ups[2]) == "function" and ups[2] or nil
 end
 
--- remote крафта Dark Matter машины, общий для хука и автокрафта
+-- Dark Matter craft remote, shared by the hook and auto craft
 local dmHolder = env.__AutoMachinesDMHolder or {}
 env.__AutoMachinesDMHolder = dmHolder
 
--- Один хук __namecall: ловит InvokeServer(uids) при Library.Variables.UsingMachine и по первому пету определяет remote:
--- обычный -> Golden, golden -> Rainbow, rainbow -> Dark Matter. Ставится один раз за сессию; env.__AutoMachinesOff делает его пассивным.
+-- Single __namecall hook: catches InvokeServer(uids) while Library.Variables.UsingMachine and picks the remote by the first pet:
+-- normal -> Golden, golden -> Rainbow, rainbow -> Dark Matter. Installed once per session; env.__AutoMachinesOff makes it passive.
 if not env[HOOK_KEY] then
 	env[HOOK_KEY] = true
 	env.__AutoMachinesPending = false
@@ -653,39 +651,40 @@ if not env[HOOK_KEY] then
 	end
 end
 
--- NEAR_DISTANCE: ближе - стоим у машины; FAR_DISTANCE: дальше - крафт не проходит; DELAY: пауза между крафтами (сек)
+-- NEAR_DISTANCE: at the machine; FAR_DISTANCE: crafting fails beyond it; DELAY: pause between crafts (s)
 local NEAR_DISTANCE = 40
 local FAR_DISTANCE  = 60
 local TELEPORT_RETRIES = 5
 local MACHINE_FAIL_COOLDOWN = 8
 local DELAY = 0.5
 
--- ===== LEGIT TELEPORT (_G.LegitTeleport) =====
--- Телепорт игры в ближайшую к машине локацию -> пешком к машине. Крафт в этом режиме идёт раз в LEGIT_CRAFT_DELAY сек.
 local LEGIT_CRAFT_DELAY = 3
 local LEGIT_NEAR = 60
 
 local function legitOn() return _G.LegitTeleport == true end
 
-local warnedNoLegit = false
 local function legitTools()
 	if not legitOn() then return nil end
 	local af = _G.PetTools and _G.PetTools.AutoFarm
 	if af and af.LegitTeleport and af.LegitWalk then return af end
-	if not warnedNoLegit then
-		warnedNoLegit = true
-		warn("[AutoMachines] Legit Teleport needs the new AutoFarm.lua (LegitTeleport / LegitWalk); using the normal teleport")
-	end
 	return nil
 end
 
--- пауза до следующего крафта: legit = ровно LEGIT_CRAFT_DELAY сек между крафтами (spent = сколько уже прошло)
+-- returns aborted(), guarded keepGoing() for a trip that starts now
+local function walkGuard(keepGoing)
+	local af = legitTools()
+	local epoch = af and af.WalkEpoch and af.WalkEpoch()
+	local function aborted() return epoch ~= nil and af.WalkAborted(epoch) end
+	return aborted, function() return not aborted() and keepGoing() end
+end
+
+-- delay before next craft: legit = exactly LEGIT_CRAFT_DELAY between crafts (spent = time already elapsed)
 local function craftGap(spent, normal)
 	if legitOn() then return math.max(0.1, LEGIT_CRAFT_DELAY - (spent or 0)) end
 	return normal
 end
 
--- на время legit-поездки legit фарм ставится на паузу (тот же флаг, что у Auto Rank Reward)
+-- pauses legit farm during a legit trip (same flag as Auto Rank Reward)
 local holdCount, holdPrev = 0, nil
 local function holdFarm(on)
 	if on then
@@ -706,7 +705,7 @@ local function withFarmHold(fn, ...)
 	return table.unpack(r, 2, r.n)
 end
 
--- ждём, пока legit-поездка к яйцу закончится (открытие яиц прерывать нельзя)
+-- wait for the legit egg trip to finish (egg opening must not be interrupted)
 local function legitWaitEggTrip(af, keepGoing)
 	local t0 = os.clock()
 	while af.IsMoving and af.IsMoving() and keepGoing() and os.clock() - t0 < 180 do task.wait(0.3) end
@@ -716,7 +715,7 @@ local function legitFlat(a, b)
 	return Vector2.new(a.X - b.X, a.Z - b.Z).Magnitude
 end
 
--- ближайшая к точке локация этого мира (по площадкам телепорта) -> имя, расстояние
+-- nearest area of this world to a point (by teleport pads) -> name, distance
 local function nearestAreaTo(world, pos)
 	local ok, map = pcall(WC.GetMap)
 	local tps = ok and typeof(map) == "Instance" and map:FindFirstChild("Teleports")
@@ -758,13 +757,15 @@ local function legitStandPoint(inst, fromPos)
 	return Vector3.new(pp.X, baseY + 4, pp.Z)
 end
 
--- legit: телепорт игры в мир машины -> (если надо) в ближайшую к машине локацию -> пешком к машине. true | false, причина
+-- legit: game teleport to the machine's world -> nearest area if needed -> walk. true | false, reason
 local function legitGoToMachine(area, ctx, keepGoing)
 	local af = legitTools()
 	if not af then return false, "Legit Teleport needs the new AutoFarm.lua" end
 	local a = area and Dir.Areas[area]
 	if not a then return false, "unknown area " .. tostring(area) end
 	SafeTP.release()
+	local _, guarded = walkGuard(keepGoing)
+	keepGoing = guarded
 	legitWaitEggTrip(af, keepGoing)
 	holdFarm(true)
 	local ok, res, why = pcall(function()
@@ -793,7 +794,7 @@ local function legitGoToMachine(area, ctx, keepGoing)
 		local mpos = machinePos(inst)
 		if (root.Position - mpos).Magnitude <= NEAR_DISTANCE then return true end
 
-		-- ближайшая к машине локация: телепортируемся в неё, только если она заметно ближе, чем мы сейчас
+		-- teleport to the area nearest the machine only if it is noticeably closer than we are
 		local best, bd = nearestAreaTo(a.world, mpos)
 		if best and bd and bd + 30 < (root.Position - mpos).Magnitude then
 			local okT, errT = af.LegitTeleport(best, keepGoing)
@@ -816,8 +817,8 @@ local function legitGoToMachine(area, ctx, keepGoing)
 	return res, why
 end
 
--- Фабрика Golden/Rainbow. Состояние лежит в env[cfg.key]. Крафтит при _G[cfg.flagCraft] и только у машины (или в пакетном режиме state.runBatch).
--- Машины делят замок env.__MachineCraftUntil: к ним обращаются по очереди.
+-- Golden/Rainbow factory. State is in env[cfg.key]. Crafts when _G[cfg.flagCraft] and at the machine (or in state.runBatch mode).
+-- Machines take turns via the env.__MachineCraftUntil lock.
 local function createCrafter(cfg)
 	local KEY = cfg.key
 
@@ -1020,7 +1021,7 @@ local function createCrafter(cfg)
 		return (SafeTP.real(root.Position) - machinePos(inst)).Magnitude <= FAR_DISTANCE
 	end
 
-	-- телепорт к машине без замка tpBusy (замок держит вызывающий). Возвращает true | false, причина
+	-- teleport without the tpBusy lock (caller holds it). Returns true | false, reason
 	function state._go()
 		if state.tping then return false, "already teleporting" end
 		state.tping = true
@@ -1239,8 +1240,8 @@ local rainbowState = createCrafter({
 	postWait = 0, blockedDelay = 0.05,
 })
 
--- Dark Matter: когда в save.DarkMatterQueue есть готовый пет: запомнить место -> к машине (мир Tech) -> Redeem All -> вернуться на то же место.
--- Область можно задать вручную: _G.DarkMatterArea.
+-- Dark Matter: when save.DarkMatterQueue has a ready pet: save position -> machine (Tech world) -> Redeem All -> return.
+-- _G.DarkMatterArea overrides the area.
 local darkMatterApi
 do
 	local CHECK_INTERVAL    = 5
@@ -1349,8 +1350,9 @@ do
 
 	local function goToMachine()
 		local errs, seen = {}, {}
+		local aborted = walkGuard(alive)
 		local function try(an)
-			if seen[an] or not S.alive then return false end
+			if seen[an] or not S.alive or aborted() then return false end
 			seen[an] = true
 			local ok, err = goToMachineIn(an)
 			if ok then
@@ -1366,7 +1368,7 @@ do
 			if try(an) then return true end
 		end
 
-		if not S.scanAllDone and S.alive then
+		if not S.scanAllDone and S.alive and not aborted() then
 			S.scanAllDone = true
 			local byWorld = {}
 			for an, a in pairs(Dir.Areas) do
@@ -1388,7 +1390,7 @@ do
 		return false, #errs > 0 and table.concat(errs, " | ") or "no suitable areas (set _G.DarkMatterArea = \"<area name>\")"
 	end
 
-	-- save.DarkMatterQueue = { слот -> { petId, readyTime, hardcore } }
+	-- save.DarkMatterQueue = { slot -> { petId, readyTime, hardcore } }
 	local function queue()
 		local save = Library.Save.Get()
 		local q = save and save.DarkMatterQueue
@@ -1573,11 +1575,12 @@ do
 		return { world = curWorld(), cf = cf, area = nearestArea() }
 	end
 
-	-- legit: телепорт игры в свою локацию (если мир другой или далеко) -> пешком на то же место
+	-- legit: game teleport to own area (if other world or far) -> walk to the old position
 	local function legitReturn(origin)
 		local af = legitTools()
 		if not af then return true end
 		SafeTP.release()
+		local _, alive = walkGuard(alive)
 		legitWaitEggTrip(af, alive)
 		holdFarm(true)
 		local ok, res, why = pcall(function()
@@ -1638,11 +1641,13 @@ do
 		return a, b
 	end
 
-	-- поездка: запомнить место -> к машине -> забрать -> вернуться; возврат выполняется в любом случае
+	-- trip: save position -> machine -> collect -> return (return runs regardless of the result)
 	local function runTrip()
 		local origin = rememberPlace()
 		if not origin then return false, "character is not ready" end
 
+		local aborted = walkGuard(alive)
+		if aborted() then return false, "stopped by the user" end
 		setStatus("Dark Matter: going to the machine...")
 		waitCanAct(20, alive)
 		local okM, errM = goToMachine()
@@ -1656,7 +1661,8 @@ do
 		end
 
 		setStatus("Dark Matter: returning...")
-		local okR, errR = returnToPlace(origin)
+		local okR, errR = false, "stopped by the user"
+		if not aborted() then okR, errR = returnToPlace(origin) end
 
 		if collected then
 			setStatus("Dark Matter: collected" .. (okR and "" or " (could not return: " .. tostring(errR) .. ")"))
@@ -1734,8 +1740,8 @@ do
 		if env[KEY] == api then env[KEY] = nil end
 	end
 
-	-- Auto Craft по числу петов: при петов >= _G.AutoCraftPetCount объезжает машины в порядке Golden -> Fuse -> Rainbow -> Dark Matter
-	-- и возвращает игрока в тот же мир и на то же место. Тогглы Golden/Rainbow/Dark Matter/Fuse только выбирают машины.
+	-- Auto Craft: when pet count >= _G.AutoCraftPetCount, visits Golden -> Fuse -> Rainbow -> Dark Matter,
+	-- then returns the player. The Golden/Rainbow/Dark Matter/Fuse toggles only select machines.
 	local DM_PETS_PER_CRAFT = 6
 	local ORCH_CHECK, ORCH_COOLDOWN = 3, 60
 	local orch = { status = "Auto Craft: off", failUntil = 0 }
@@ -1882,7 +1888,7 @@ do
 		match = function(n) return n:find("fuse", 1, true) ~= nil and (n:find("machine", 1, true) ~= nil or n:find("pets", 1, true) ~= nil) end,
 	}
 
-	-- Fuse: N одинаковых петов (id + версия, сила не важна) -> один через remote "Fuse Pets". Эти редкости не сливаются
+	-- Fuse: N identical pets (id + version, strength ignored) -> one via "Fuse Pets"; these rarities are never fused
 	local FUSE_SKIP_RARITIES = { Event = true, Exclusive = true, Secret = true, Mythical = true }
 
 	local function fuseEligible(pet)
@@ -1920,7 +1926,7 @@ do
 		return nil
 	end
 
-	-- skip = { g = true } не трогать golden (ждёт Rainbow), { r = true } не трогать rainbow (ждёт Dark Matter). Возвращает число Fuse-ов, текст ошибки
+	-- skip = { g = true } keeps golden (for Rainbow), { r = true } keeps rainbow (for Dark Matter). Returns fuse count, error text
 	local function fuseAll(maxSec, skip)
 		local nMin = math.floor(tonumber(Library.Shared.FuseMinPets) or 3)
 		local nMax = math.floor(tonumber(Library.Shared.FuseMaxPets) or 12)
@@ -1970,6 +1976,8 @@ do
 		local origin = rememberPlace()
 		if not origin then return false, "character is not ready" end
 		local summary = {}
+		local aborted = walkGuard(alive)
+		if aborted() then return false, "stopped by the user" end
 		waitCanAct(20, alive)
 
 		local function crafter(label, st)
@@ -1985,9 +1993,9 @@ do
 			summary[#summary + 1] = label .. " x" .. tostring(n) .. (err and (" (" .. err .. ")") or "")
 		end
 
-		if useG and S.alive then crafter("Golden", goldenState) end
+		if useG and S.alive and not aborted() then crafter("Golden", goldenState) end
 
-		if useF and S.alive then
+		if useF and S.alive and not aborted() then
 			orch.status = "Auto Craft: Fuse..."
 			local area = townArea()
 			if area then
@@ -1997,9 +2005,9 @@ do
 			summary[#summary + 1] = "Fuse x" .. tostring(n) .. (err and (" (" .. err .. ")") or "")
 		end
 
-		if useR and S.alive then crafter("Rainbow", rainbowState) end
+		if useR and S.alive and not aborted() then crafter("Rainbow", rainbowState) end
 
-		if useD and S.alive then
+		if useD and S.alive and not aborted() then
 			orch.status = "Auto Craft: Dark Matter..."
 			local ok, why = goToMachine()
 			if ok then
@@ -2012,7 +2020,8 @@ do
 		end
 
 		orch.status = "Auto Craft: returning..."
-		local okR, errR = returnToPlace(origin)
+		local okR, errR = false, "stopped by the user"
+		if not aborted() then okR, errR = returnToPlace(origin) end
 		return true, table.concat(summary, ", ") .. (okR and "" or (" | could not return: " .. tostring(errR)))
 	end
 
@@ -2067,6 +2076,7 @@ do
 				if S.busy or tpBusy or Library.Variables.Teleporting then return end
 
 				S.busy, tpBusy = true, true
+				local aborted = walkGuard(alive)
 				local okT, _, b = pcall(withFarmHold, runAutoCraft)
 				S.busy, tpBusy = false, false
 				if not okT then
@@ -2076,6 +2086,7 @@ do
 					orch.status = "Auto Craft: done - " .. tostring(b)
 					if petCount() >= need then orch.failUntil = os.clock() + ORCH_COOLDOWN end
 				end
+				if aborted() then orch.failUntil = os.clock() + ORCH_COOLDOWN end
 			end)
 		end
 	end)
@@ -2132,19 +2143,19 @@ do
 	end)
 end
 
--- ===== MACHINE TP: телепорт к машинам Enchant / Fuse (бывший MachineTP / AutoFuse.lua, теперь внутри этого файла) =====
--- API в env.__MachineTP: tp.go("enchant" | "fuse") -> true | false, причина; tp.near(kind); tp.busy(); tp.Destroy().
--- Где стоит машина, заранее неизвестно: сначала текущий мир, затем по очереди остальные (в первую доступную область каждого).
--- Legit Teleport: телепорт игры (ближайшая к машине локация) и пешком к машине; иначе Safe Teleport / прямой тп, как раньше.
+-- env.__MachineTP: go("enchant"|"fuse") -> true | false, reason; near(kind); busy(); Destroy().
+-- Machine location is unknown in advance: check the current world, then the others (first accessible area of each).
+-- Legit Teleport: game teleport + walking; otherwise Safe / direct teleport.
 local machineTP
 do
 	local MTP_NEAR, WAIT_MAP_SEC = 60, 12
 	local WORDS = { enchant = { "enchant" }, fuse = { "fuse" } }
-	-- в каком мире искать машину в первую очередь (часть имени мира), пока мир не запомнен: Enchant стоит в Fantasy, Fuse - в Town
+	-- world searched first (name substring) until the machine's world is cached
 	local WORLD_HINT = { enchant = "fantasy", fuse = "town" }
 	local state = { active = true }
-	local cancelled = false -- api.cancel(): прервать идущий телепорт/ходьбу к машине
-	local function isBusy() return state.active and not cancelled end
+	local cancelled = false -- api.cancel(): abort the current teleport/walk
+	local goAborted
+	local function isBusy() return state.active and not cancelled and not (goAborted and goAborted()) end
 
 	if env.__MachineTP and env.__MachineTP.Destroy then pcall(env.__MachineTP.Destroy) end
 
@@ -2160,7 +2171,7 @@ do
 		return false
 	end
 
-	-- модель машины в карте ТЕКУЩЕГО мира: сначала Interactive, потом любая модель со словом machine
+	-- machine model in the CURRENT world: Interactive first, then any model with "machine" in its name
 	local function findInMap(kind)
 		local okMap, map = pcall(WC.GetMap)
 		if not (okMap and typeof(map) == "Instance") then return nil end
@@ -2178,9 +2189,8 @@ do
 		return nil
 	end
 
-	-- колечко у машины (площадка, на которой надо стоять): ищем среди частей модели и одноимённых объектов Interactive
+	-- machine ring (pad to stand on): searched among model parts and same-named Interactive objects
 	local RING_WORDS = { "ring", "circle", "pad", "zone", "stand", "platform", "trigger", "touch", "spot", "hitbox", "radius", "region", "area", "aura", "glow" }
-	local ringWarned = {}
 	local function ringOf(kind, inst)
 		local roots = { inst }
 		local okMap, map = pcall(WC.GetMap)
@@ -2207,18 +2217,6 @@ do
 			consider(r)
 			for _, d in ipairs(r:GetDescendants()) do consider(d) end
 		end
-		if not best and not ringWarned[kind] then
-			ringWarned[kind] = true
-			local names = {}
-			for _, r in ipairs(roots) do
-				for _, d in ipairs(r:GetDescendants()) do
-					if d:IsA("BasePart") and #names < 30 then
-						names[#names + 1] = string.format("%s(%s %.0fx%.0fx%.0f)", d.Name, d.ClassName, d.Size.X, d.Size.Y, d.Size.Z)
-					end
-				end
-			end
-			warn("[MachineTP] ring of the " .. kind .. " machine not found, parts: " .. table.concat(names, "; "))
-		end
 		return best
 	end
 
@@ -2240,7 +2238,7 @@ do
 		return pick
 	end
 
-	-- порядок поиска миров: запомненный, мир Town, остальные по worldOrder
+	-- world search order: cached, Town, then the rest by worldOrder
 	local function worldOrderList(kind)
 		local list, seen = {}, {}
 		local function add(w) if w and not seen[w] then seen[w] = true; list[#list + 1] = w end end
@@ -2278,7 +2276,7 @@ do
 		return inst
 	end
 
-	-- обычный режим: тп рядом с машиной (под неё, если включён Safe Teleport)
+	-- normal mode: teleport next to the machine (below it with Safe Teleport)
 	local function standNext(inst, kind)
 		local char = player.Character or player.CharacterAdded:Wait()
 		local root = char:WaitForChild("HumanoidRootPart")
@@ -2291,7 +2289,7 @@ do
 		task.wait(0.5)
 	end
 
-	-- legit: машина уже в текущем мире -> (если далеко) телепорт игры в ближайшую к ней локацию -> пешком
+	-- legit: machine already in this world -> (if far) game teleport to the nearest area -> walk
 	local function legitApproach(kind, inst)
 		local af = legitTools()
 		if not af then return false, "Legit Teleport needs the new AutoFarm.lua" end
@@ -2315,7 +2313,7 @@ do
 		end
 		pcall(function() player:RequestStreamAroundAsync(machinePos(inst)) end)
 		if ring then
-			af.LegitWalk(ring.Position, 1.5, 120, isBusy) -- прямо в колечко
+			af.LegitWalk(ring.Position, 1.5, 120, isBusy) -- straight into the ring
 		else
 			af.LegitWalk(legitStandPoint(inst, root.Position), 4, 120, isBusy)
 		end
@@ -2330,14 +2328,14 @@ do
 		return true
 	end
 
-	-- teleport(area) -> ok, err: legit = teleporter of the game, иначе все способы safeTeleport
+	-- teleport(area) -> ok, err: legit = game teleporter, otherwise all safeTeleport methods
 	local function teleportTo(area)
 		local af = legitTools()
 		if af then return af.LegitTeleport(area, isBusy) end
 		return safeTeleport(area, isBusy, TELEPORT_RETRIES)
 	end
 
-	-- 1) машина в текущем мире; 2) обход миров: телепорт в первую область, ожидание модели; найденный мир пишется в cache
+	-- 1) machine in the current world; 2) else visit each world and wait for the model; the found world is cached
 	local function goInner(kind)
 		if Library.Shared.IsTradingPlaza then return false, "Trading Plaza: teleports are disabled" end
 
@@ -2380,6 +2378,7 @@ do
 		if not WORDS[kind] then return false, "unknown machine: " .. tostring(kind) end
 		if busy or tpBusy then return false, "already teleporting" end
 		cancelled = false
+		goAborted = walkGuard(function() return true end)
 		busy, tpBusy = true, true
 		local af = legitTools()
 		if af then
@@ -2396,7 +2395,7 @@ do
 
 	function api.busy() return busy end
 
-	-- прерывает идущий go(): ходьба и телепорт останавливаются, персонаж остаётся где есть
+	-- aborts the running go(): walking and teleport stop, character stays where it is
 	function api.cancel()
 		if not busy then return end
 		cancelled = true
