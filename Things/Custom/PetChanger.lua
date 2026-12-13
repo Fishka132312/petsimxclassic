@@ -1,4 +1,4 @@
---// PetSkins.luaвф
+--// PetSkins.lua
 --// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
@@ -112,7 +112,7 @@ local function loadVariants()
 	if ok and type(data) == "table" then
 		for uid, v in pairs(data) do
 			if type(uid) == "string" and type(v) == "table" then
-				variants[uid] = { g = v.g == true, r = v.r == true, sh = v.sh == true, dm = v.dm == true }
+				variants[uid] = { g = v.g == true, r = v.r == true, sh = v.sh == true, dm = v.dm == true, roll = tonumber(v.roll) }
 			end
 		end
 	end
@@ -378,6 +378,41 @@ local function pickExtraPower(uid)
 	return nil
 end
 
+-- special enchant of the pet type + dir.guarenteedEnchants (game's spelling), only entries the game knows
+local function fixedPowers(dir)
+	local list, seen = {}, {}
+	local function add(name, level)
+		if type(name) ~= "string" or seen[name] then
+			return
+		end
+		level = resolveLevel(name, level)
+		if powerValid(name, level) then
+			seen[name] = true
+			list[#list + 1] = { name, level }
+		end
+	end
+	if type(dir) ~= "table" or hasNoStrength(dir) then
+		return list, seen
+	end
+	if dir.titanic then
+		add("Titanic", 1)
+	elseif dir.huge then
+		add("Best Friend", 1)
+	elseif dir.evolved then
+		add("Evolved", 1)
+	elseif dir.companionEnchantLevel ~= nil then
+		add("Companion", dir.companionEnchantLevel)
+	end
+	if type(dir.guarenteedEnchants) == "table" then
+		for _, entry in ipairs(dir.guarenteedEnchants) do
+			if type(entry) == "table" then
+				add(entry[1], entry[2])
+			end
+		end
+	end
+	return list, seen
+end
+
 local function buildPowers(real, skinId)
 	local dir = PetDir[skinId]
 	if type(dir) ~= "table" then
@@ -394,29 +429,29 @@ local function buildPowers(real, skinId)
 			end
 		end
 	end
-	local special = nil
-	if dir.titanic then
-		special = { "Titanic", 1 }
-	elseif dir.huge then
-		special = { "Best Friend", 1 }
-	elseif dir.evolved then
-		special = { "Evolved", 1 }
-	elseif dir.companionEnchantLevel ~= nil then
-		special = { "Companion", dir.companionEnchantLevel }
-	end
-	if not special then
-		return regular
-	end
-	special[2] = resolveLevel(special[1], special[2])
-	local out = { special }
-	if dir.titanic or dir.huge then
-		local extra = regular[1] or pickExtraPower(real.uid)
-		if extra then
-			out[#out + 1] = extra
+	local out, seen = fixedPowers(dir)
+	local guaranteed = 0
+	for _, pw in ipairs(out) do
+		if not SPECIAL_POWERS[pw[1]] then
+			guaranteed = guaranteed + 1
 		end
-	else
-		for _, pw in ipairs(regular) do
+	end
+	-- guaranteed enchants take the slots of the real pet's regular ones
+	local slots = #regular
+	if (dir.titanic or dir.huge) then
+		if slots == 0 then
+			regular[1] = pickExtraPower(real.uid)
+		end
+		slots = 1
+	end
+	slots = slots - guaranteed
+	for _, pw in ipairs(regular) do
+		if slots <= 0 then
+			break
+		end
+		if not seen[pw[1]] then
 			out[#out + 1] = pw
+			slots = slots - 1
 		end
 	end
 	return out
@@ -497,6 +532,11 @@ local function skinnedPet(pet)
 			local out = applyVariant(copy, pet.uid)
 			local st = skinStrength(sid)
 			if st and type(out) == "table" then
+				local roll = variants[pet.uid] and variants[pet.uid].roll
+				local low = tonumber(PetDir[sid].strengthMin)
+				if roll and low and low > 0 and low < st then
+					st = math.floor(low + (st - low) * roll + 0.5)
+				end
 				out.s = st * variantMult(out)
 			end
 			return out
@@ -789,7 +829,7 @@ local function variantSig(uid)
 	if not v then
 		return ""
 	end
-	return (v.g and "g" or "") .. (v.r and "r" or "") .. (v.sh and "s" or "") .. (v.dm and "d" or "")
+	return (v.g and "g" or "") .. (v.r and "r" or "") .. (v.sh and "s" or "") .. (v.dm and "d" or "") .. tostring(v.roll or "")
 end
 
 -- PetUI.Create: for these rarities the game makes the Level stroke white and puts a clone of
@@ -3057,6 +3097,17 @@ local function addStroke(label, thickness)
 	return st
 end
 
+-- same "Power" blocks as PetUI
+local function addPowerBlocks(blocks, dir)
+	for _, pw in ipairs((fixedPowers(dir))) do
+		local ok, power, level = pcall(Shared.GetPowerDir, pw[1], pw[2])
+		if ok and power and level then
+			blocks[#blocks + 1] = { "Power", power.title, power.desc, level.isUnique }
+		end
+	end
+	return blocks
+end
+
 local function askVariant(skinId)
 	local dir = PetDir[skinId] or {}
 	local options = {
@@ -3370,7 +3421,7 @@ local function askVariant(skinId)
 			cell.MouseEnter:Connect(function()
 				local okO = pcall(function()
 					local overlay = Library.InfoOverlay
-					overlay.Add(cell, { "Title", variantTip.name, dir.rarity }, { "Rarity", dir.rarity })
+					overlay.Add(cell, unpack(addPowerBlocks({ { "Title", variantTip.name, dir.rarity }, { "Rarity", dir.rarity } }, dir)))
 				end)
 				if okO then
 					-- the game's overlay must be drawn above our dialog
@@ -3606,6 +3657,7 @@ local function makeCell(parent, order, entry, resetPet)
 					{ "Title", (resetPet and "Original: " or "") .. (dir and dir.name or tostring(petId)), dir and dir.rarity },
 					{ "Rarity", dir and dir.rarity },
 				}
+				addPowerBlocks(blocks, dir)
 				local tip = getText()
 				if tip.extra then
 					blocks[#blocks + 1] = { "ClickToOpen", tip.extra }
@@ -3666,6 +3718,8 @@ local function makeCell(parent, order, entry, resetPet)
 				if not variant then
 					return -- cancelled: keep the current look
 				end
+				variant = table.clone(variant)
+				variant.roll = rng:NextNumber()
 			end
 			applySkin(uid, entry.id, variant)
 		end
