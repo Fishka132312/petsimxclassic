@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops alive пп
+-- Without it, re-running the GUI left old while-true loops alive ппекые
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -1257,35 +1257,50 @@ local LegitEggInfo = LegitSettings:Paragraph({
 	Text = "Off"
 })
 
+-- sliders are in minutes, CONFIG keeps seconds
+local function minutesDefault(key, maxMinutes)
+	return math.clamp(math.floor(cfgDefault(key, 300) / 30 + 0.5) / 2, 1, maxMinutes)
+end
+
 LegitSettings:Slider({
 	Name = "Egg trip: farm time",
-	Tooltip = "How long to farm coins in the first selected location between egg trips (1 minute to 1 hour)",
-	Flag = "LegitEggFarmTime",
-	Min = 60,
-	Max = 3600,
-	Default = math.clamp(cfgDefault("LegitEggFarmTime", 300), 60, 3600),
-	Decimals = 1,
-	Suffix = " s",
+	Tooltip = "How long to farm coins in the first selected location between egg trips (1 to 60 minutes)",
+	Flag = "LegitEggFarmMin",
+	Min = 1,
+	Max = 60,
+	Default = minutesDefault("LegitEggFarmTime", 60),
+	Decimals = 0.5,
+	Suffix = " min",
 	Callback = function(Value)
-		setCfg("LegitEggFarmTime", Value)
+		setCfg("LegitEggFarmTime", Value * 60)
 	end
 })
 
 LegitSettings:Slider({
 	Name = "Egg trip: open time",
 	Tooltip = "How long to open eggs per trip (1 minute to 10 hours). The trip ends earlier if the coins run out",
-	Flag = "LegitEggOpenTime",
-	Min = 60,
-	Max = 36000,
-	Default = math.clamp(cfgDefault("LegitEggOpenTime", 300), 60, 36000),
-	Decimals = 1,
-	Suffix = " s",
+	Flag = "LegitEggOpenMin",
+	Min = 1,
+	Max = 600,
+	Default = minutesDefault("LegitEggOpenTime", 600),
+	Decimals = 0.5,
+	Suffix = " min",
 	Callback = function(Value)
-		setCfg("LegitEggOpenTime", Value)
+		setCfg("LegitEggOpenTime", Value * 60)
 	end
 })
 
--- Potions: the logic (refill, "worth using" check) is in AutoFarm.lua, works only in Legit Auto Farm
+LegitSettings:Toggle({
+	Name = "Open until coins run out",
+	Tooltip = "Ignore the open time: stay at the egg until there are not enough coins, then farm for the farm time and come back",
+	Flag = "LegitEggUntilBroke",
+	Default = false,
+	Callback = function(Value)
+		setCfg("LegitEggUntilBroke", Value)
+	end
+})
+
+-- Potions: the logic (use on cooldown) is in AutoFarm.lua, works only in Legit Auto Farm
 do
 	LegitSettings:Divider()
 
@@ -1300,49 +1315,28 @@ do
 		return result
 	end
 
-	local function getBoostItems()
-		local tools = _G.PetTools
-		local af = tools and tools.AutoFarm
-		if not (af and af.GetBoostNames) then return {} end
-		return isolated(af.GetBoostNames, {})
-	end
-
-	local function boostDropdown(name, tooltip, flag)
+	local function boostDropdown(name, tooltip, flag, items)
 		local selected = {}
-		local dropdown = LegitSettings:Dropdown({
+		LegitSettings:Dropdown({
 			Name = name,
 			Tooltip = tooltip,
 			Flag = flag,
-			Items = getBoostItems(),
+			Items = items,
 			Multi = true,
 			Callback = function(Value)
-				selected = normalize(Value)
+				-- a saved config may still hold potions that are no longer offered here
+				local list = {}
+				for _, potion in ipairs(normalize(Value)) do
+					if table.find(items, potion) then list[#list + 1] = potion end
+				end
+				selected = list
 			end
 		})
-		local stable = newStableList(getBoostItems)
-		stable.add(getBoostItems())
-		local function getSelected() return selected end
-		startListSync(dropdown, stable, getSelected, getBoostItems)
-		return getSelected
+		return function() return selected end
 	end
 
-	local getFarmBoosts = boostDropdown("Farm potions", "Used while farming coins and used again when they run out", "LegitFarmBoosts")
-	local getEggBoosts = boostDropdown("Egg potions", "Used while opening eggs on an egg trip", "LegitEggBoosts")
-
-	LegitSettings:Slider({
-		Name = "Potion min use",
-		Tooltip = "Do not use a potion if the time left before the phase ends (farm or eggs) is less than this share of its duration. 0 = always use",
-		Flag = "LegitBoostMinUse",
-		Min = 0,
-		Max = 100,
-		Default = math.floor(cfgDefault("BoostMinUse", 0.5) * 100),
-		Decimals = 5,
-		Suffix = " %",
-		Callback = function(Value)
-			local cfg = farmCfg()
-			if cfg then cfg.BoostMinUse = Value / 100 end
-		end
-	})
+	local getFarmBoosts = boostDropdown("Farm potions", "Used on cooldown while farming coins", "LegitFarmBoosts", { "Triple Coins", "Triple Damage" })
+	local getEggBoosts = boostDropdown("Egg potions", "Used on cooldown while opening eggs on an egg trip", "LegitEggBoosts", { "Super Lucky", "Ultra Lucky" })
 
 	local info = LegitSettings:Paragraph({
 		Name = "Potions",
@@ -1387,7 +1381,7 @@ syncLegitEgg = function()
 		if legit and not eggsOn then
 			cfg.LegitEggFarmTime = 1e9
 		else
-			cfg.LegitEggFarmTime = tonumber(Library.Flags["LegitEggFarmTime"]) or 300
+			cfg.LegitEggFarmTime = (tonumber(Library.Flags["LegitEggFarmMin"]) or 5) * 60
 		end
 	end
 	af.SetLegitEgg(legit, egg, amount)
@@ -3253,7 +3247,7 @@ end
 
 local OptCoins = MiscPage:Section({ Name = "Optimizer: Coins", Side = 1, Icon = PerfIcon })
 
-OptToggle(OptCoins, "Remove far coins", "CoinsFar", "Coins farther than the distance below are taken out of the world and come back when you get close")
+OptToggle(OptCoins, "Remove far coins (Dont use with auto farm)", "CoinsFar", "Coins farther than the distance below are taken out of the world and come back when you get close")
 
 OptCoins:Slider({
 	Name = "Coin distance",
