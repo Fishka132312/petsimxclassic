@@ -1,4 +1,4 @@
---// PetSkins.lua
+--// PetSkins.luaqq
 --// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
@@ -2278,10 +2278,54 @@ local function lookFromGameUI(id)
 	return out
 end
 
+-- PetUI.Create: only these rarities get a RarityGradient (the gradient from Assets.UI.Raritys); every other
+-- rarity (Basic / Rare / Epic) hides it and shows the plain blue cell fill. Gifts are pink.
+local RL = { -- one table: the script is close to Luau's limit of 200 top-level locals
+	gradient = { legendary = true, mythical = true, secret = true, event = true, exclusive = true },
+	plain = Color3.fromRGB(59, 177, 252),
+	gift = Color3.fromRGB(240, 107, 252),
+	looks = {},
+}
+
+function RL.build(dir)
+	local key = string.lower(tostring(dir.rarity or ""))
+	if RL.looks[key] ~= nil then
+		return RL.looks[key] or nil
+	end
+	RL.looks[key] = false
+	local ok, built = pcall(function()
+		local src = template and template:FindFirstChild("RarityGradient")
+		local rar = Library.Assets.UI.Raritys:FindFirstChild(tostring(dir.rarity))
+		if not (src and rar) then
+			return nil
+		end
+		local rg = src:Clone()
+		rar:Clone().Parent = rg
+		rg.ImageColor3 = Color3.new(1, 1, 1)
+		for _, o in ipairs(rg:GetDescendants()) do
+			if o:IsA("UIGradient") then
+				o.Enabled = true
+			end
+		end
+		return rg
+	end)
+	if ok and built then
+		RL.looks[key] = built
+		return built
+	end
+	return nil
+end
+
 local function getLook(id)
 	local dir = PetDir[id]
 	if not dir then
 		return nil
+	end
+	if RL.gradient[string.lower(tostring(dir.rarity or ""))] then
+		local g = RL.build(dir)
+		if g then
+			return g
+		end
 	end
 	local exact = lookCache[lookKey(dir, true)]
 	if exact then
@@ -2301,6 +2345,19 @@ end
 
 local function applyLook(cell, id)
 	local old = cell:FindFirstChild("RarityGradient")
+	local dir0 = PetDir[id]
+	if dir0 and (dir0.isGift or not RL.gradient[string.lower(tostring(dir0.rarity or ""))]) then
+		cell:SetAttribute("PlainRarity", true)
+		pcall(function()
+			if old then
+				old.Visible = false
+			end
+			cell.BackgroundColor3 = dir0.isGift and RL.gift or RL.plain
+			cell.BackgroundTransparency = 0
+		end)
+		return
+	end
+	cell:SetAttribute("PlainRarity", nil)
 	local look = getLook(id)
 	if look then
 		local ok, fresh = pcall(function()
@@ -2799,7 +2856,7 @@ local function askVariant(skinId)
 		cell.Visible = true
 		pcall(applyLook, cell, skinId)
 		local rg = cell:FindFirstChild("RarityGradient")
-		if rg and rg:IsA("GuiObject") then
+		if rg and rg:IsA("GuiObject") and not cell:GetAttribute("PlainRarity") then
 			rg.Visible = true
 		end
 		local icon = cell:FindFirstChild("PetIcon")
@@ -3075,7 +3132,7 @@ local function makeCell(parent, order, entry, resetPet)
 		pcall(applyLook, cell, resetPet and resetPet.id or entry.id)
 	end
 	local rg = cell:FindFirstChild("RarityGradient")
-	if rg and rg:IsA("GuiObject") then
+	if rg and rg:IsA("GuiObject") and not cell:GetAttribute("PlainRarity") then
 		rg.Visible = true -- keep the cell background (it used to be hidden)
 	end
 	cell.Visible = true
