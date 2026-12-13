@@ -1,4 +1,4 @@
---// PetSkins.luaеуые
+--// PetSkins.lua
 --// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
@@ -531,6 +531,71 @@ end
 local LIGHT_PURPLE = Color3.fromRGB(175, 125, 255)
 local levelStyle = {} -- colours copied from the game's own labels
 local levelCache = {} -- [uid] = { skin = id, text = "42m" }
+
+-- PetUI.Create: for these rarities the game makes the Level stroke white and puts a clone of
+-- Assets.UI.Raritys[rarity] (rotating UIGradient) inside the stroke, that gradient is the real colour.
+local RARITY_STROKE = { Legendary = true, Mythical = true, Secret = true, Event = true, Exclusive = true }
+local RARITY_GRAD_NAME = "PetSkinsRarityGrad"
+local rarityGrads = {}
+
+local function applyRarityStroke(lvl, dir)
+	local stroke = lvl and lvl:FindFirstChildOfClass("UIStroke")
+	if not stroke or type(dir) ~= "table" then
+		return
+	end
+	local rarity = tostring(dir.rarity or "")
+	local ours = stroke:FindFirstChild(RARITY_GRAD_NAME)
+	if RARITY_STROKE[rarity] then
+		if not (ours and ours:GetAttribute("PetSkinsRarity") == rarity) then
+			for _, c in ipairs(stroke:GetChildren()) do
+				if c:IsA("UIGradient") then
+					c:Destroy()
+				end
+			end
+			local assets = ReplicatedStorage:FindFirstChild("Assets")
+			local ui = assets and assets:FindFirstChild("UI")
+			local folder = ui and ui:FindFirstChild("Raritys")
+			local src = folder and folder:FindFirstChild(rarity)
+			if src then
+				local g = src:Clone()
+				g.Name = RARITY_GRAD_NAME
+				g:SetAttribute("PetSkinsRarity", rarity)
+				g.Parent = stroke
+				rarityGrads[#rarityGrads + 1] = g
+			end
+		end
+		if stroke.Color ~= Color3.new(1, 1, 1) then
+			stroke.Color = Color3.new(1, 1, 1)
+		end
+		return
+	end
+	local removed = false
+	for _, c in ipairs(stroke:GetChildren()) do
+		if c:IsA("UIGradient") then
+			c:Destroy()
+			removed = true
+		end
+	end
+	local want = levelStyle.normalStroke or (removed and Color3.new(0, 0, 0)) or nil
+	if want and stroke.Color ~= want then
+		stroke.Color = want
+	end
+end
+
+connections[#connections + 1] = RunService.RenderStepped:Connect(function()
+	if unloaded or #rarityGrads == 0 then
+		return
+	end
+	local rot = os.clock() * 60
+	for i = #rarityGrads, 1, -1 do
+		local g = rarityGrads[i]
+		if g.Parent then
+			g.Rotation = rot
+		else
+			table.remove(rarityGrads, i)
+		end
+	end
+end)
 local SUFFIXES = { "", "k", "m", "b", "t", "qd", "qn", "sx", "sp", "oc", "no", "dc" }
 
 local function formatStrength(n)
@@ -630,10 +695,7 @@ local function applyLevelText(uid, skinId, item)
 			if levelStyle.normal and lvl.TextColor3 ~= levelStyle.normal then
 				lvl.TextColor3 = levelStyle.normal
 			end
-			local stroke = lvl:FindFirstChildOfClass("UIStroke")
-			if stroke and levelStyle.normalStroke and stroke.Color ~= levelStyle.normalStroke then
-				stroke.Color = levelStyle.normalStroke
-			end
+			applyRarityStroke(lvl, dir)
 			local ours = lvl:FindFirstChild("PetSkinsGradient")
 			if ours then
 				ours:Destroy()
@@ -737,7 +799,10 @@ connections[#connections + 1] = RunService.RenderStepped:Connect(function()
 							end
 						elseif lvl.Text ~= "" then
 							levelStyle.normal = lvl.TextColor3
-							levelStyle.normalStroke = stroke and stroke.Color or levelStyle.normalStroke
+							local strokeGrad = stroke and stroke:FindFirstChildOfClass("UIGradient")
+							if stroke and not strokeGrad then
+								levelStyle.normalStroke = stroke.Color
+							end
 							levelStyle.normalHadGradient = grad ~= nil
 						end
 					end
@@ -2041,10 +2106,7 @@ local function styleLevel(lvl, marks, strengthId)
 		lvl.Visible = true
 		lvl.Text = text
 		lvl.TextColor3 = levelStyle.normal or Color3.new(1, 1, 1)
-		local stroke = lvl:FindFirstChildOfClass("UIStroke")
-		if stroke and levelStyle.normalStroke then
-			stroke.Color = levelStyle.normalStroke
-		end
+		applyRarityStroke(lvl, PetDir[strengthId])
 		return
 	end
 	lvl.Visible = true
