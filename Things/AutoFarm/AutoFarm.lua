@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).11
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).11312131
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -1220,16 +1220,21 @@ end
 
 -- The game picks the closest NOT farming pet per click and marks it farming only after Join Coin returns,
 -- so the next click must wait for the game's "Coin Selected" signal (fired after a successful Join Coin).
-local function legitClick(coin, a)
+local function legitClick(coin, a, groupSize)
 	local t0 = os.clock()
-	a.fired += 1
+	local n = groupSize or 1
+	a.fired += n
 	Legit.requested[a.id] = t0
-	legitSelect(coin)
+	if groupSize then
+		pcall(Library.Signal.Fire, "Group Select Coin", coin) -- the game sends all pets at once
+	else
+		legitSelect(coin)
+	end
 	while Legit.on and assignments[coin] == a and (Legit.sel[a.id] or 0) < t0 and os.clock() - t0 < 1.5 do
 		task.wait(0.03)
 	end
 	local ok = (Legit.sel[a.id] or 0) >= t0
-	if not ok then a.fired -= 1 end
+	if not ok then a.fired -= n end
 	return ok
 end
 
@@ -1348,7 +1353,12 @@ function PetController.LegitStep(locations)
 	end
 
 	Legit.nextAt = now + legitGap()
+	local group = used == 0 and want >= total and total > 1 and a.fired == 0
 	task.spawn(function()
+		if group then
+			if Legit.on and assignments[target] == a then legitClick(target, a, total) end
+			return
+		end
 		for i = 1, want do
 			if i > 1 then task.wait(legitGap() * 0.5) end
 			if not Legit.on or assignments[target] ~= a then return end
