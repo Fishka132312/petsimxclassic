@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops alive ппекые
+-- Without it, re-running the GUI left old while-true loops alive ппекые53
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -1604,11 +1604,12 @@ task.spawn(function()
 		local tools = _G.EggTools
 		if tools then
 			local text = (tools.IsLearned and tools.IsLearned())
-				and "Remote found"
+				and ""
 				or "Remote not found yet (searching automatically...)"
 			if tools.AutoOpen.Enabled then
-				text = text .. "\nOpened: " .. tostring(tools.AutoOpen.Opened)
+				text = text .. (text ~= "" and "\n" or "") .. "Opened: " .. tostring(tools.AutoOpen.Opened)
 			end
+			if text == "" then text = "-" end
 			pcall(function() EggInfo:SetText(text) end)
 
 			-- if auto open stopped by itself (errors), turn the toggle off
@@ -1989,6 +1990,9 @@ end
 
 LBSection:Divider()
 
+local LBPlayers = LBSection:Paragraph({ Name = "Players on server", Text = "-" })
+LB.Scores = {}
+
 local function lbPlayerNames()
 	local names = {}
 	for _, p in ipairs(Players:GetPlayers()) do names[#names + 1] = p.Name end
@@ -1996,62 +2000,71 @@ local function lbPlayerNames()
 	return names
 end
 
-local LBPickedInfo
-local LBDropdown = LBSection:Dropdown({
-	Name = "Players on server",
-	Tooltip = "Pick a player to see his leaderboard score",
-	Flag = "LbPlayer",
-	Items = lbPlayerNames(),
-	Multi = false,
-	Callback = function(Value)
-		LB.Selected = normalize(Value)[1]
-		task.spawn(function() LB.UpdatePicked() end)
+-- refetch = true asks the API for everyone, false only for players without cached score
+local function lbUpdatePlayers(refetch)
+	local list = Players:GetPlayers()
+	for _, p in ipairs(list) do
+		if not alive() then return end
+		if refetch or LB.Scores[p.UserId] == nil then
+			local data = lbGet(LB.Board .. "/players/" .. p.UserId)
+			local e = data and data.entry
+			local rank, value = e and tonumber(e.Rank), e and tonumber(e.Value)
+			LB.Scores[p.UserId] = (rank and value) and { Rank = rank, Value = value } or false
+			task.wait(0.1)
+		end
 	end
-})
-LBPickedInfo = LBSection:Paragraph({ Name = "Selected player", Text = "-" })
 
-function LB.UpdatePicked()
-	if not LB.Selected then
-		lbSet(LBPickedInfo, "-")
-		return
+	local rows = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		rows[#rows + 1] = { Player = p, Score = LB.Scores[p.UserId] or nil }
 	end
-	local p = Players:FindFirstChild(LB.Selected)
-	if not p then
-		lbSet(LBPickedInfo, LB.Selected .. ": left the server")
-		return
+	table.sort(rows, function(a, b)
+		if a.Score and b.Score then return a.Score.Rank < b.Score.Rank end
+		if (a.Score ~= nil) ~= (b.Score ~= nil) then return a.Score ~= nil end
+		return a.Player.Name:lower() < b.Player.Name:lower()
+	end)
+
+	local lines = {}
+	for _, r in ipairs(rows) do
+		local mark = r.Player == LocalPlayer and "  <" or ""
+		if r.Score then
+			lines[#lines + 1] = string.format("#%d  %s  -  %s%s", r.Score.Rank, r.Player.Name, lbNum(r.Score.Value), mark)
+		else
+			lines[#lines + 1] = r.Player.Name .. "  -  not in the top 10,000" .. mark
+		end
 	end
-	lbSet(LBPickedInfo, p.Name .. ": " .. lbPlayerText(p.UserId, false))
+	lbSet(LBPlayers, #lines > 0 and table.concat(lines, "\n") or "-")
 end
 
--- one loop: refresh scores every LB.Interval sec, keep the player list in sync every 3 sec
+-- scores: refresh every LB.Interval sec
 task.spawn(function()
-	local sinceScores, sinceList = LB.Interval, 0
-	local lastSig = table.concat(lbPlayerNames(), "|")
-	local listDirty = false
+	local since = LB.Interval
 	while alive() do
-		if sinceScores >= LB.Interval then
-			sinceScores = 0
+		if since >= LB.Interval then
+			since = 0
 			pcall(lbUpdateTop)
 			pcall(lbUpdateMe)
 			pcall(LB.UpdateFound)
-			pcall(LB.UpdatePicked)
-		end
-		if sinceList >= 3 then
-			sinceList = 0
-			local names = lbPlayerNames()
-			local sig = table.concat(names, "|")
-			if sig ~= lastSig then
-				lastSig = sig
-				listDirty = true
-			end
-			if listDirty and not LBDropdown.IsOpen then
-				listDirty = false
-				pushItems(LBDropdown, names)
-			end
 		end
 		task.wait(1)
-		sinceScores += 1
-		sinceList += 1
+		since += 1
+	end
+end)
+
+-- players on server: full refresh every LB.Interval sec, only new players when someone joins or leaves
+task.spawn(function()
+	local since = LB.Interval
+	local lastSig = ""
+	while alive() do
+		local sig = table.concat(lbPlayerNames(), "|")
+		local full = since >= LB.Interval
+		if full or sig ~= lastSig then
+			lastSig = sig
+			if full then since = 0 end
+			pcall(lbUpdatePlayers, full)
+		end
+		task.wait(1)
+		since += 1
 	end
 end)
 
@@ -2537,7 +2550,8 @@ task.spawn(function()
 
 			local needs = s.needs or {}
 			local function row(label, learned, hint)
-				lines[#lines + 1] = label .. ": " .. (learned and "learned" or ("NOT learned - " .. hint))
+				if learned then return end
+				lines[#lines + 1] = label .. ": NOT learned - " .. hint
 			end
 
 			row("Eggs", remoteLearned(s.eggRemote), "open any egg manually once")
