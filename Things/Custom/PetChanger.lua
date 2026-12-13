@@ -1,4 +1,4 @@
---// PetSkins.lua
+--// PetSkins.luaуцуцуйцу
 --// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
@@ -226,14 +226,57 @@ local origStrength = Shared.ComputePetStrength
 
 -- ComputePetStrength just returns pet.s, so a pet without s gives 0. A normal pet's real power lives in
 -- Directory (strengthMax); Huge / Titanic and eggs / gifts have no number (the game prints ??? / ????).
-local function skinStrength(id)
-	local dir = PetDir[id]
+local function dirStrength(dir)
 	if type(dir) ~= "table" or dir.huge or dir.titanic or hasNoStrength(dir) then
 		return nil
 	end
 	local v = tonumber(dir.strengthMax)
 	if v and v > 0 and v == v and v < math.huge then
 		return v
+	end
+	return nil
+end
+
+local function skinStrength(id)
+	return dirStrength(PetDir[id])
+end
+
+-- Shared.PetTypeMult: Golden x3, Rainbow x7, Dark Matter x20, Shiny x2.5 (checked against real inventory pets:
+-- Directory strength x multiplier = pet.s). Shiny stacks on top of the type multiplier.
+local function typeMult(name, default)
+	local t = Shared.PetTypeMult
+	local v = type(t) == "table" and tonumber(t[name]) or nil
+	return v or default
+end
+
+local function variantMult(pet)
+	local m = 1
+	if pet.dm then
+		m = typeMult("Dark Matter", 20)
+	elseif pet.r then
+		m = typeMult("Rainbow", 7)
+	elseif pet.g then
+		m = typeMult("Golden", 3)
+	end
+	if pet.sh then
+		m = m * typeMult("Shiny", 2.5)
+	end
+	return m
+end
+
+-- number of "?" the strength label shows: Titanic 4, Huge 3, Exclusive pet without strength in Directory 2
+local function strengthMarks(dir)
+	if type(dir) ~= "table" then
+		return nil
+	end
+	if dir.titanic then
+		return 4
+	end
+	if dir.huge then
+		return 3
+	end
+	if string.lower(tostring(dir.rarity or "")) == "exclusive" and not hasNoStrength(dir) and not dirStrength(dir) then
+		return 2
 	end
 	return nil
 end
@@ -251,7 +294,7 @@ local function skinnedPet(pet)
 			local out = applyVariant(copy, pet.uid)
 			local st = skinStrength(sid)
 			if st and type(out) == "table" then
-				out.s = st
+				out.s = st * variantMult(out)
 			end
 			return out
 		end
@@ -530,7 +573,15 @@ end
 -- pets and "????" for Titanic pets, a number ("42m") for everything else.
 local LIGHT_PURPLE = Color3.fromRGB(175, 125, 255)
 local levelStyle = {} -- colours copied from the game's own labels
-local levelCache = {} -- [uid] = { skin = id, text = "42m" }
+local levelCache = {} -- [uid] = { skin = id .. variant signature, text = "42m" }
+
+local function variantSig(uid)
+	local v = variants[uid]
+	if not v then
+		return ""
+	end
+	return (v.g and "g" or "") .. (v.r and "r" or "") .. (v.sh and "s" or "") .. (v.dm and "d" or "")
+end
 
 -- PetUI.Create: for these rarities the game makes the Level stroke white and puts a clone of
 -- Assets.UI.Raritys[rarity] (rotating UIGradient) inside the stroke, that gradient is the real colour.
@@ -637,7 +688,7 @@ local function applyLevelText(uid, skinId, item)
 		lvl:SetAttribute("PetSkinsHidden", nil)
 		lvl.Visible = true
 	end
-	local marks = dir.titanic and 4 or (dir.huge and 3 or nil)
+	local marks = strengthMarks(dir)
 	if marks then
 		local want = string.rep("?", marks)
 		if lvl.Text ~= want then
@@ -675,17 +726,19 @@ local function applyLevelText(uid, skinId, item)
 		-- the skin is a normal pet: show its own strength from Directory (also replaces the real pet's number / ???)
 		local wasMarks = string.match(lvl.Text, "^%s*%?+%s*$") ~= nil
 		local cached = levelCache[uid]
-		if not cached or cached.skin ~= skinId or (not cached.text and wasMarks) then
+		local cacheKey = skinId .. "|" .. variantSig(uid)
+		if not cached or cached.skin ~= cacheKey or (not cached.text and wasMarks) then
 			local text = nil
 			local st = skinStrength(skinId)
 			if st then
-				text = formatStrength(st)
+				local sp = skinnedPet(origGet(uid))
+				text = formatStrength(type(sp) == "table" and type(sp.s) == "number" and sp.s or st)
 			elseif wasMarks then
 				local real = origGet(uid)
 				local ok, val = pcall(origStrength, skinnedPet(real))
 				text = ok and formatStrength(val) or nil
 			end
-			cached = { skin = skinId, text = text }
+			cached = { skin = cacheKey, text = text }
 			levelCache[uid] = cached
 		end
 		if cached.text then
@@ -896,7 +949,7 @@ local function scanTooltip(uid, skinId)
 		if d:IsA("TextLabel") and d.Text ~= "" and not d:FindFirstAncestor("PetSkinsGui") then
 			local plain = stripTags(d.Text)
 			if string.match(plain, "^%s*%?+%s*$") then
-				if isSkinned and isReallyVisible(d) and (skinDir.huge or skinDir.titanic) then
+				if isSkinned and isReallyVisible(d) and strengthMarks(skinDir) then
 					trackedLabels[#trackedLabels + 1] = { label = d, kind = "strength" }
 				end
 			elseif plain ~= skinDir.name and isReallyVisible(d) then
@@ -966,7 +1019,7 @@ connections[#connections + 1] = RunService.RenderStepped:Connect(function()
 	if not skinDir then
 		return
 	end
-	local wantMarks = skinDir.titanic and 4 or (skinDir.huge and 3 or nil)
+	local wantMarks = strengthMarks(skinDir)
 	for _, t in ipairs(trackedLabels) do
 		local label = t.label
 		if label.Parent then
@@ -3218,7 +3271,7 @@ local function makeCell(parent, order, entry, resetPet)
 			icon.Image = imageFor(nil, entry.id) or icon.Image
 			icon.ImageTransparency = 0
 		end
-		styleLevel(cell:FindFirstChild("Level"), entry.titanic and 4 or (entry.huge and 3 or nil), (not hasNoStrength(PetDir[entry.id])) and entry.id or nil)
+		styleLevel(cell:FindFirstChild("Level"), strengthMarks(PetDir[entry.id]), (not hasNoStrength(PetDir[entry.id])) and entry.id or nil)
 	end
 
 	-- same background + hover card as the real inventory cells: the game builds those with
