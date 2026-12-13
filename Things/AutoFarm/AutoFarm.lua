@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).11
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).ыыыы
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -845,7 +845,14 @@ end
 -- send a set of pets to a coin (isExtra - addition to an already accepted coin)
 local function sendPets(coin, a, pets, isExtra)
 	if #pets == 0 then return end
-	if not remotesReady() then
+	local ready
+	if Legit.on then -- legit only needs Join Coin here, Farm Coin is captured from the game's own hits
+		if needRF() and Library then pcall(resolveFarmRemotes) end
+		ready = not needRF()
+	else
+		ready = remotesReady()
+	end
+	if not ready then
 		for _, id in ipairs(pets) do a.pending[id] = nil end -- FIX: пет мог быть помечен занятым заранее
 		if not isExtra and assignments[coin] == a then assignments[coin] = nil end
 		return
