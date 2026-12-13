@@ -1,4 +1,4 @@
---// PetSkins.lua
+--// PetSkins.lua333
 --// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
@@ -264,7 +264,8 @@ local function variantMult(pet)
 	return m
 end
 
--- number of "?" the strength label shows: Titanic 4, Huge 3, Exclusive pet without strength in Directory 2
+-- number of "?" the strength label shows: Titanic 4, Huge 3, Exclusive pet without strength in Directory 2 (purple),
+-- every Event pet 2 (blue, second return value "event")
 local function strengthMarks(dir)
 	if type(dir) ~= "table" then
 		return nil
@@ -275,7 +276,11 @@ local function strengthMarks(dir)
 	if dir.huge then
 		return 3
 	end
-	if string.lower(tostring(dir.rarity or "")) == "exclusive" and not hasNoStrength(dir) and not dirStrength(dir) then
+	local rarity = string.lower(tostring(dir.rarity or ""))
+	if rarity == "event" and not hasNoStrength(dir) then
+		return 2, "event"
+	end
+	if rarity == "exclusive" and not hasNoStrength(dir) and not dirStrength(dir) then
 		return 2
 	end
 	return nil
@@ -694,6 +699,8 @@ end
 -- strength label of an inventory cell ("Level" in the game's gui): the game prints "???" for Huge
 -- pets and "????" for Titanic pets, a number ("42m") for everything else.
 local LIGHT_PURPLE = Color3.fromRGB(175, 125, 255)
+local EVENT_BLUE = Color3.fromRGB(70, 170, 255)
+local EVENT_TEXT = Color3.fromRGB(215, 238, 255)
 local levelStyle = {} -- colours copied from the game's own labels
 local levelCache = {} -- [uid] = { skin = id .. variant signature, text = "42m" }
 
@@ -810,8 +817,31 @@ local function applyLevelText(uid, skinId, item)
 		lvl:SetAttribute("PetSkinsHidden", nil)
 		lvl.Visible = true
 	end
-	local marks = strengthMarks(dir)
-	if marks then
+	local marks, markKind = strengthMarks(dir)
+	if marks and markKind == "event" then
+		local want = string.rep("?", marks)
+		if lvl.Text ~= want then
+			lvl.Text = want
+		end
+		if lvl.TextColor3 ~= EVENT_TEXT then
+			lvl.TextColor3 = EVENT_TEXT
+		end
+		local ownGrad = lvl:FindFirstChild("PetSkinsGradient")
+		if ownGrad then
+			ownGrad:Destroy()
+		end
+		local stroke = lvl:FindFirstChildOfClass("UIStroke")
+		if stroke then
+			for _, c in ipairs(stroke:GetChildren()) do
+				if c:IsA("UIGradient") then
+					c:Destroy()
+				end
+			end
+			if stroke.Color ~= EVENT_BLUE then
+				stroke.Color = EVENT_BLUE
+			end
+		end
+	elseif marks then
 		local want = string.rep("?", marks)
 		if lvl.Text ~= want then
 			lvl.Text = want
@@ -1067,8 +1097,14 @@ local function scanTooltip(uid, skinId)
 	names = nameHistory[uid]
 	names[skinDir.name] = nil -- the current name is never "stale"
 
+	local petsFrame = invGui and invGui.Main and invGui.Main:FindFirstChild("Pets")
 	for _, d in ipairs(PlayerGui:GetDescendants()) do
-		if d:IsA("TextLabel") and d.Text ~= "" and not d:FindFirstAncestor("PetSkinsGui") then
+		if
+			d:IsA("TextLabel")
+			and d.Text ~= ""
+			and not d:FindFirstAncestor("PetSkinsGui")
+			and not (petsFrame and d:IsDescendantOf(petsFrame))
+		then
 			local plain = stripTags(d.Text)
 			if string.match(plain, "^%s*%?+%s*$") then
 				if isSkinned and isReallyVisible(d) and strengthMarks(skinDir) then
@@ -2264,7 +2300,7 @@ do
 	end
 end
 
-local function styleLevel(lvl, marks, strengthId)
+local function styleLevel(lvl, marks, strengthId, markKind)
 	if not (lvl and lvl:IsA("TextLabel")) then
 		return
 	end
@@ -2286,6 +2322,19 @@ local function styleLevel(lvl, marks, strengthId)
 	end
 	lvl.Visible = true
 	lvl.Text = string.rep("?", marks)
+	if markKind == "event" then
+		lvl.TextColor3 = EVENT_TEXT
+		local evStroke = lvl:FindFirstChildOfClass("UIStroke")
+		if evStroke then
+			for _, c in ipairs(evStroke:GetChildren()) do
+				if c:IsA("UIGradient") then
+					c:Destroy()
+				end
+			end
+			evStroke.Color = EVENT_BLUE
+		end
+		return
+	end
 	lvl.TextColor3 = levelStyle.huge or Color3.fromRGB(245, 235, 255)
 	local stroke = lvl:FindFirstChildOfClass("UIStroke")
 	if stroke then
@@ -3393,7 +3442,8 @@ local function makeCell(parent, order, entry, resetPet)
 			icon.Image = imageFor(nil, entry.id) or icon.Image
 			icon.ImageTransparency = 0
 		end
-		styleLevel(cell:FindFirstChild("Level"), strengthMarks(PetDir[entry.id]), (not hasNoStrength(PetDir[entry.id])) and entry.id or nil)
+		local entryMarks, entryKind = strengthMarks(PetDir[entry.id])
+		styleLevel(cell:FindFirstChild("Level"), entryMarks, (not hasNoStrength(PetDir[entry.id])) and entry.id or nil, entryKind)
 	end
 
 	-- same background + hover card as the real inventory cells: the game builds those with
