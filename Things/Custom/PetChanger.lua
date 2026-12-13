@@ -1,4 +1,4 @@
---// PetSkins.lua
+--// PetSkins.luaуйцуйуйуйуйуцйу
 --// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
@@ -409,6 +409,86 @@ local function skinPowers(real, skinId)
 	return out
 end
 
+-- pet colours, same rules as PetUI: dir.colorVariants[pet.cv].Color, then pet.vc (random per pet) or dir.vertexColor
+local function prepareTint(vec)
+	local f = Library.Functions
+	local ok, c = pcall(function()
+		return f.ClampColor(f.CorrectColor(f.VecToColor(vec)))
+	end)
+	if ok and typeof(c) == "Color3" then
+		return c
+	end
+	return Color3.new(math.clamp(vec.X, 0, 1), math.clamp(vec.Y, 0, 1), math.clamp(vec.Z, 0, 1))
+end
+
+local function tintFor(pet)
+	local dir = type(pet) == "table" and PetDir[pet.id] or nil
+	if type(dir) ~= "table" then
+		return nil
+	end
+	local color = nil
+	local cvDir = type(dir.colorVariants) == "table" and pet.cv ~= nil and dir.colorVariants[pet.cv] or nil
+	if type(cvDir) == "table" and typeof(cvDir.Color) == "Color3" then
+		color = cvDir.Color
+	end
+	local vec = nil
+	if type(pet.vc) == "table" then
+		local okV, v = pcall(function()
+			return Vector3.new(table.unpack(pet.vc))
+		end)
+		if okV then
+			vec = v
+		end
+	elseif typeof(dir.vertexColor) == "Vector3" then
+		vec = dir.vertexColor
+	end
+	if vec then
+		color = prepareTint(vec)
+	end
+	return color
+end
+
+local function sortedVariantKeys(dir)
+	local keys = {}
+	if type(dir) == "table" and type(dir.colorVariants) == "table" then
+		for k in pairs(dir.colorVariants) do
+			keys[#keys + 1] = k
+		end
+		table.sort(keys, function(a, b)
+			return tostring(a) < tostring(b)
+		end)
+	end
+	return keys
+end
+
+-- colour shown in the skin lists (fixed vertexColor, or the first colour variant)
+local function previewTint(id)
+	local dir = PetDir[id]
+	local keys = sortedVariantKeys(dir)
+	return tintFor({ id = tostring(id), cv = keys[1] })
+end
+
+-- a skin with colour variants gets one random variant per pet (stable for that pet), like a freshly hatched pet
+local cvCache = {}
+local function applySkinColor(data, uid, skinId)
+	data.vc, data.cv, data.rep = nil, nil, nil
+	local keys = sortedVariantKeys(PetDir[skinId])
+	if #keys == 0 or type(uid) ~= "string" then
+		return
+	end
+	local cacheKey = uid .. "|" .. skinId
+	local key = cvCache[cacheKey]
+	if key == nil then
+		local seed = 0
+		for i = 1, #uid do
+			seed = (seed * 31 + string.byte(uid, i)) % 1000003
+		end
+		key = keys[(seed % #keys) + 1]
+		cvCache[cacheKey] = key
+	end
+	data.cv = key
+end
+
 local function skinnedPet(pet)
 	if type(pet) == "table" and pet.uid then
 		local sid = skins[pet.uid]
@@ -417,6 +497,7 @@ local function skinnedPet(pet)
 			copy.id = sid
 			if pet.id ~= sid then
 				copy.powers = skinPowers(pet, sid)
+				applySkinColor(copy, pet.uid, sid)
 			end
 			local out = applyVariant(copy, pet.uid)
 			local st = skinStrength(sid)
@@ -470,6 +551,9 @@ local function hookedSpawn(petData, player, ...)
 		if skinId and PetDir[skinId] then
 			data = table.clone(petData)
 			data.id = skinId
+			if petData.id ~= skinId then
+				applySkinColor(data, petData.uid, skinId)
+			end
 			applyVariant(data, petData.uid)
 		end
 	end
@@ -925,6 +1009,12 @@ end)
 -- the cell. Remove whatever the chosen look (variants[uid], {} = normal) does not have.
 local rainbowGuard = setmetatable({}, { __mode = "k" }) -- [icon] = connection
 local lastFxScan = 0
+local function iconColorFor(uid)
+	local real = skins[uid] and origGet(uid)
+	local sp = real and skinnedPet(real)
+	return (sp and tintFor(sp)) or Color3.new(1, 1, 1)
+end
+
 local function cleanMutationFx(uid, cell)
 	if not cell then
 		return
@@ -933,14 +1023,18 @@ local function cleanMutationFx(uid, cell)
 	if not v.r then
 		local icon = cell:FindFirstChild("PetIcon")
 		if icon and (icon:IsA("ImageLabel") or icon:IsA("ImageButton")) then
-			if icon.ImageColor3 ~= Color3.new(1, 1, 1) then
-				icon.ImageColor3 = Color3.new(1, 1, 1)
+			local want = iconColorFor(uid)
+			if icon.ImageColor3 ~= want then
+				icon.ImageColor3 = want
 			end
 			if not rainbowGuard[icon] then
 				rainbowGuard[icon] = icon:GetPropertyChangedSignal("ImageColor3"):Connect(function()
 					local vv = variants[uid]
-					if not unloaded and skins[uid] and not (vv and vv.r) and icon.ImageColor3 ~= Color3.new(1, 1, 1) then
-						icon.ImageColor3 = Color3.new(1, 1, 1)
+					if not unloaded and skins[uid] and not (vv and vv.r) then
+						local wantNow = iconColorFor(uid)
+						if icon.ImageColor3 ~= wantNow then
+							icon.ImageColor3 = wantNow
+						end
 					end
 				end)
 				connections[#connections + 1] = rainbowGuard[icon]
@@ -2042,8 +2136,8 @@ end
 ----------------------------------------------------------------------
 -- SKIN PICKER: lives inside the game's own inventory window (no windows / buttons of its own)
 ----------------------------------------------------------------------
-local CHUNK = 150 -- max cells created per step while scrolling (keeps 1000+ pets smooth)
-local RENDER_BUDGET = 0.004 -- seconds of cell creation per frame, so opening / scrolling the list never stalls
+local CHUNK = 600 -- max cells created per step while scrolling (keeps 1000+ pets smooth)
+local RENDER_BUDGET = 0.02 -- seconds of cell creation per frame, so opening / scrolling the list never stalls
 local ACTIVE_RENAME_IMAGE = "rbxassetid://6958936267"
 
 local function new(class, props, parent)
@@ -3208,7 +3302,7 @@ local function askVariant(skinId)
 				icon.Image = img
 			end
 			icon.ImageTransparency = 0
-			icon.ImageColor3 = Color3.new(1, 1, 1)
+			icon.ImageColor3 = (not o.rainbow and previewTint(skinId)) or Color3.new(1, 1, 1)
 			if o.rainbow then
 				cells[#cells + 1] = icon
 			end
@@ -3444,6 +3538,7 @@ local function makeCell(parent, order, entry, resetPet)
 		cell.Name = "Reset"
 		if icon then
 			icon.Image = imageFor(resetPet, resetPet.id) or icon.Image
+			icon.ImageColor3 = tintFor(resetPet) or Color3.new(1, 1, 1)
 			icon.ImageTransparency = 0
 		end
 		local lvl = cell:FindFirstChild("Level")
@@ -3456,6 +3551,7 @@ local function makeCell(parent, order, entry, resetPet)
 		cell.Name = entry.id
 		if icon then
 			icon.Image = imageFor(nil, entry.id) or icon.Image
+			icon.ImageColor3 = previewTint(entry.id) or Color3.new(1, 1, 1)
 			icon.ImageTransparency = 0
 		end
 		local entryMarks, entryKind = strengthMarks(PetDir[entry.id])
@@ -3676,8 +3772,8 @@ local function rebuild()
 		makeCell(picker.sections.normal.frame, 0, nil, real)
 	end
 
-	renderMore(picker.sections.titanic, 0.006)
-	renderMore(picker.sections.normal, 0.006)
+	renderMore(picker.sections.titanic, 0.03)
+	renderMore(picker.sections.normal, 0.03)
 	picker.scroll.CanvasPosition = Vector2.new()
 
 	local petName = real and skinName(real.id) or "pet"
