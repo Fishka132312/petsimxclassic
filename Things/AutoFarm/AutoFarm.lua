@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).12zzzzzzzz
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).уйцуй
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -76,6 +76,8 @@ local CONFIG = {
 	-- Potions (boosts) during legit farm + egg trips (AutoFarm.SetBoosts / GUI: Farm Settings (Legit))
 	BoostCheck  = 1,   -- sec between potion checks
 	BoostRefill = 3,   -- use the next potion when the active one has this many sec left (or is not active)
+	BoostMinUse = 0.5, -- farm potions: use a new one only if the farm time left is at least this share of its duration
+	BoostHoldMax = 0.5, -- farm potions: when the farm time is over, keep farming while the active potion has at most this share of its duration left
 
 	-- ручная правка размера сундука, если авто-определение ошиблось.
 	-- Ключ = название монеты (с локацией или без, регистр не важен), значение = "Small" | "Medium" | "Large"
@@ -2578,7 +2580,7 @@ do
 	-- Save.Boosts[name] = seconds left, Save.BoostsInventory[name] = owned count. Activation = "Activate Boost" remote.
 	-- Farm potions are used while farming (legit farm on, not on a trip), egg potions while standing at the egg.
 	-- A selected potion is used on cooldown: the next one as soon as the active one is (nearly) over.
-	local Boost = { farm = {}, egg = {}, seen = {}, retryAt = {} }
+	local Boost = { farm = {}, egg = {}, seen = {}, retryAt = {}, dur = {}, peak = {} }
 	local boostRemote
 
 	local function saveData()
@@ -2606,6 +2608,7 @@ do
 			rec = { v = v, at = os.clock() }
 			Boost.seen[name] = rec
 		end
+		if v > (Boost.peak[name] or 0) then Boost.peak[name] = v end
 		return math.max(0, v - (os.clock() - rec.at))
 	end
 
@@ -2634,6 +2637,7 @@ do
 		local save = saveData()
 		if not save then return false end
 		local count0, raw0 = boostCount(save, name), boostRaw(save, name) or 0
+		local left0 = boostLeft(save, name)
 		if not fireBoost(name) then return false end
 		local t0 = os.clock()
 		while os.clock() - t0 < 3 do
@@ -2642,6 +2646,9 @@ do
 			if s then
 				local raw = boostRaw(s, name) or 0
 				if boostCount(s, name) < count0 or raw > raw0 + 1 then
+					-- learn the potion duration: time left after the use minus the time that was left before it
+					local gained = boostLeft(s, name) - left0
+					if gained > 10 then Boost.dur[name] = gained end
 					return true
 				end
 			end
@@ -2649,19 +2656,48 @@ do
 		return false
 	end
 
-	local function tickBoosts(list)
+	-- farmLeft (farm potions only): seconds of farm time left before the next egg trip.
+	-- A new potion is used only if that time is long enough compared with the potion duration.
+	local function tickBoosts(list, farmLeft)
 		if #list == 0 then return end
 		local save = saveData()
 		if not save then return end
 		local refill = tonumber(CONFIG.BoostRefill) or 3
+		local minUse = tonumber(CONFIG.BoostMinUse) or 0.5
 		for _, name in ipairs(list) do
 			local now = os.clock()
-			if now >= (Boost.retryAt[name] or 0) and boostCount(save, name) > 0 and boostLeft(save, name) <= refill then
+			local worth = true
+			if farmLeft then
+				local dur = Boost.dur[name] or Boost.peak[name]
+				if farmLeft <= 0 then
+					worth = false
+				elseif dur and farmLeft < dur * minUse then
+					worth = false
+				end
+			end
+			if worth and now >= (Boost.retryAt[name] or 0) and boostCount(save, name) > 0 and boostLeft(save, name) <= refill then
 				Boost.retryAt[name] = now + 5
 				if not useBoost(name) then Boost.retryAt[name] = os.clock() + 30 end
 				save = saveData() or save
 			end
 		end
+	end
+
+	-- seconds the farm should still go on after the farm time is over: an active farm potion that is almost over is waited out
+	function AutoFarm.GetFarmBoostHold()
+		if #Boost.farm == 0 then return 0 end
+		local save = saveData()
+		if not save then return 0 end
+		local maxShare = tonumber(CONFIG.BoostHoldMax) or 0.5
+		local hold = 0
+		for _, name in ipairs(Boost.farm) do
+			local left = boostLeft(save, name)
+			local dur = Boost.dur[name] or Boost.peak[name]
+			if left > 0 and dur and left <= dur * maxShare then
+				hold = math.max(hold, left)
+			end
+		end
+		return hold
 	end
 
 	local function boostManager(tok)
@@ -2672,7 +2708,11 @@ do
 				if LegitEgg.atEgg then
 					tickBoosts(Boost.egg)
 				elseif not Legit.paused and not LegitEgg.moving then
-					tickBoosts(Boost.farm)
+					local farmLeft
+					if LegitEgg.farmSince then
+						farmLeft = (tonumber(CONFIG.LegitEggFarmTime) or 300) - (os.clock() - LegitEgg.farmSince)
+					end
+					tickBoosts(Boost.farm, farmLeft)
 				end
 			end)
 		end
@@ -3024,12 +3064,17 @@ do
 				end
 				local waitLeft = (tonumber(CONFIG.LegitEggFarmTime) or 300) - (os.clock() - farmSince)
 				if waitLeft > 0 then
-					LegitEgg.status = string.format("Farming, egg trip in %d:%02d", math.floor(waitLeft / 60), math.ceil(waitLeft) % 60)
+					LegitEgg.status = string.format("Farming, next trip in %d:%02d", math.floor(waitLeft / 60), math.ceil(waitLeft) % 60)
+					return
+				end
+				local hold = AutoFarm.GetFarmBoostHold()
+				if hold > 0 then
+					LegitEgg.status = string.format("Farming, potion ends in %d:%02d", math.floor(hold / 60), math.ceil(hold) % 60)
 					return
 				end
 				local retry = LegitEgg.retryAt[egg]
 				if retry and os.clock() < retry then
-					LegitEgg.status = string.format("Egg trip failed, retry in %ds", math.ceil(retry - os.clock()))
+					LegitEgg.status = string.format("Trip failed, retry in %ds", math.ceil(retry - os.clock()))
 					return
 				end
 				local e = walk.epoch
