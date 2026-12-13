@@ -1285,6 +1285,92 @@ LegitSettings:Slider({
 	end
 })
 
+-- Potions: the logic (refill, "worth using" check) is in AutoFarm.lua, works only in Legit Auto Farm
+do
+	LegitSettings:Divider()
+
+	-- Game modules (Library.Save.Get) lower the identity of the calling thread, after that it cannot create GUI
+	-- ("lacking capability Plugin"). So they are only called from a separate thread.
+	local function isolated(fn, fallback)
+		local result = fallback
+		task.spawn(function()
+			local ok, value = pcall(fn)
+			if ok and value ~= nil then result = value end
+		end)
+		return result
+	end
+
+	local function getBoostItems()
+		local tools = _G.PetTools
+		local af = tools and tools.AutoFarm
+		if not (af and af.GetBoostNames) then return {} end
+		return isolated(af.GetBoostNames, {})
+	end
+
+	local function boostDropdown(name, tooltip, flag)
+		local selected = {}
+		local dropdown = LegitSettings:Dropdown({
+			Name = name,
+			Tooltip = tooltip,
+			Flag = flag,
+			Items = getBoostItems(),
+			Multi = true,
+			Callback = function(Value)
+				selected = normalize(Value)
+			end
+		})
+		local stable = newStableList(getBoostItems)
+		stable.add(getBoostItems())
+		local function getSelected() return selected end
+		startListSync(dropdown, stable, getSelected, getBoostItems)
+		return getSelected
+	end
+
+	local getFarmBoosts = boostDropdown("Farm potions", "Used while farming coins and used again when they run out", "LegitFarmBoosts")
+	local getEggBoosts = boostDropdown("Egg potions", "Used while opening eggs on an egg trip", "LegitEggBoosts")
+
+	LegitSettings:Slider({
+		Name = "Potion min use",
+		Tooltip = "Do not use a potion if the time left before the phase ends (farm or eggs) is less than this share of its duration. 0 = always use",
+		Flag = "LegitBoostMinUse",
+		Min = 0,
+		Max = 100,
+		Default = math.floor(cfgDefault("BoostMinUse", 0.5) * 100),
+		Decimals = 5,
+		Suffix = " %",
+		Callback = function(Value)
+			local cfg = farmCfg()
+			if cfg then cfg.BoostMinUse = Value / 100 end
+		end
+	})
+
+	local info = LegitSettings:Paragraph({
+		Name = "Potions",
+		Text = "Nothing selected"
+	})
+
+	task.spawn(function()
+		local last = ""
+		while alive() do
+			task.wait(1)
+			pcall(function()
+				local tools = _G.PetTools
+				local af = tools and tools.AutoFarm
+				local text = "AutoFarm.lua is outdated (no potions)"
+				if af and af.SetBoosts then
+					af.SetBoosts(getFarmBoosts(), getEggBoosts())
+					text = isolated(af.GetBoostStatus, "")
+					if text == "" then text = "Nothing selected" end
+				end
+				if text ~= last then
+					last = text
+					info:SetText(text)
+				end
+			end)
+		end
+	end)
+end
+
 syncLegitEgg = function()
 	local tools = _G.PetTools
 	local af = tools and tools.AutoFarm
