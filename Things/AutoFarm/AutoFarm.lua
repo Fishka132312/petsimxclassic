@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).11
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).12
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -2276,6 +2276,97 @@ do
 		return Vector3.new(p.X, y, p.Z)
 	end
 
+	local function rayParams()
+		local ignore = { LocalPlayer.Character, CoinsFolder }
+		if PetsFolder then ignore[#ignore + 1] = PetsFolder end
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = ignore
+		params.RespectCanCollide = true
+		return params
+	end
+
+	local function jumpHeightOf(hum)
+		local ok, h = pcall(function()
+			if hum.UseJumpPower then return hum.JumpPower ^ 2 / (2 * Workspace.Gravity) end
+			return hum.JumpHeight
+		end)
+		return ok and tonumber(h) or 7
+	end
+
+	-- What is right in front of the legs on the way to "goal"?
+	-- nil = free, "low" = can be jumped over, "high" = a wall taller than a jump (jumping is pointless, go around)
+	local function obstacle(hum, root, goal)
+		local dir = (goal - root.Position) * Vector3.new(1, 0, 1)
+		if dir.Magnitude < 1 then return nil end
+		dir = dir.Unit
+		local params = rayParams()
+		local feet = root.Position.Y - (hum.HipHeight + root.Size.Y / 2)
+		local side = Vector3.new(-dir.Z, 0, dir.X) * 0.9
+		local function hitAt(height)
+			local from = Vector3.new(root.Position.X, feet + height, root.Position.Z)
+			for _, offset in ipairs({ Vector3.zero, side, -side }) do
+				local hit = Workspace:Raycast(from + offset, dir * 4, params)
+				-- a sloped surface is walkable, only steep ones are obstacles
+				if hit and hit.Normal.Y < 0.6 then return true end
+			end
+			return false
+		end
+		if not (hitAt(0.6) or hitAt(2)) then return nil end
+		if hitAt(math.max(3, jumpHeightOf(hum) * 0.85 + 1)) then return "high" end
+		return "low"
+	end
+
+	-- Side (left / right) with more free space, and how much free space it has.
+	local function freerSide(root, dir, flip)
+		local params = rayParams()
+		local sides = {}
+		for _, sgn in ipairs({ 1, -1 }) do
+			local aside = Vector3.new(-dir.Z, 0, dir.X) * sgn
+			local hit = Workspace:Raycast(root.Position, aside * 12, params)
+			sides[#sides + 1] = { dir = aside, free = hit and hit.Distance or 12 }
+		end
+		table.sort(sides, function(a, b) return a.free > b.free end)
+		local pick = sides[1]
+		if flip and sides[2].free >= 3 then pick = sides[2] end
+		return pick.dir, pick.free
+	end
+
+	local PATH_AGENTS = {
+		{ AgentRadius = 2.5, AgentHeight = 5, AgentCanJump = true, WaypointSpacing = 4 },
+		{ AgentRadius = 1.5, AgentHeight = 5, AgentCanJump = true, WaypointSpacing = 4 },
+		{ AgentRadius = 0.8, AgentHeight = 4, AgentCanJump = true, WaypointSpacing = 3 },
+	}
+
+	-- Tries narrower agents when the wide one finds no way (narrow passages gave "no path" and the character pushed into the wall).
+	local function computePath(from, to, firstAgent)
+		for i = firstAgent or 1, #PATH_AGENTS do
+			local path = PathfindingService:CreatePath(PATH_AGENTS[i])
+			local ok = pcall(path.ComputeAsync, path, from, to)
+			if ok and path.Status == Enum.PathStatus.Success then
+				return path:GetWaypoints()
+			end
+		end
+		return nil
+	end
+
+	-- No path to the target itself (it may sit in a spot the navmesh can't reach): walk to a reachable ground point around it.
+	local function nearbyPath(root, target)
+		local params = rayParams()
+		for _, r in ipairs({ 8, 16 }) do
+			for i = 0, 7 do
+				local ang = i * math.pi / 4
+				local p = target + Vector3.new(math.cos(ang) * r, 0, math.sin(ang) * r)
+				local hit = Workspace:Raycast(p + Vector3.new(0, 25, 0), Vector3.new(0, -70, 0), params)
+				if hit then
+					local pts = computePath(root.Position, hit.Position + Vector3.new(0, 3, 0), 2)
+					if pts then return pts end
+				end
+			end
+		end
+		return nil
+	end
+
 	-- Jump only from the ground, so it never turns into a mid-air jump.
 	local function jump(hum)
 		if hum.FloorMaterial == Enum.Material.Air then return end
@@ -2283,32 +2374,8 @@ do
 		pcall(hum.ChangeState, hum, Enum.HumanoidStateType.Jumping)
 	end
 
-	-- Is there a solid object right in front of the legs on the way to "goal"?
-	local function blocked(hum, root, goal)
-		local dir = (goal - root.Position) * Vector3.new(1, 0, 1)
-		if dir.Magnitude < 1 then return false end
-		dir = dir.Unit
-		local ignore = { LocalPlayer.Character, CoinsFolder }
-		if PetsFolder then ignore[#ignore + 1] = PetsFolder end
-		local params = RaycastParams.new()
-		params.FilterType = Enum.RaycastFilterType.Exclude
-		params.FilterDescendantsInstances = ignore
-		params.RespectCanCollide = true
-		local feet = root.Position.Y - (hum.HipHeight + root.Size.Y / 2)
-		local side = Vector3.new(-dir.Z, 0, dir.X) * 0.9
-		for _, height in ipairs({ 0.6, 2 }) do
-			local from = Vector3.new(root.Position.X, feet + height, root.Position.Z)
-			for _, offset in ipairs({ Vector3.zero, side, -side }) do
-				local hit = Workspace:Raycast(from + offset, dir * 4, params)
-				-- a sloped surface is walkable, only steep ones need a jump
-				if hit and hit.Normal.Y < 0.6 then return true end
-			end
-		end
-		return false
-	end
-
-	-- Walks with Humanoid:MoveTo along a computed path. Jumps on Jump waypoints, in front of obstacles and when
-	-- progress stalls; if jumping doesn't help, steps aside and builds a new path.
+	-- Walks with Humanoid:MoveTo along a computed path. Jumps over low obstacles only; a wall too tall to jump is
+	-- bypassed on the freer side; if the character stalls it steps aside and builds a new path.
 	local function walkTo(target, stop, timeout, alive)
 		if AutoFarm.WalkAborted(walk.epoch) then return false end
 		local myEpoch, callerAlive = walk.epoch, alive
@@ -2330,19 +2397,24 @@ do
 			return callerAlive()
 		end
 		local t0 = os.clock()
-		local stalls, sideSign = 0, 1
+		local stalls, detours, noPath, lastRing = 0, 0, 0, -1e9
 		while alive() and os.clock() - t0 < timeout do
 			local hum, root = charParts()
 			if not hum then return false end
 			if flat(root.Position, target) <= stop then return true end
 
-			local path = PathfindingService:CreatePath({ AgentRadius = 2.5, AgentHeight = 5, AgentCanJump = true, WaypointSpacing = 4 })
-			local okP = pcall(path.ComputeAsync, path, root.Position, target)
-			local points, first
-			if okP and path.Status == Enum.PathStatus.Success then
-				points, first = path:GetWaypoints(), 2
+			local points, first = computePath(root.Position, target), 2
+			if not points then
+				noPath += 1
+				if os.clock() - lastRing > 8 then
+					lastRing = os.clock()
+					points = nearbyPath(root, target)
+				end
+				if not points then
+					points, first = { { Position = target, Action = Enum.PathWaypointAction.Walk } }, 1
+				end
 			else
-				points, first = { { Position = target, Action = Enum.PathWaypointAction.Walk } }, 1
+				noPath = 0
 			end
 
 			local replan = false
@@ -2351,7 +2423,8 @@ do
 				if wp.Action == Enum.PathWaypointAction.Jump then jump(hum) end
 				hum:MoveTo(wp.Position)
 				local s = os.clock()
-				local checkPos, checkAt, lastJump = root.Position, os.clock(), 0
+				local checkPos, checkAt, lastJump, lastScan, highSince = root.Position, os.clock(), 0, 0, nil
+				local obs = nil
 				while alive() and os.clock() - t0 < timeout do
 					RunService.Heartbeat:Wait()
 					local h2, r2 = charParts()
@@ -2363,31 +2436,51 @@ do
 					end
 					if flat(root.Position, wp.Position) <= 3 then break end
 					local now = os.clock()
-					if now - lastJump > 0.45 and blocked(hum, root, wp.Position) then
-						jump(hum)
-						lastJump = now
+					if now - lastScan >= 0.1 then
+						lastScan = now
+						obs = obstacle(hum, root, wp.Position)
+						if obs == "low" then
+							if now - lastJump > 0.45 then
+								jump(hum)
+								lastJump = now
+							end
+							highSince = nil
+						elseif obs == "high" then
+							highSince = highSince or now
+							if now - highSince > 0.5 then stalls = 2 end -- a tall wall: no point in jumping, go around now
+						else
+							highSince = nil
+						end
 					end
 					-- less than 40% of the normal speed (horizontal only, jumping in place doesn't count) = stuck
 					if now - checkAt >= 0.4 then
 						if flat(root.Position, checkPos) < hum.WalkSpeed * (now - checkAt) * 0.4 then
 							stalls += 1
-							jump(hum)
-							lastJump = now
+							if obs ~= "high" then
+								jump(hum)
+								lastJump = now
+							end
 						else
 							stalls = 0
+							detours = 0
 						end
 						checkPos, checkAt = root.Position, now
 					end
-					if stalls >= 3 then
+					if stalls >= 2 then
 						local dir = (wp.Position - root.Position) * Vector3.new(1, 0, 1)
+						if dir.Magnitude < 0.1 then dir = root.CFrame.LookVector * Vector3.new(1, 0, 1) end
 						if dir.Magnitude > 0.1 then
 							dir = dir.Unit
-							local aside = Vector3.new(-dir.Z, 0, dir.X) * sideSign
-							hum:MoveTo(root.Position + aside * 8 - dir * 2)
-							jump(hum)
+							local aside, free = freerSide(root, dir, detours % 3 == 2)
+							if free < 3 then
+								hum:MoveTo(root.Position - dir * 8) -- boxed in: back off first
+							else
+								hum:MoveTo(root.Position + aside * math.min(10, free - 1.5) + dir * 2)
+							end
+							if obs ~= "high" then jump(hum) end
 							task.wait(0.6)
 						end
-						sideSign = -sideSign
+						detours += 1
 						stalls = 0
 						replan = true
 						break
