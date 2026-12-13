@@ -1,4 +1,4 @@
---// PetSkins.lua333
+--// PetSkins.lua
 --// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
@@ -2042,7 +2042,8 @@ end
 ----------------------------------------------------------------------
 -- SKIN PICKER: lives inside the game's own inventory window (no windows / buttons of its own)
 ----------------------------------------------------------------------
-local CHUNK = 150 -- cells created per step while scrolling (keeps 1000+ pets smooth)
+local CHUNK = 150 -- max cells created per step while scrolling (keeps 1000+ pets smooth)
+local RENDER_BUDGET = 0.004 -- seconds of cell creation per frame, so opening / scrolling the list never stalls
 local ACTIVE_RENAME_IMAGE = "rbxassetid://6958936267"
 
 local function new(class, props, parent)
@@ -2226,7 +2227,8 @@ local function tierOf(e)
 	return RARITY_ORDER[e.rarity] or TIER_UNKNOWN
 end
 
-local function buildCatalog()
+local buildCatalog
+function buildCatalog()
 	if catalog then
 		return catalog
 	end
@@ -2270,6 +2272,12 @@ local function buildCatalog()
 	end)
 	return catalog
 end
+
+task.delay(3, function()
+	if not unloaded then
+		pcall(buildCatalog)
+	end
+end)
 
 local function matches(entry, q)
 	if q == "" then
@@ -3421,10 +3429,19 @@ local function makeCell(parent, order, entry, resetPet)
 
 	local icon = cell:FindFirstChild("PetIcon")
 	local text
+	local function getText()
+		if not text then
+			if resetPet then
+				text = tipData(resetPet.id, "Click to remove the skin")
+				text.prefix = "Original: "
+			else
+				text = tipData(entry.id)
+			end
+		end
+		return text
+	end
 	if resetPet then
 		cell.Name = "Reset"
-		text = tipData(resetPet.id, "Click to remove the skin")
-		text.prefix = "Original: "
 		if icon then
 			icon.Image = imageFor(resetPet, resetPet.id) or icon.Image
 			icon.ImageTransparency = 0
@@ -3437,7 +3454,6 @@ local function makeCell(parent, order, entry, resetPet)
 		end
 	else
 		cell.Name = entry.id
-		text = tipData(entry.id)
 		if icon then
 			icon.Image = imageFor(nil, entry.id) or icon.Image
 			icon.ImageTransparency = 0
@@ -3487,20 +3503,23 @@ local function makeCell(parent, order, entry, resetPet)
 					{ "Title", (resetPet and "Original: " or "") .. (dir and dir.name or tostring(petId)), dir and dir.rarity },
 					{ "Rarity", dir and dir.rarity },
 				}
-				if text.extra then
-					blocks[#blocks + 1] = { "ClickToOpen", text.extra }
+				local tip = getText()
+				if tip.extra then
+					blocks[#blocks + 1] = { "ClickToOpen", tip.extra }
 				end
 				overlay.Add(cell, unpack(blocks))
 			end)
 			if not okO then
-				showTip(text)
+				showTip(getText())
 			end
 		end)
 		cell.MouseLeave:Connect(function()
 			pcall(function()
 				Library.InfoOverlay.Remove()
 			end)
-			hideTip(text)
+			if text then
+				hideTip(text)
+			end
 		end)
 	end
 	local isDropCell = entry and not resetPet and (entry.gift or string.find(entry.rarity or "", "egg", 1, true))
@@ -3587,15 +3606,22 @@ local function createSection(name, realFrame, parent)
 	return { frame = frame, grid = grid, real = realFrame, list = {}, rendered = 0 }
 end
 
-local function renderMore(sec)
+-- creates cells until the time budget (seconds) of this frame is used up, the rest follows on the next frames
+local function renderMore(sec, budget)
 	if not sec or sec.rendered >= #sec.list then
 		return
 	end
-	local last = math.min(#sec.list, sec.rendered + CHUNK)
-	for i = sec.rendered + 1, last do
+	local t0 = os.clock()
+	local limit = math.min(#sec.list, sec.rendered + CHUNK)
+	local i = sec.rendered
+	while i < limit do
+		i = i + 1
 		makeCell(sec.frame, i, sec.list[i])
+		sec.rendered = i
+		if budget and os.clock() - t0 >= budget then
+			break
+		end
 	end
-	sec.rendered = last
 end
 
 local function maybeLoadMore()
@@ -3604,8 +3630,12 @@ local function maybeLoadMore()
 		return
 	end
 	if s.CanvasPosition.Y + s.AbsoluteWindowSize.Y > s.AbsoluteCanvasSize.Y - 700 then
-		renderMore(picker.sections.normal)
-		renderMore(picker.sections.titanic)
+		local t0 = os.clock()
+		renderMore(picker.sections.titanic, RENDER_BUDGET)
+		local left = RENDER_BUDGET - (os.clock() - t0)
+		if left > 0 then
+			renderMore(picker.sections.normal, left)
+		end
 	end
 end
 
@@ -3646,8 +3676,8 @@ local function rebuild()
 		makeCell(picker.sections.normal.frame, 0, nil, real)
 	end
 
-	renderMore(picker.sections.titanic)
-	renderMore(picker.sections.normal)
+	renderMore(picker.sections.titanic, 0.006)
+	renderMore(picker.sections.normal, 0.006)
 	picker.scroll.CanvasPosition = Vector2.new()
 
 	local petName = real and skinName(real.id) or "pet"
@@ -3706,8 +3736,7 @@ local function openPicker(uid)
 	scroll.Parent = pets.Parent
 	picker.scroll = scroll
 
-	picker.conns[#picker.conns + 1] = scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(maybeLoadMore)
-	picker.conns[#picker.conns + 1] = scroll:GetPropertyChangedSignal("AbsoluteCanvasSize"):Connect(maybeLoadMore)
+	picker.conns[#picker.conns + 1] = RunService.Heartbeat:Connect(maybeLoadMore)
 	if qb then
 		picker.conns[#picker.conns + 1] = qb:GetPropertyChangedSignal("Text"):Connect(function()
 			picker.token = picker.token + 1
