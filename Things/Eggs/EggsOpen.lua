@@ -1,4 +1,4 @@
---------------------------------------------------------------------------------цццqq
+--------------------------------------------------------------------------------цццу
 -- CONFIG
 --------------------------------------------------------------------------------
 local CONFIG = {
@@ -1578,14 +1578,17 @@ do
 		return "Normal"
 	end
 
-	local function buildPayload(p, dir, title)
+	local function buildPayload(p, dir)
 		local name = dir and dir.name or tostring(p.id)
 		local rarity = dir and dir.rarity or "Unknown"
 		local kind = petKind(p)
-		if p.sh then kind = kind .. " Shiny" end
 
 		local tag = rarity
 		if dir and dir.titanic then tag = "Titanic" elseif dir and dir.huge then tag = "Huge" end
+
+		local prefix = ""
+		if p.sh then prefix = "Shiny " end
+		if kind ~= "Normal" then prefix = prefix .. kind .. " " end
 
 		local asset
 		if dir then
@@ -1595,23 +1598,35 @@ do
 			asset = asset or dir.thumbnail
 		end
 
-		local embed = {
-			title = title or "New pet hatched!",
-			color = RARITY_COLOR[tag] or RARITY_COLOR[rarity] or DEFAULT_COLOR,
-			fields = {
-				{ name = "Pet", value = "`" .. name .. "`", inline = true },
-				{ name = "Rarity", value = "`" .. rarity .. "`", inline = true },
-				{ name = "Type", value = "`" .. kind .. "`", inline = true },
-				{ name = "Account", value = "||" .. LocalPlayer.Name .. "||", inline = false },
-			},
-			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+		local typeText = kind
+		if p.sh then typeText = typeText .. " \226\156\168 Shiny" end
+
+		local lines = {
+			"**Pet**  \226\128\186  `" .. name .. "`",
+			"**Rarity**  \226\128\186  `" .. rarity .. "`",
 		}
 		if tag ~= rarity then
-			table.insert(embed.fields, 3, { name = "Class", value = "`" .. tag .. "`", inline = true })
+			lines[#lines + 1] = "**Class**  \226\128\186  `" .. tag .. "`"
 		end
+		lines[#lines + 1] = "**Type**  \226\128\186  `" .. typeText .. "`"
+
+		local embed = {
+			title = "New " .. prefix .. name .. " Hatched!",
+			description = table.concat(lines, "\n"),
+			color = RARITY_COLOR[tag] or RARITY_COLOR[rarity] or DEFAULT_COLOR,
+			fields = {
+				{ name = "Account", value = "||" .. LocalPlayer.Name .. "||", inline = false },
+			},
+			footer = { text = tag .. " drop" },
+			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+		}
 		local img = thumbUrl(asset)
 		if img then embed.thumbnail = { url = img } end
-		return { embeds = { embed } }
+		return {
+			content = "@everyone",
+			allowed_mentions = { parse = { "everyone" } },
+			embeds = { embed },
+		}
 	end
 
 	local function wanted(dir)
@@ -1649,7 +1664,7 @@ do
 		local pet = { id = id, sh = math.random() < 0.3 }
 		local roll = math.random(4)
 		if roll == 2 then pet.g = true elseif roll == 3 then pet.r = true elseif roll == 4 then pet.dm = true end
-		local ok = deliver(url, buildPayload(pet, d, "Webhook test"))
+		local ok = deliver(url, buildPayload(pet, d))
 		return ok, ok and ("Sent: " .. tostring(d.name)) or "Delivery failed"
 	end
 
