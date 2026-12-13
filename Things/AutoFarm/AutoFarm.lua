@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).ыыыы
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).11
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -817,7 +817,7 @@ local lastHop = setmetatable({}, { __mode = "k" }) -- (устарело, ост�
 local Hop = { shift = 0, lastRotate = 0, lastForce = 0, petCoin = {}, slots = {}, origin = nil }
 
 -- Legit state: requested[coinId] = time of the last click we made; hooked = Join Coin calls can be observed.
-local Legit = { on = false, paused = false, requested = {}, nextAt = 0, badPicks = 0, hooked = (hookmetamethod and getnamecallmethod and newcclosure and checkcaller) ~= nil }
+local Legit = { on = false, paused = false, requested = {}, sel = {}, nextAt = 0, badPicks = 0, hooked = (hookmetamethod and getnamecallmethod and newcclosure and checkcaller) ~= nil }
 
 local function cfgMode()
 	if Legit.on then
@@ -1188,6 +1188,14 @@ function PetController.Distribute(locations)
 	end
 end
 
+if Library and Library.Signal and Library.Signal.Fired then
+	pcall(function()
+		table.insert(CoinManager.Connections, Library.Signal.Fired("Coin Selected"):Connect(function(cid)
+			Legit.sel[tostring(cid)] = os.clock()
+		end))
+	end)
+end
+
 -- LEGIT step: the game's own click logic does the work. Signal "Select Coin" makes the game call Join Coin itself,
 -- set the pet's local target (so pets really run to the coin) and send Farm Coin when they arrive.
 -- Our hook (OnManualJoin) sees those Join Coin calls and records which pets went to which coin.
@@ -1210,35 +1218,26 @@ local function petLoad(a)
 	return n
 end
 
--- Sends free pets (nearest to the coin first) with an explicit Join Coin, up to "want" pets on this coin.
-local function legitFill(coin, a, want)
-	if not (Legit.on and assignments[coin] == a and coin.Parent) then return end
-	local need = want - petLoad(a)
-	if need <= 0 then return end
+-- The game picks the closest NOT farming pet per click and marks it farming only after Join Coin returns,
+-- so the next click must wait for the game's "Coin Selected" signal (fired after a successful Join Coin).
+local function legitClick(coin, a)
+	local t0 = os.clock()
+	a.fired += 1
+	Legit.requested[a.id] = t0
+	legitSelect(coin)
+	while Legit.on and assignments[coin] == a and (Legit.sel[a.id] or 0) < t0 and os.clock() - t0 < 1.5 do
+		task.wait(0.03)
+	end
+	local ok = (Legit.sel[a.id] or 0) >= t0
+	if not ok then a.fired -= 1 end
+	return ok
+end
 
-	local busy = {}
-	for _, o in pairs(assignments) do
-		for _, id in ipairs(o.pets) do busy[id] = true end
-		for id in pairs(o.pending) do busy[id] = true end
-	end
-	for id in pairs(manualPets) do busy[id] = true end
-
-	local free = {}
-	for _, p in ipairs(GetEquippedPets()) do
-		if not busy[p.id] then free[#free + 1] = p end
-	end
-	local pos = getPos(coin)
-	if pos then
-		table.sort(free, function(x, y)
-			local dx = x.pos and (x.pos - pos).Magnitude or math.huge
-			local dy = y.pos and (y.pos - pos).Magnitude or math.huge
-			return dx < dy
-		end)
-	end
-	local ids = {}
-	for i = 1, math.min(need, #free) do ids[i] = free[i].id end
-	if #ids == 0 then return end
-	sendPets(coin, a, ids, true)
+local function legitFreeCount(total)
+	local used = 0
+	for _, o in pairs(assignments) do used += math.max(petLoad(o), o.fired) end
+	for _ in pairs(manualPets) do used += 1 end
+	return total - used
 end
 
 function PetController.LegitStep(locations)
@@ -1316,11 +1315,10 @@ function PetController.LegitStep(locations)
 		end)
 	end
 
+	local target, a
 	if list[1] then
-		local target = list[1].coin
-		-- the game picks the pet for a click; if it keeps re-sending an already busy pet, switch to explicit pet choice
-		local explicit = Legit.badPicks >= 2
-		local a = {
+		target = list[1].coin
+		a = {
 			id = coinId(target),
 			pets = {}, pending = {},
 			accepted = false,
@@ -1329,31 +1327,12 @@ function PetController.LegitStep(locations)
 			lastProgress = now,
 			started = false,
 			quiet = false,
-			fired = explicit and 0 or 1,
+			fired = 0,
 			firedAt = now,
 		}
 		assignments[target] = a
-		Legit.nextAt = now + legitGap()
-		local id = a.id
-		task.spawn(function()
-			if explicit then
-				legitFill(target, a, want)
-				return
-			end
-			if not Legit.on or assignments[target] ~= a then return end
-			Legit.requested[id] = os.clock()
-			legitSelect(target)
-			if want > 1 then
-				local t0 = os.clock()
-				while Legit.on and assignments[target] == a and not a.accepted and os.clock() - t0 < 1.5 do
-					task.wait(0.1)
-				end
-				task.wait(legitGap())
-				legitFill(target, a, want)
-			end
-		end)
 	elseif CONFIG.LegitJoinExtra == true then
-		local target, a, bestScore
+		local bestScore
 		for coin, as in pairs(assignments) do
 			local hp = coin:GetAttribute("Health")
 			local load = petLoad(as)
@@ -1363,9 +1342,20 @@ function PetController.LegitStep(locations)
 			end
 		end
 		if not target then return end
-		Legit.nextAt = now + legitGap()
-		task.spawn(legitFill, target, a, petLoad(a) + 1)
+		want = 1
+	else
+		return
 	end
+
+	Legit.nextAt = now + legitGap()
+	task.spawn(function()
+		for i = 1, want do
+			if i > 1 then task.wait(legitGap() * 0.5) end
+			if not Legit.on or assignments[target] ~= a then return end
+			if legitFreeCount(total) <= 0 then return end -- a click with no free pet would steal or release pets
+			if not legitClick(target, a) then return end
+		end
+	end)
 end
 
 -- HOP-ротация. Пример: 12 монет, 12 петов, PetsPerCoin = 1 -> каждые HopTime сек КАЖДЫЙ пет перелетает на следующую монету
