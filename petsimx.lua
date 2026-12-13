@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops alive 52
+-- Without it, re-running the GUI left old while-true loops alive пп
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -1285,75 +1285,6 @@ LegitSettings:Slider({
 	end
 })
 
-LegitSettings:Divider()
-
--- Potions (boosts): AutoFarm.lua uses the selected ones while farming / while standing at the egg
-local selectedFarmBoosts, selectedEggBoosts = {}, {}
-
-local function getBoostItems()
-	local tools = _G.PetTools
-	local af = tools and tools.AutoFarm
-	if af and af.GetBoostNames then
-		local ok, list = pcall(af.GetBoostNames)
-		if ok and type(list) == "table" then return list end
-	end
-	return {}
-end
-
-local function pushBoosts()
-	local tools = _G.PetTools
-	local af = tools and tools.AutoFarm
-	if af and af.SetBoosts then af.SetBoosts(selectedFarmBoosts, selectedEggBoosts) end
-end
-
-local FarmBoostDropdown = LegitSettings:Dropdown({
-	Name = "Potions while farming",
-	Tooltip = "Used while the legit farm runs between egg trips (for example Triple Coins). The next one is used when the active one ends",
-	Flag = "LegitFarmBoosts",
-	Items = getBoostItems(),
-	Multi = true,
-	Callback = function(Value)
-		local list = normalize(Value)
-		if sameList(list, selectedFarmBoosts) then return end
-		selectedFarmBoosts = list
-		pushBoosts()
-	end
-})
-
-local EggBoostDropdown = LegitSettings:Dropdown({
-	Name = "Potions at the egg",
-	Tooltip = "Used while the legit egg trip is opening eggs (for example Super Lucky, Ultra Lucky). The next one is used when the active one ends",
-	Flag = "LegitEggBoosts",
-	Items = getBoostItems(),
-	Multi = true,
-	Callback = function(Value)
-		local list = normalize(Value)
-		if sameList(list, selectedEggBoosts) then return end
-		selectedEggBoosts = list
-		pushBoosts()
-	end
-})
-
-local farmBoostStable = newStableList(getBoostItems)
-local eggBoostStable = newStableList(getBoostItems)
-startListSync(FarmBoostDropdown, farmBoostStable, function() return selectedFarmBoosts end, getBoostItems)
-startListSync(EggBoostDropdown, eggBoostStable, function() return selectedEggBoosts end, getBoostItems)
-
-LegitSettings:Slider({
-	Name = "Potion: min remaining",
-	Tooltip = "A potion is used only if at least this share of its duration is left in the current phase (farm time between trips, egg open time). 0 = always use",
-	Flag = "LegitBoostMinUse",
-	Min = 0,
-	Max = 100,
-	Default = math.clamp(cfgDefault("BoostMinUse", 0.5) * 100, 0, 100),
-	Decimals = 1,
-	Suffix = " %",
-	Callback = function(Value)
-		local cfg = farmCfg()
-		if cfg then cfg.BoostMinUse = Value / 100 end
-	end
-})
-
 syncLegitEgg = function()
 	local tools = _G.PetTools
 	local af = tools and tools.AutoFarm
@@ -1374,7 +1305,6 @@ syncLegitEgg = function()
 		end
 	end
 	af.SetLegitEgg(legit, egg, amount)
-	pushBoosts()
 end
 
 task.spawn(function()
@@ -1390,8 +1320,6 @@ task.spawn(function()
 				status = "Farming (egg trips off)"
 			end
 			local text = tostring(status) .. "\nOpened: " .. tostring(opened)
-			local okB, boostText = pcall(af.GetBoostStatus or function() return "" end)
-			if okB and type(boostText) == "string" and boostText ~= "" then text = text .. "\n" .. boostText end
 			if text ~= last then
 				last = text
 				pcall(function() LegitEggInfo:SetText(text) end)
