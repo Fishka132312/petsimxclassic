@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops alive яяяя
+-- Without it, re-running the GUI left old while-true loops alive пп
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -1285,15 +1285,26 @@ LegitSettings:Slider({
 	end
 })
 
-syncLegitEgg = function(forcedOn)
+syncLegitEgg = function()
 	local tools = _G.PetTools
 	local af = tools and tools.AutoFarm
 	if not (af and af.SetLegitEgg) then return end
-	local on = Library.Flags["PetsAutoFarm"] and Library.Flags["FarmAfkTp"] and Library.Flags["LegitTeleport"] and true or false
+	local legit = Library.Flags["PetsAutoFarm"] and Library.Flags["LegitTeleport"] and true or false
+	local eggsOn = legit and Library.Flags["FarmAfkTp"] and true or false
 	local et = _G.EggTools
 	local egg = normalize(Library.Flags["EggSelected"])[1] or (et and et.GetLearnedEgg and et.GetLearnedEgg())
+	-- legit farm only: the manager still teleports to the farm location first, egg trips are pushed out of reach
+	if legit and not eggsOn and not egg and et and et.GetEggNames then egg = et.GetEggNames()[1] end
 	local amount = tonumber(normalize(Library.Flags["EggAmount"])[1]) or 1
-	af.SetLegitEgg(on, egg, amount)
+	local cfg = tools.Config
+	if cfg then
+		if legit and not eggsOn then
+			cfg.LegitEggFarmTime = 1e9
+		else
+			cfg.LegitEggFarmTime = tonumber(Library.Flags["LegitEggFarmTime"]) or 300
+		end
+	end
+	af.SetLegitEgg(legit, egg, amount)
 end
 
 task.spawn(function()
@@ -1305,6 +1316,9 @@ task.spawn(function()
 		local af = tools and tools.AutoFarm
 		if af and af.GetLegitEggStatus then
 			local status, opened = af.GetLegitEggStatus()
+			if not Library.Flags["FarmAfkTp"] and string.find(tostring(status), "Farming, egg trip", 1, true) then
+				status = "Farming (egg trips off)"
+			end
 			local text = tostring(status) .. "\nOpened: " .. tostring(opened)
 			if text ~= last then
 				last = text
