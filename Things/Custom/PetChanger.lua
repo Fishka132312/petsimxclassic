@@ -1,4 +1,4 @@
---// PetSkins.lua
+--// PetSkins.luaдщд
 --// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
@@ -112,7 +112,7 @@ local function loadVariants()
 	if ok and type(data) == "table" then
 		for uid, v in pairs(data) do
 			if type(uid) == "string" and type(v) == "table" then
-				variants[uid] = { g = v.g == true, r = v.r == true, sh = v.sh == true, dm = v.dm == true, cv = v.cv }
+				variants[uid] = { g = v.g == true, r = v.r == true, sh = v.sh == true, dm = v.dm == true }
 			end
 		end
 	end
@@ -474,50 +474,14 @@ local function tintFor(pet)
 	return color
 end
 
-local function sortedVariantKeys(dir)
-	local keys = {}
-	if type(dir) == "table" and type(dir.colorVariants) == "table" then
-		for k in pairs(dir.colorVariants) do
-			keys[#keys + 1] = k
-		end
-		table.sort(keys, function(a, b)
-			return tostring(a) < tostring(b)
-		end)
-	end
-	return keys
-end
-
--- colour shown in the skin lists (fixed vertexColor, or the first colour variant)
+-- colour shown in the skin lists (fixed vertexColor only)
 local function previewTint(id)
-	local dir = PetDir[id]
-	local keys = sortedVariantKeys(dir)
-	return tintFor({ id = tostring(id), cv = keys[1] })
+	return tintFor({ id = tostring(id) })
 end
 
--- colour variant: the one rolled when the skin was picked; old saves without it get a stable one from the uid
-local cvCache = {}
-local function applySkinColor(data, uid, skinId)
+-- colour variants are never applied to skins: drop the real pet's colour data
+local function applySkinColor(data)
 	data.vc, data.cv, data.rep = nil, nil, nil
-	local keys = sortedVariantKeys(PetDir[skinId])
-	if #keys == 0 or type(uid) ~= "string" then
-		return
-	end
-	local rolled = variants[uid] and variants[uid].cv
-	if rolled ~= nil and PetDir[skinId].colorVariants[rolled] then
-		data.cv = rolled
-		return
-	end
-	local cacheKey = uid .. "|" .. skinId
-	local key = cvCache[cacheKey]
-	if key == nil then
-		local seed = 0
-		for i = 1, #uid do
-			seed = (seed * 31 + string.byte(uid, i)) % 1000003
-		end
-		key = keys[(seed % #keys) + 1]
-		cvCache[cacheKey] = key
-	end
-	data.cv = key
 end
 
 local function skinnedPet(pet)
@@ -528,9 +492,7 @@ local function skinnedPet(pet)
 			copy.id = sid
 			if pet.id ~= sid then
 				copy.powers = skinPowers(pet, sid)
-			end
-			if pet.id ~= sid or (variants[pet.uid] and variants[pet.uid].cv ~= nil) then
-				applySkinColor(copy, pet.uid, sid)
+				applySkinColor(copy)
 			end
 			local out = applyVariant(copy, pet.uid)
 			local st = skinStrength(sid)
@@ -584,8 +546,8 @@ local function hookedSpawn(petData, player, ...)
 		if skinId and PetDir[skinId] then
 			data = table.clone(petData)
 			data.id = skinId
-			if petData.id ~= skinId or (variants[petData.uid] and variants[petData.uid].cv ~= nil) then
-				applySkinColor(data, petData.uid, skinId)
+			if petData.id ~= skinId then
+				applySkinColor(data)
 			end
 			applyVariant(data, petData.uid)
 		end
@@ -3092,7 +3054,7 @@ local function addStroke(label, thickness)
 	return st
 end
 
-local function askVariant(skinId, cv)
+local function askVariant(skinId)
 	local dir = PetDir[skinId] or {}
 	local options = {
 		{ name = "Normal", flags = {}, thumb = dir.thumbnail, color = Color3.new(1, 1, 1) },
@@ -3341,7 +3303,7 @@ local function askVariant(skinId, cv)
 				icon.Image = img
 			end
 			icon.ImageTransparency = 0
-			icon.ImageColor3 = (not o.rainbow and tintFor({ id = skinId, cv = cv })) or Color3.new(1, 1, 1)
+			icon.ImageColor3 = (not o.rainbow and previewTint(skinId)) or Color3.new(1, 1, 1)
 			setOverlay(icon, skinId)
 			if o.rainbow then
 				cells[#cells + 1] = icon
@@ -3697,15 +3659,10 @@ local function makeCell(parent, order, entry, resetPet)
 			local sdir = PetDir[entry.id]
 			local isEgg = isGiftSkin(entry.id) or (sdir and string.find(string.lower(tostring(sdir.rarity or "")), "egg", 1, true) ~= nil)
 			if not isEgg then
-				-- new random colour variant every time a pet is picked
-				local keys = sortedVariantKeys(sdir)
-				local cv = #keys > 0 and keys[rng:NextInteger(1, #keys)] or nil
-				variant = askVariant(entry.id, cv)
+				variant = askVariant(entry.id)
 				if not variant then
 					return -- cancelled: keep the current look
 				end
-				variant = table.clone(variant)
-				variant.cv = cv
 			end
 			applySkin(uid, entry.id, variant)
 		end
