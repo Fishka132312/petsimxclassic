@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).112121212121212
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).11
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -453,13 +453,20 @@ end
 
 local seenLocs = {} -- [world] = { [location] = true }
 
+local lastWorldKey
+
 function CoinManager.GetLocationNames()
+	local areas = Library and Library.Directory and Library.Directory.Areas
+	-- world is taken from the areas of live coins (plain data, no calls into game functions)
 	local world
-	if Library and Library.WorldCmds then
-		local ok, w = pcall(Library.WorldCmds.Get)
-		if ok then world = w end
+	if type(areas) == "table" then
+		for coin in pairs(CoinManager.AllCoins) do
+			local def = areas[coinLocation(coin)]
+			if type(def) == "table" and def.world ~= nil then world = def.world break end
+		end
 	end
-	local key = world ~= nil and tostring(world) or "?"
+	local key = world ~= nil and tostring(world) or lastWorldKey or "?"
+	lastWorldKey = key
 	local seen = seenLocs[key]
 	if not seen then seen = {}; seenLocs[key] = seen end
 
