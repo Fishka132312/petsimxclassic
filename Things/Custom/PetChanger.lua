@@ -1,4 +1,4 @@
---// PetSkins.luaqq
+--// PetSkins.lua
 --// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
@@ -1991,12 +1991,27 @@ do
 	end
 end
 
-local function styleLevel(lvl, marks)
+local function styleLevel(lvl, marks, strengthId)
 	if not (lvl and lvl:IsA("TextLabel")) then
 		return
 	end
 	if not marks then
-		lvl.Visible = false
+		local text
+		if strengthId then
+			local ok, val = pcall(origStrength, { id = strengthId, uid = "skin_preview" })
+			text = ok and formatStrength(val) or nil
+		end
+		if not text then
+			lvl.Visible = false
+			return
+		end
+		lvl.Visible = true
+		lvl.Text = text
+		lvl.TextColor3 = levelStyle.normal or Color3.new(1, 1, 1)
+		local stroke = lvl:FindFirstChildOfClass("UIStroke")
+		if stroke and levelStyle.normalStroke then
+			stroke.Color = levelStyle.normalStroke
+		end
 		return
 	end
 	lvl.Visible = true
@@ -3108,7 +3123,7 @@ local function makeCell(parent, order, entry, resetPet)
 			icon.Image = imageFor(nil, entry.id) or icon.Image
 			icon.ImageTransparency = 0
 		end
-		styleLevel(cell:FindFirstChild("Level"), entry.titanic and 4 or (entry.huge and 3 or nil))
+		styleLevel(cell:FindFirstChild("Level"), entry.titanic and 4 or (entry.huge and 3 or nil), (not hasNoStrength(PetDir[entry.id])) and entry.id or nil)
 	end
 
 	-- same background + hover card as the real inventory cells: the game builds those with
