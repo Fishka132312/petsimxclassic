@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops alive withччччуйцу
+-- Without it, re-running the GUI left old while-true loops alive яяяя
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -718,7 +718,13 @@ AfkTpToggle = AutoFarmSection:Toggle({
 	Name = "Open Eggs While Farm",
 	Tooltip = "Opens the egg selected in the Eggs tab and stays on until you turn it off. No teleport mode = you teleport to the farm location, then to the egg, in a loop. Safe Teleport = the same, hidden under the location and the egg. Legit Teleport = every set time the game teleporter takes you to the egg, you walk to it, open it, and go back to farming (needs AutoFarm on). Not used if Auto Open Eggs (Eggs tab) is on",
 	Flag = "FarmAfkTp",
-	Default = false
+	Default = false,
+	Callback = function(Value)
+		-- legit egg trips are part of the legit farm: start AutoFarm too
+		if Value and farmGuiReady and getTpMode() == "legit" and PetsFarmToggle and not Library.Flags["PetsAutoFarm"] then
+			pcall(function() PetsFarmToggle:Set(true) end)
+		end
+	end
 })
 
 AutoFarmSection:Divider()
