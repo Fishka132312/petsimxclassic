@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops alive withччччqq
+-- Without it, re-running the GUI left old while-true loops alive withччччуйцу
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -596,34 +596,81 @@ startListSync(CoinTypeDropdown, typeStable, function() return selectedTypes end,
 
 local farmGuiReady = false -- true after GUI and config are loaded (no notifications before that)
 local PetsFarmToggle, AfkTpToggle
-local afkOwned = false -- true while the egg AFK cycle (Open Eggs While Farm) is running
+local eggOwned = false -- true while Open Eggs While Farm controls the player
+local appliedKind = nil
+local plainTpSig = nil
 
--- Farm mode comes from the General tab: Legit Teleport > Safe Teleport > plain teleport
-local function farmMode()
+-- teleport mode comes from the General tab: Legit Teleport > Safe Teleport > plain teleport
+local function getTpMode()
 	if Library.Flags["LegitTeleport"] then return "legit" end
 	if Library.Flags["SafeTeleport"] then return "safe" end
 	return "plain"
 end
 
-local function getRootPart()
-	local ch = LocalPlayer.Character
-	return ch and ch:FindFirstChild("HumanoidRootPart")
+local function eggsWanted()
+	return Library.Flags["FarmAfkTp"] and not Library.Flags["AutoOpenEggs"] and true or false
 end
 
-local function currentLocations()
+-- legit = game teleporter + legit farm, safe = hidden under the zone, fast = plain fast farm
+-- (safe + Open Eggs While Farm: the egg script hides the player itself, so the farm runs as fast)
+local function getFarmKind()
+	local mode = getTpMode()
+	if mode == "legit" then return "legit" end
+	if mode == "safe" and not eggsWanted() then return "safe" end
+	return "fast"
+end
+
+local function startFarm(kind)
+	local tools = _G.PetTools
+	local af = tools and tools.AutoFarm
+	if not af then return false end
 	local locs = normalize(Library.Flags["FarmLocations"])
 	if #locs == 0 then locs = selectedLocations end
-	return locs
+	if #locs == 0 then return false end
+	selectedLocations = locs
+	local types = normalize(Library.Flags["FarmCoinTypes"])
+	if #types == 0 then types = selectedTypes end
+	selectedTypes = types
+	if af.IsSafe and af.IsSafe() then pcall(af.SafeStop) end
+	af.Stop()
+	if af.SetCoinTypes then af.SetCoinTypes(types) end
+	if af.SetLegit then af.SetLegit(kind == "legit") end
+	appliedKind = kind
+	if kind == "safe" and af.SafeStart then
+		af.SafeStart(locs)
+	else
+		af.Start(locs)
+	end
+	return true
+end
+
+local function tpToFarmZone()
+	local tools = _G.PetTools
+	local af = tools and tools.AutoFarm
+	if not (af and af.GetAnchor) then return false end
+	local locs = af.Location
+	if not locs or #locs == 0 then locs = selectedLocations end
+	if #locs == 0 then return false end
+	local anchor = af.GetAnchor(locs)
+	local char = LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not (anchor and root) then return false end
+	root.CFrame = CFrame.new(anchor) * root.CFrame.Rotation
+	pcall(function()
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end)
+	return true
 end
 
 PetsFarmToggle = AutoFarmSection:Toggle({
 	Name = "AutoFarm",
-	Tooltip = "Pets farm in the selected locations. Mode depends on the General tab: nothing = teleports you above the farm location; Safe Teleport = you are hidden under the location in an invisible box; Legit Teleport = legit farm (game teleporter, human-like pet control, no hit spam)",
+	Tooltip = "Farms the selected coin types in the selected locations. The mode depends on the General tab: no teleport mode = fast farm and you are teleported to the location; Safe Teleport = you are hidden under the location; Legit Teleport = legit farm (pets are sent like a player, the game teleporter is used)",
 	Flag = "PetsAutoFarm",
 	Default = false,
 	Callback = function(Value)
 		local tools = _G.PetTools
-		if not tools then
+		if not (tools and tools.AutoFarm) then
 			Library:Notification({
 				Title = "Pets Farm",
 				Description = "AutoFarm.lua not loaded. Check console (F9)",
@@ -631,56 +678,54 @@ PetsFarmToggle = AutoFarmSection:Toggle({
 			})
 			return
 		end
+		local af = tools.AutoFarm
 
 		if Value then
-			-- leave the hidden state before restarting the farm; the manager below hides the player again
-			if tools.AutoFarm.SafeStop then pcall(tools.AutoFarm.SafeStop) end
-			if #selectedLocations == 0 then
-				-- on GUI launch the config may enable the toggle before locations arrive:
-				-- the guard below will start it
-				selectedLocations = normalize(Library.Flags["FarmLocations"])
-			end
-			if #selectedLocations == 0 then
+			if getTpMode() == "legit" and not af.SetLegit then
 				if farmGuiReady then
 					Library:Notification({
 						Title = "Pets Farm",
-						Description = "Select at least one location",
-						Duration = 3
+						Description = "AutoFarm.lua is outdated (no Legit Farm). Update it on GitHub",
+						Duration = 5
 					})
 				end
 				return
 			end
-			tools.AutoFarm.Stop()
-			if tools.AutoFarm.SetCoinTypes then tools.AutoFarm.SetCoinTypes(selectedTypes) end
-			if tools.AutoFarm.SetLegit then tools.AutoFarm.SetLegit(farmMode() == "legit") end
-			tools.AutoFarm.Start(selectedLocations)
+			if not startFarm(getFarmKind()) and farmGuiReady then
+				Library:Notification({
+					Title = "Pets Farm",
+					Description = "Select at least one location",
+					Duration = 3
+				})
+			end
 		else
-			if tools.AutoFarm.IsSafe and tools.AutoFarm.IsSafe() then
-				pcall(tools.AutoFarm.SafeStop) -- also stops the farm, lifts the player back up
+			appliedKind = nil
+			plainTpSig = nil
+			if af.IsSafe and af.IsSafe() then
+				pcall(af.SafeStop)
 			else
-				tools.AutoFarm.Stop()
+				af.Stop()
 			end
 		end
 	end
 })
 
 -- ===== OPEN EGGS WHILE FARM =====
--- Runs as long as its toggle is on. Egg and amount come from the Eggs tab flags.
--- Plain / Safe Teleport: egg AFK cycle (Home = spot above the middle of the farm location, or where the player stands if the
---   farm is off): Home -> egg -> buy -> Home. Safe Teleport puts the player under Home and under the egg.
--- Legit Teleport: the legit egg trip of AutoFarm.lua (teleporter -> walk -> open -> teleporter back), see syncLegitEgg.
--- Plain "Auto Open Eggs" (Eggs tab) has priority over the AFK cycle: while it is on, the cycle does nothing.
+-- Egg and amount come from the Eggs tab. Plain mode: teleports to the farm location, then to the egg, and back, in a loop.
+-- Safe Teleport: the same, but hidden under the location and under the egg. Legit Teleport: legit farm egg trips (AutoFarm.lua).
+-- Plain "Auto Open Eggs" (Eggs tab) has priority: while it is on, this does nothing.
 AfkTpToggle = AutoFarmSection:Toggle({
 	Name = "Open Eggs While Farm",
-	Tooltip = "Opens the egg selected in the Eggs tab while the farm runs. Nothing in General = teleports between the farm location and the egg in a loop; Safe Teleport = the same, hidden under the location and under the egg; Legit Teleport = legit egg trips (teleporter, walk to the egg, open, go back). Not used if Auto Open Eggs (Eggs tab) is on",
+	Tooltip = "Opens the egg selected in the Eggs tab and stays on until you turn it off. No teleport mode = you teleport to the farm location, then to the egg, in a loop. Safe Teleport = the same, hidden under the location and the egg. Legit Teleport = every set time the game teleporter takes you to the egg, you walk to it, open it, and go back to farming (needs AutoFarm on). Not used if Auto Open Eggs (Eggs tab) is on",
 	Flag = "FarmAfkTp",
-	Default = false,
-	Callback = function() end
+	Default = false
 })
 
 AutoFarmSection:Divider()
 
 do
+	local owned = false
+
 	local function releaseEggs()
 		local et = _G.EggTools
 		local auto = et and et.AutoOpen
@@ -688,7 +733,7 @@ do
 			local t = os.clock()
 			while auto and (auto.Busy or 0) > 0 and os.clock() - t < 6 do task.wait(0.1) end
 			task.wait(0.3)
-			if afkOwned then return end
+			if owned then return end
 			if auto and not auto.Enabled then auto.Afk = false end
 			if et and et.SetHomeCF then pcall(et.SetHomeCF, nil) end
 			_G.SafeTeleport = Library.Flags["SafeTeleport"] and true or false
@@ -703,34 +748,53 @@ do
 		Library:Notification({ Title = "Eggs", Description = "Open Eggs While Farm: " .. text, Duration = 4 })
 	end
 
+	local function currentLocations(af)
+		local locs = af.Enabled and af.Location or nil
+		if not locs or #locs == 0 then locs = selectedLocations end
+		return locs
+	end
+
 	task.spawn(function()
 		while alive() do
 			task.wait(1)
 			local okLoop, err = pcall(function()
 				local wanted = Library.Flags["FarmAfkTp"]
+				local mode = getTpMode()
 				local et, tools = _G.EggTools, _G.PetTools
 				if not (et and et.AutoOpen and et.SetHomeCF and tools and tools.AutoFarm) then
 					if wanted then note("tools", "EggsOpen.lua / AutoFarm.lua not loaded or outdated") end
 					return
 				end
 				local auto, af = et.AutoOpen, tools.AutoFarm
-				local want = wanted and farmMode() ~= "legit" and not Library.Flags["AutoOpenEggs"]
+				local want = wanted and mode ~= "legit" and not Library.Flags["AutoOpenEggs"]
 
-				if wanted and not afkOwned and farmMode() ~= "legit" and Library.Flags["AutoOpenEggs"] then
-					note("plain", "turn off Auto Open Eggs (Eggs tab), it has priority")
+				if wanted and not owned then
+					if Library.Flags["AutoOpenEggs"] then
+						note("plain", "turn off Auto Open Eggs (Eggs tab), it has priority")
+					elseif mode == "legit" and not Library.Flags["PetsAutoFarm"] then
+						note("legit", "turn on AutoFarm, legit egg trips run together with the farm")
+					end
 				end
 
-				if afkOwned then
+				if owned then
 					if not auto.Enabled or not auto.Afk then -- stopped elsewhere or taken over by plain auto-open
-						afkOwned = false
+						owned, eggOwned = false, false
 						releaseEggs()
 					elseif not want then
 						auto.Stop()
-						afkOwned = false
+						owned, eggOwned = false, false
 						releaseEggs()
-					elseif af.Enabled and af.GetAnchor then
-						local anchor = af.GetAnchor(af.Location)
-						if anchor then et.SetHomeCF(CFrame.new(anchor)) end -- follows a changed farm location
+					else
+						local safe = mode == "safe"
+						if _G.SafeTeleport ~= safe then
+							_G.SafeTeleport = safe
+							if not safe and et.SafeTP and et.SafeTP.clear then pcall(et.SafeTP.clear) end
+						end
+						local locs = currentLocations(af)
+						if #locs > 0 and af.GetAnchor then
+							local anchor = af.GetAnchor(locs)
+							if anchor then et.SetHomeCF(CFrame.new(anchor)) end -- follows a changed farm location
+						end
 					end
 					return
 				end
@@ -741,20 +805,26 @@ do
 					note("egg", "select an egg in the Eggs tab first")
 					return
 				end
-				local anchor = af.Enabled and af.GetAnchor and af.GetAnchor(af.Location)
+				local locs = currentLocations(af)
+				local anchor = nil
+				if #locs > 0 and af.GetAnchor then anchor = af.GetAnchor(locs) end
 				if af.Enabled and not anchor then
 					note("anchor", "no coins of the selected location are loaded yet")
 					return
 				end
+				if mode == "safe" and af.IsSafe and af.IsSafe() then
+					pcall(af.SafeStop) -- the egg script hides the player itself; the farm guard restarts the farm as fast
+				end
 				local amount = tonumber(normalize(Library.Flags["EggAmount"])[1]) or 1
-				_G.SafeTeleport = Library.Flags["SafeTeleport"] and true or false
-				-- farm running: Home = spot above the farm location; otherwise Home = where the player stands now
+				_G.SafeTeleport = mode == "safe"
+				-- Home = spot above the farm location; without selected locations Home = where the player stands now
 				et.SetHomeCF(anchor and CFrame.new(anchor) or nil)
 				auto.Amount = amount
 				auto.Afk = true
 				auto.Start(egg, amount)
-				afkOwned = auto.Enabled
-				if not afkOwned then
+				owned = auto.Enabled
+				eggOwned = owned
+				if not owned then
 					auto.Afk = false
 					note("start", "could not start (egg not learned yet: open one egg by hand once)")
 				end
@@ -764,97 +834,29 @@ do
 	end)
 end
 
--- ===== SAFE TELEPORT MANAGER =====
--- Active only in Safe Teleport mode while AutoFarm is running and the egg cycle is not running.
--- SafeStart restarts the farm once (Stop + Start) and keeps the player in the box; SafeStop lifts the player back up and
--- stops the farm, after which the AutoFarm guard below restarts it if its toggle is still on.
-task.spawn(function()
-	while alive() do
-		task.wait(1)
-		pcall(function()
-			local tools = _G.PetTools
-			if not (tools and tools.AutoFarm and tools.AutoFarm.SafeStart and tools.AutoFarm.IsSafe) then return end
-			local af = tools.AutoFarm
-			local legit = af.IsLegit and af.IsLegit()
-			local want = farmMode() == "safe" and Library.Flags["PetsAutoFarm"] and af.Enabled and not legit and not afkOwned
-			if want and not af.IsSafe() then
-				local locs = af.Location
-				if not locs or #locs == 0 then locs = selectedLocations end
-				if #locs == 0 then return end
-				af.SafeStart(locs)
-			elseif not want and af.IsSafe() then
-				af.SafeStop()
-			end
-		end)
-	end
-end)
-
--- ===== PLAIN TELEPORT MANAGER =====
--- No Safe/Legit Teleport: once per farm start / location / world / respawn the player is teleported above the farm location.
-local plainTpKey = nil
-task.spawn(function()
-	while alive() do
-		task.wait(1)
-		pcall(function()
-			local tools = _G.PetTools
-			local af = tools and tools.AutoFarm
-			if not (af and af.GetAnchor) then return end
-			local want = Library.Flags["PetsAutoFarm"] and af.Enabled and farmMode() == "plain"
-			if not want then
-				plainTpKey = nil
-				return
-			end
-			local locs = af.Location
-			if not locs or #locs == 0 then locs = selectedLocations end
-			if #locs == 0 then return end
-			local anchor, loc = af.GetAnchor(locs)
-			if not anchor then return end
-			local root = getRootPart()
-			if not root then return end
-			local key = tostring(loc) .. "|" .. tostring(getWorld()) .. "|" .. tostring(LocalPlayer.Character)
-			if plainTpKey == key then return end
-			plainTpKey = key
-			root.CFrame = CFrame.new(anchor) * root.CFrame.Rotation
-			root.AssemblyLinearVelocity = Vector3.zero
-			root.AssemblyAngularVelocity = Vector3.zero
-		end)
-	end
-end)
-
--- Legit egg trip (Open Eggs While Farm in Legit Teleport mode): AutoFarm.SetLegitEgg (AutoFarm.lua section 6) runs the cycle
--- farm -> teleport -> walk -> open -> teleport back. The egg and amount come from the Eggs tab flags;
--- syncLegitEgg (defined in Farm Settings (Legit)) pushes the state every second.
+-- Legit egg trips: AutoFarm.SetLegitEgg (AutoFarm.lua section 6) runs the cycle farm -> teleport -> walk -> open -> teleport back.
+-- The egg and amount come from the Eggs tab flags; syncLegitEgg (defined in Farm Settings (Legit)) pushes the state every second.
 local syncLegitEgg
 
--- Persistent AutoFarm guard.
--- The config is applied at the very end of GUI loading, so the farm may not start from the toggle callback.
--- While "AutoFarm" is checked but the farm is not running (config applied late, locations arrived late, Restart/Start failed),
--- or runs in the wrong legit state (Legit Teleport was switched), it (re)starts the farm.
--- The farm is turned off ONLY by the checkbox itself (flag = false).
+-- Farm guard: AutoFarm is on but the farm is not running, or the teleport mode changed (config applied late,
+-- locations loaded late, General tab toggles). The farm is turned off ONLY by the AutoFarm toggle itself.
 task.spawn(function()
 	while alive() do
 		task.wait(1)
 		pcall(function()
 			if not Library.Flags["PetsAutoFarm"] then return end
 			local tools = _G.PetTools
-			if not (tools and tools.AutoFarm) then return end
-			local af = tools.AutoFarm
-			local wantLegit = farmMode() == "legit"
-			if af.Enabled then
-				local isLegit = af.IsLegit and af.IsLegit() or false
-				if isLegit == wantLegit or not af.SetLegit then return end
+			local af = tools and tools.AutoFarm
+			if not af then return end
+			local kind = getFarmKind()
+			if not af.Enabled or appliedKind ~= kind then
+				if not startFarm(kind) then return end -- locations not loaded yet: retry on the next tick
+				plainTpSig = nil
 			end
-			local locs = currentLocations()
-			if #locs == 0 then return end -- locations not loaded yet: retry on the next tick
-			selectedLocations = locs
-			local types = normalize(Library.Flags["FarmCoinTypes"])
-			if #types == 0 then types = selectedTypes end
-			selectedTypes = types
-			if af.IsSafe and af.IsSafe() then pcall(af.SafeStop) end
-			af.Stop()
-			if af.SetCoinTypes then af.SetCoinTypes(types) end
-			if af.SetLegit then af.SetLegit(wantLegit) end
-			af.Start(locs)
+			if getTpMode() == "plain" and not eggOwned then
+				local sig = table.concat(selectedLocations, "|")
+				if sig ~= plainTpSig and tpToFarmZone() then plainTpSig = sig end
+			end
 		end)
 	end
 end)
@@ -1349,7 +1351,7 @@ local SafeTeleportToggle = TeleportSection:Toggle({
 -- Safe Teleport and Legit Teleport exclude each other: turning one on turns the other off.
 LegitTeleportToggle = TeleportSection:Toggle({
 	Name = "Legit Teleport",
-	Tooltip = "Rank Reward trips and the egg trips of Legit Farm are done like a player: game teleporter, then the character walks. Turns Safe Teleport off",
+	Tooltip = "Rank Reward trips, AutoFarm and Open Eggs While Farm work in legit mode: game teleporter, then the character walks. Turns Safe Teleport off",
 	Flag = "LegitTeleport",
 	Default = false,
 	Callback = function(Value)
