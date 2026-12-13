@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).12
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).we
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -2369,13 +2369,61 @@ do
 
 	-- Jump only from the ground, so it never turns into a mid-air jump.
 	local function jump(hum)
+		if hum.Sit then hum.Sit = false end
 		if hum.FloorMaterial == Enum.Material.Air then return end
 		hum.Jump = true
 		pcall(hum.ChangeState, hum, Enum.HumanoidStateType.Jumping)
 	end
 
-	-- Walks with Humanoid:MoveTo along a computed path. Jumps over low obstacles only; a wall too tall to jump is
-	-- bypassed on the freer side; if the character stalls it steps aside and builds a new path.
+	-- Free horizontal distance (up to maxDist) in a direction, measured at knee and chest height.
+	local function freeDistance(hum, root, dir, maxDist)
+		local params = rayParams()
+		local feet = root.Position.Y - (hum.HipHeight + root.Size.Y / 2)
+		local free = maxDist
+		for _, h in ipairs({ 1, 3.5 }) do
+			local from = Vector3.new(root.Position.X, feet + h, root.Position.Z)
+			local hit = Workspace:Raycast(from, dir * maxDist, params)
+			if hit and hit.Normal.Y < 0.6 and hit.Distance < free then free = hit.Distance end
+		end
+		return free
+	end
+
+	-- Random direction with the most open space; avoid = unit vector of the previous escape (not repeated).
+	local function openDirection(hum, root, avoid)
+		local best, bestScore = Vector3.new(0, 0, 1), -1
+		local base = math.random() * math.pi * 2
+		for i = 0, 11 do
+			local ang = base + i * math.pi / 6
+			local d = Vector3.new(math.cos(ang), 0, math.sin(ang))
+			local score = freeDistance(hum, root, d, 14)
+			if avoid and d:Dot(avoid) > 0.9 then score *= 0.5 end
+			score += math.random() * 2
+			if score > bestScore then best, bestScore = d, score end
+		end
+		return best
+	end
+
+	-- Timed manoeuvre: walks in dir (MoveTo is refreshed every frame) and jumps every jumpEvery sec at the same time.
+	local function maneuver(dir, duration, jumpEvery, alive)
+		local t0, lastJump = os.clock(), 0
+		while alive() and os.clock() - t0 < duration do
+			local hum, root = charParts()
+			if not hum then return false end
+			hum:MoveTo(root.Position + dir * 8)
+			local now = os.clock()
+			if jumpEvery and now - lastJump >= jumpEvery then
+				jump(hum)
+				lastJump = now
+			end
+			RunService.Heartbeat:Wait()
+		end
+		return true
+	end
+
+	-- Walks with Humanoid:MoveTo along a computed path. Jumps over low obstacles while walking.
+	-- Stuck watchdog: no movement for ~1.2 sec -> escalating escapes (jump forward, sidestep + jump, jump backwards,
+	-- other side, random open direction), every escape is followed by a new path (narrower agents after repeated fails).
+	-- A second watchdog fires when no waypoint was reached for 12 sec (walking in circles).
 	local function walkTo(target, stop, timeout, alive)
 		if AutoFarm.WalkAborted(walk.epoch) then return false end
 		local myEpoch, callerAlive = walk.epoch, alive
@@ -2396,14 +2444,51 @@ do
 			end
 			return callerAlive()
 		end
+
 		local t0 = os.clock()
-		local stalls, detours, noPath, lastRing = 0, 0, 0, -1e9
+		local noPath, lastRing = 0, -1e9
+		local anchor, anchorAt = nil, t0 -- position the character has not left for anchorAt
+		local lastWpAt = t0              -- last time a waypoint was reached
+		local esc, escRef, lastEscDir = 0, nil, nil -- escapes in the current streak, distance to target at its start
+
+		local function escape(wpPos, big, high)
+			local hum, root = charParts()
+			if not hum then return end
+			esc += 1
+			local goal = (wpPos - root.Position) * Vector3.new(1, 0, 1)
+			if goal.Magnitude < 0.5 then goal = (target - root.Position) * Vector3.new(1, 0, 1) end
+			if goal.Magnitude < 0.1 then goal = root.CFrame.LookVector * Vector3.new(1, 0, 1) end
+			local dir = goal.Magnitude > 0.1 and goal.Unit or Vector3.new(0, 0, 1)
+			local aside = freerSide(root, dir, false)
+			local kind = big and 5 or math.min(esc, 5)
+			if high and kind == 1 then kind = 2 end -- jumping forward into a tall wall is pointless
+			local move, secs
+			if kind == 1 then
+				move, secs = dir, 0.7
+			elseif kind == 2 then
+				move, secs = (aside + dir * 0.4).Unit, 0.9
+			elseif kind == 3 then
+				move, secs = (-dir + aside * 0.3).Unit, 0.9
+			elseif kind == 4 then
+				move, secs = (-aside + dir * 0.4).Unit, 0.9
+			end
+			if not move or (kind > 1 and freeDistance(hum, root, move, 3) < 1.5) then
+				move = openDirection(hum, root, lastEscDir)
+				secs = math.min(3, 1.2 + 0.3 * math.max(0, esc - 4))
+			end
+			lastEscDir = move
+			maneuver(move, secs, 0.45, alive)
+		end
+
 		while alive() and os.clock() - t0 < timeout do
 			local hum, root = charParts()
 			if not hum then return false end
 			if flat(root.Position, target) <= stop then return true end
+			if escRef and flat(root.Position, target) < escRef - 8 then esc, escRef = 0, nil end
 
-			local points, first = computePath(root.Position, target), 2
+			local points, first = nil, 2
+			if esc >= 3 and esc % 3 == 0 then points = nearbyPath(root, target) end
+			if not points then points = computePath(root.Position, target, math.min(#PATH_AGENTS, 1 + math.floor(esc / 2))) end
 			if not points then
 				noPath += 1
 				if os.clock() - lastRing > 8 then
@@ -2423,8 +2508,7 @@ do
 				if wp.Action == Enum.PathWaypointAction.Jump then jump(hum) end
 				hum:MoveTo(wp.Position)
 				local s = os.clock()
-				local checkPos, checkAt, lastJump, lastScan, highSince = root.Position, os.clock(), 0, 0, nil
-				local obs = nil
+				local lastJump, lastScan, highSince, obs = 0, 0, nil, nil
 				while alive() and os.clock() - t0 < timeout do
 					RunService.Heartbeat:Wait()
 					local h2, r2 = charParts()
@@ -2434,8 +2518,11 @@ do
 						hum:MoveTo(root.Position)
 						return true
 					end
-					if flat(root.Position, wp.Position) <= 3 then break end
 					local now = os.clock()
+					if flat(root.Position, wp.Position) <= 3 then
+						lastWpAt = now
+						break
+					end
 					if now - lastScan >= 0.1 then
 						lastScan = now
 						obs = obstacle(hum, root, wp.Position)
@@ -2447,41 +2534,27 @@ do
 							highSince = nil
 						elseif obs == "high" then
 							highSince = highSince or now
-							if now - highSince > 0.5 then stalls = 2 end -- a tall wall: no point in jumping, go around now
 						else
 							highSince = nil
 						end
 					end
-					-- less than 40% of the normal speed (horizontal only, jumping in place doesn't count) = stuck
-					if now - checkAt >= 0.4 then
-						if flat(root.Position, checkPos) < hum.WalkSpeed * (now - checkAt) * 0.4 then
-							stalls += 1
-							if obs ~= "high" then
-								jump(hum)
-								lastJump = now
-							end
-						else
-							stalls = 0
-							detours = 0
-						end
-						checkPos, checkAt = root.Position, now
-					end
-					if stalls >= 2 then
-						local dir = (wp.Position - root.Position) * Vector3.new(1, 0, 1)
-						if dir.Magnitude < 0.1 then dir = root.CFrame.LookVector * Vector3.new(1, 0, 1) end
-						if dir.Magnitude > 0.1 then
-							dir = dir.Unit
-							local aside, free = freerSide(root, dir, detours % 3 == 2)
-							if free < 3 then
-								hum:MoveTo(root.Position - dir * 8) -- boxed in: back off first
-							else
-								hum:MoveTo(root.Position + aside * math.min(10, free - 1.5) + dir * 2)
-							end
-							if obs ~= "high" then jump(hum) end
-							task.wait(0.6)
-						end
-						detours += 1
-						stalls = 0
+
+					-- frozen on purpose (egg animation, zero speed): not a stall
+					local opening = Library and Library.Variables and tonumber(Library.Variables.OpeningEgg) or 0
+					if hum.WalkSpeed < 1 or opening > 0 then
+						anchor, anchorAt, lastWpAt = root.Position, now, now
+					elseif not anchor or flat(root.Position, anchor) > 2.5 or math.abs(root.Position.Y - anchor.Y) > 4 then
+						anchor, anchorAt = root.Position, now
+					elseif now - anchorAt >= 1.2 or (highSince and now - highSince > 0.6) then
+						escRef = escRef or flat(root.Position, target)
+						escape(wp.Position, false, obs == "high")
+						anchor, anchorAt, highSince = nil, os.clock(), nil
+						replan = true
+						break
+					elseif now - lastWpAt > 12 then
+						escRef = escRef or flat(root.Position, target)
+						escape(wp.Position, true, false)
+						anchor, anchorAt, lastWpAt = nil, os.clock(), os.clock()
 						replan = true
 						break
 					end
@@ -2489,6 +2562,7 @@ do
 				end
 				if replan or not alive() then break end
 			end
+			RunService.Heartbeat:Wait()
 		end
 		if walk.epoch ~= myEpoch then return false end
 		local _, root = charParts()
@@ -2496,22 +2570,30 @@ do
 	end
 
 	-- ===== opening: the "Auto Open Eggs" toggle of the Eggs tab =====
+	-- Switches the Eggs tab toggle (or AutoOpen directly on an old GUI); returns true when the state matches.
+	local function setAutoOpen(on, egg, want)
+		local auto = _G.EggTools and _G.EggTools.AutoOpen
+		if not auto then return false end
+		if _G.SetAutoOpenEggs then
+			pcall(_G.SetAutoOpenEggs, on)
+			task.wait(0.3)
+		end
+		if on and not auto.Enabled then
+			auto.Afk = false
+			auto.Start(egg or auto.Egg, want or auto.Amount)
+		elseif not on and auto.Enabled then
+			auto.Stop()
+		end
+		return auto.Enabled == on
+	end
+
 	-- returns "broke" (balance used up) | "timeout" | "failed" | "stopped"
 	local function openEggs(egg, want, center, alive, deadline)
 		local auto = _G.EggTools and _G.EggTools.AutoOpen
 		if not auto then return "failed" end
 
 		local function setAuto(on)
-			if _G.SetAutoOpenEggs then -- switches the toggle in the GUI
-				pcall(_G.SetAutoOpenEggs, on)
-				task.wait(0.3)
-			end
-			if on and not auto.Enabled then -- old petsimx.lua: start without the toggle
-				auto.Afk = false
-				auto.Start(egg, want)
-			elseif not on and auto.Enabled then
-				auto.Stop()
-			end
+			setAutoOpen(on, egg, want)
 		end
 
 		if auto.Enabled then setAuto(false) end
@@ -2631,6 +2713,11 @@ do
 		Legit.paused = true
 		LegitEgg.moving = true
 
+		-- the user's own Auto Open Eggs may already be on: pause it during the trip, switch it back on afterwards
+		local userAuto = _G.EggTools and _G.EggTools.AutoOpen
+		local autoWas = userAuto ~= nil and userAuto.Enabled and not userAuto.Afk
+		if autoWas then pcall(setAutoOpen, false) end
+
 		local ok = pcall(function()
 			local center = findEggCenter(egg)
 			local origin = getRootPos()
@@ -2693,6 +2780,7 @@ do
 			local okR, r = pcall(returnToFarm, farmArea, farmAlive)
 			returned = okR and r == true
 		end
+		if autoWas then pcall(setAutoOpen, true, egg, want) end
 		PetController.Reset()
 		Legit.paused = false
 		LegitEgg.moving = false
