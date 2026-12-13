@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops alive 3
+-- Without it, re-running the GUI left old while-true loops alive ыы
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -727,8 +727,6 @@ AfkTpToggle = AutoFarmSection:Toggle({
 	end
 })
 
-AutoFarmSection:Divider()
-
 do
 	local owned = false
 
@@ -778,7 +776,7 @@ do
 					if mode == "legit" then
 						-- legit trips switch Auto Open Eggs on by themselves, so no "turn it off" warning here
 						if not Library.Flags["PetsAutoFarm"] then
-							note("legit", "turn on AutoFarm, legit egg trips run together with the farm")
+							note("legit", "turn on AutoFarm, legit trips run together with the farm")
 						end
 					elseif Library.Flags["AutoOpenEggs"] then
 						note("plain", "turn off Auto Open Eggs (Eggs tab), it has priority")
@@ -1256,7 +1254,7 @@ LegitSettings:Slider({
 LegitSettings:Divider()
 
 local LegitEggInfo = LegitSettings:Paragraph({
-	Name = "Egg trip",
+	Name = "Trip status",
 	Text = "Off"
 })
 
@@ -1266,8 +1264,8 @@ local function minutesDefault(key, maxMinutes)
 end
 
 LegitSettings:Slider({
-	Name = "Egg trip: farm time",
-	Tooltip = "How long to farm coins in the first selected location between egg trips (1 to 60 minutes)",
+	Name = "Trip: farm time",
+	Tooltip = "How long to farm coins in the first selected location between trips (1 to 60 minutes)",
 	Flag = "LegitEggFarmMin",
 	Min = 1,
 	Max = 60,
@@ -1280,7 +1278,7 @@ LegitSettings:Slider({
 })
 
 LegitSettings:Slider({
-	Name = "Egg trip: open time",
+	Name = "Trip: open time",
 	Tooltip = "How long to open eggs per trip (1 minute to 10 hours). The trip ends earlier if the coins run out",
 	Flag = "LegitEggOpenMin",
 	Min = 1,
@@ -1339,7 +1337,7 @@ do
 	end
 
 	local getFarmBoosts = boostDropdown("Farm potions", "Used on cooldown while farming coins", "LegitFarmBoosts", { "Triple Coins", "Triple Damage" })
-	local getEggBoosts = boostDropdown("Egg potions", "Used on cooldown while opening eggs on an egg trip", "LegitEggBoosts", { "Super Lucky", "Ultra Lucky" })
+	local getEggBoosts = boostDropdown("Egg potions", "Used on cooldown while opening eggs on a trip", "LegitEggBoosts", { "Super Lucky", "Ultra Lucky" })
 
 	local info = LegitSettings:Paragraph({
 		Name = "Potions",
@@ -1399,8 +1397,8 @@ task.spawn(function()
 		local af = tools and tools.AutoFarm
 		if af and af.GetLegitEggStatus then
 			local status = af.GetLegitEggStatus()
-			if not Library.Flags["FarmAfkTp"] and string.find(tostring(status), "Farming, egg trip", 1, true) then
-				status = "Farming (egg trips off)"
+			if not Library.Flags["FarmAfkTp"] and string.find(tostring(status), "Farming, ", 1, true) then
+				status = "Farming (trips off)"
 			end
 			local text = tostring(status)
 			if text ~= last then
@@ -1609,8 +1607,18 @@ task.spawn(function()
 			local text = (tools.IsLearned and tools.IsLearned())
 				and ""
 				or "Remote not found yet (searching automatically...)"
-			if tools.AutoOpen.Enabled then
-				text = text .. (text ~= "" and "\n" or "") .. "Opened: " .. tostring(tools.AutoOpen.Opened)
+			local ao = tools.AutoOpen
+			if ao.Enabled then
+				local what = tostring(ao.Egg or "?") .. " x" .. tostring(ao.Amount or 1)
+				local line
+				if ao.WaitingMoney then
+					line = "Waiting for coins: " .. what
+				elseif ao.Paused or (_G.EggPlainPause and not ao.Afk) then
+					line = "Paused (away from the egg): " .. what
+				else
+					line = "Opening: " .. what
+				end
+				text = text .. (text ~= "" and "\n" or "") .. line .. "\nOpened: " .. tostring(ao.Opened)
 			end
 			if text == "" then text = "-" end
 			pcall(function() EggInfo:SetText(text) end)
