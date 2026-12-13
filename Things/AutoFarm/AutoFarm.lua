@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).123
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).52
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -71,6 +71,11 @@ local CONFIG = {
 	LegitEggLeaveDist     = 12,   -- studs to walk away from the egg when done
 	LegitEggLeaveWait     = 1.5,  -- sec to wait after walking away, before the teleport
 	LegitEggRetryCooldown = 60,   -- sec before another trip after a failed one
+
+	-- Potions (boosts) during legit farm + egg trips (AutoFarm.SetBoosts / GUI: Farm Settings (Legit))
+	BoostCheck  = 1,   -- sec between potion checks
+	BoostRefill = 3,   -- use the next potion when the active one has this many sec left (or is not active)
+	BoostMinUse = 0.5, -- use a potion only if the rest of the current phase is at least this share of its duration (0 = always)
 
 	-- ручная правка размера сундука, если авто-определение ошиблось.
 	-- Ключ = название монеты (с локацией или без, регистр не важен), значение = "Small" | "Medium" | "Large"
@@ -2569,6 +2574,181 @@ do
 		return root ~= nil and flat(root.Position, target) <= stop
 	end
 
+	-- ===== potions (boosts) =====
+	-- Save.Boosts[name] = seconds left, Save.BoostsInventory[name] = owned count. Activation = "Activate Boost" remote.
+	-- Farm potions are used while farming (legit farm on, not on a trip), egg potions while standing at the egg.
+	-- The next potion is used when the active one is nearly over, and only if the rest of the current phase is long
+	-- enough to be worth it (BoostMinUse * potion duration; the duration is learned from the first activation).
+	local Boost = { farm = {}, egg = {}, seen = {}, dur = {}, retryAt = {} }
+	local boostRemote
+
+	local function saveData()
+		local ok, s = pcall(function() return Library.Save.Get() end)
+		return ok and type(s) == "table" and s or nil
+	end
+
+	local function boostRaw(save, name)
+		return type(save.Boosts) == "table" and tonumber(save.Boosts[name]) or nil
+	end
+
+	local function boostCount(save, name)
+		return type(save.BoostsInventory) == "table" and tonumber(save.BoostsInventory[name]) or 0
+	end
+
+	-- seconds left; the server value is stored with the time it changed, so it keeps counting down between updates
+	local function boostLeft(save, name)
+		local v = boostRaw(save, name)
+		if not v then
+			Boost.seen[name] = nil
+			return 0
+		end
+		local rec = Boost.seen[name]
+		if not rec or rec.v ~= v then
+			rec = { v = v, at = os.clock() }
+			Boost.seen[name] = rec
+		end
+		return math.max(0, v - (os.clock() - rec.at))
+	end
+
+	local function fireBoost(name)
+		if not (boostRemote and boostRemote.Parent) then
+			boostRemote = findRemote(Library.Network.Fire, "_remoteEvent", "RemoteEvent", "Activate Boost")
+		end
+		if boostRemote then
+			boostRemote:FireServer(name)
+			return true
+		end
+		if not firesignal then return false end
+		return pcall(function() -- fallback: press the Use button of the Exclusive Shop
+			for _, f in ipairs(Library.GUI.ExclusiveShop.Container.Boosts:GetChildren()) do
+				if f:GetAttribute("Boost") == name then
+					firesignal(f.Buttons.Use.Activated)
+					return
+				end
+			end
+			error("no button")
+		end)
+	end
+
+	-- activates one potion and waits for the server to confirm it; returns true when it was used
+	local function useBoost(name)
+		local save = saveData()
+		if not save then return false end
+		local count0, left0, raw0 = boostCount(save, name), boostLeft(save, name), boostRaw(save, name) or 0
+		if not fireBoost(name) then return false end
+		local t0 = os.clock()
+		while os.clock() - t0 < 3 do
+			task.wait(0.2)
+			local s = saveData()
+			if s then
+				local raw = boostRaw(s, name) or 0
+				if boostCount(s, name) < count0 or raw > raw0 + 1 then
+					local gained = raw - left0
+					if gained > 5 then Boost.dur[name] = math.max(Boost.dur[name] or 0, gained) end
+					return true
+				end
+			end
+		end
+		return false
+	end
+
+	-- remain = seconds left in the current phase (math.huge = unknown / unlimited)
+	local function tickBoosts(list, remain)
+		if #list == 0 then return end
+		local save = saveData()
+		if not save then return end
+		local refill = tonumber(CONFIG.BoostRefill) or 3
+		local minUse = tonumber(CONFIG.BoostMinUse) or 0.5
+		for _, name in ipairs(list) do
+			local now = os.clock()
+			if now >= (Boost.retryAt[name] or 0) and boostCount(save, name) > 0 and boostLeft(save, name) <= refill
+				and remain >= (Boost.dur[name] or 0) * minUse then
+				Boost.retryAt[name] = now + 5
+				if not useBoost(name) then Boost.retryAt[name] = os.clock() + 30 end
+				save = saveData() or save
+			end
+		end
+	end
+
+	local function boostManager(tok)
+		while LegitEgg.on and LegitEgg.token == tok do
+			task.wait(math.max(0.2, tonumber(CONFIG.BoostCheck) or 1))
+			pcall(function()
+				if _G.RankTripBusy or not Library or not (AutoFarm.Enabled and Legit.on) then return end
+				local now = os.clock()
+				if LegitEgg.atEgg then
+					tickBoosts(Boost.egg, (LegitEgg.phaseEnd or now) - now)
+				elseif not Legit.paused and not LegitEgg.moving then
+					local remain, ft = math.huge, tonumber(CONFIG.LegitEggFarmTime) or 300
+					local retry = LegitEgg.egg and LegitEgg.retryAt[LegitEgg.egg]
+					if ft < 1e8 and LegitEgg.egg and LegitEgg.farmSince and not (retry and now < retry) then
+						remain = ft - (now - LegitEgg.farmSince)
+					end
+					tickBoosts(Boost.farm, remain)
+				end
+			end)
+		end
+	end
+
+	-- names for the GUI: everything the player owns or has active + the potions listed in the Exclusive Shop
+	function AutoFarm.GetBoostNames()
+		local names, seen = {}, {}
+		local function add(n)
+			if type(n) == "string" and n ~= "" and not seen[n] then
+				seen[n] = true
+				names[#names + 1] = n
+			end
+		end
+		local save = saveData()
+		if save then
+			for _, key in ipairs({ "Boosts", "BoostsInventory" }) do
+				if type(save[key]) == "table" then
+					for n in pairs(save[key]) do add(n) end
+				end
+			end
+		end
+		pcall(function()
+			for _, f in ipairs(Library.GUI.ExclusiveShop.Container.Boosts:GetChildren()) do
+				add(f:GetAttribute("Boost"))
+			end
+		end)
+		table.sort(names)
+		return names
+	end
+
+	-- farm / egg: lists of potion names (or { [name] = true })
+	function AutoFarm.SetBoosts(farm, egg)
+		local function copy(t)
+			local out = {}
+			if type(t) == "table" then
+				for k, v in pairs(t) do
+					if type(k) == "number" then out[#out + 1] = tostring(v) elseif v then out[#out + 1] = tostring(k) end
+				end
+			end
+			table.sort(out)
+			return out
+		end
+		Boost.farm, Boost.egg = copy(farm), copy(egg)
+	end
+
+	-- one line per selected potion: name, time left, owned count
+	function AutoFarm.GetBoostStatus()
+		local save = saveData()
+		if not save then return "" end
+		local lines, seen = {}, {}
+		for _, list in ipairs({ Boost.farm, Boost.egg }) do
+			for _, name in ipairs(list) do
+				if not seen[name] then
+					seen[name] = true
+					local left = math.floor(boostLeft(save, name))
+					local t = left > 0 and string.format("%d:%02d", left // 60, left % 60) or "off"
+					lines[#lines + 1] = string.format("%s: %s, x%d", name, t, boostCount(save, name))
+				end
+			end
+		end
+		return table.concat(lines, "\n")
+	end
+
 	-- ===== opening: the "Auto Open Eggs" toggle of the Eggs tab =====
 	-- Switches the Eggs tab toggle (or AutoOpen directly on an old GUI); returns true when the state matches.
 	local function setAutoOpen(on, egg, want)
@@ -2599,8 +2779,11 @@ do
 		local keep = LegitEgg.userAuto == true and auto.Enabled and not auto.Afk -- the user's own Auto Open Eggs stays as it is
 		if not keep and auto.Enabled then setAuto(false) end
 		if not pickAmount(egg, want) then return "broke" end
+		LegitEgg.phaseEnd = deadline
+		pcall(tickBoosts, Boost.egg, deadline - os.clock()) -- egg potions go in before the first purchase
 		if keep then _G.EggPlainPause = false else setAuto(true) end
 		if not auto.Enabled then return "failed" end
+		LegitEgg.atEgg = true
 		LegitEgg.moving = false -- standing at the egg: the reward trip may interrupt
 
 		local before, counted = LegitEgg.opened, 0
@@ -2617,6 +2800,7 @@ do
 						task.wait(0.3)
 					end
 					deadline += os.clock() - p0
+					LegitEgg.phaseEnd = deadline
 					if not alive() then break end
 					setAuto(true)
 					if not auto.Enabled then break end
@@ -2637,6 +2821,7 @@ do
 			end
 		end)
 		LegitEgg.opened = before + math.max(counted, auto.Opened)
+		LegitEgg.atEgg = false
 		if keep then _G.EggPlainPause = true else setAuto(false) end
 		LegitEgg.moving = true
 		return result
@@ -2784,6 +2969,7 @@ do
 		end
 		_G.EggPlainPause = false
 		LegitEgg.userAuto = false
+		LegitEgg.atEgg = false
 		PetController.Reset()
 		Legit.paused = false
 		LegitEgg.moving = false
@@ -2809,6 +2995,7 @@ do
 		local farmSince, homed, homeRetryAt = os.clock(), false, 0
 		while mine() do
 			task.wait(0.5)
+			LegitEgg.farmSince = farmSince
 			local okLoop = pcall(function()
 				if _G.RankTripBusy then -- no new egg trip while the reward is being collected
 					farmSince += 0.5
@@ -2885,6 +3072,7 @@ do
 			LegitEgg.opened = 0
 			LegitEgg.status = "Starting"
 			task.spawn(manager, LegitEgg.token)
+			task.spawn(boostManager, LegitEgg.token)
 		else
 			LegitEgg.status = "Off"
 		end
