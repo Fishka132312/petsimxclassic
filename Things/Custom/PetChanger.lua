@@ -1,4 +1,4 @@
---// PetSkins.lua
+--// PetSkins.luaеуые
 --// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
@@ -224,13 +224,36 @@ local Shared = Library.Shared
 local origGet = PetCmds.Get
 local origStrength = Shared.ComputePetStrength
 
+-- ComputePetStrength just returns pet.s, so a pet without s gives 0. A normal pet's real power lives in
+-- Directory (strengthMax); Huge / Titanic and eggs / gifts have no number (the game prints ??? / ????).
+local function skinStrength(id)
+	local dir = PetDir[id]
+	if type(dir) ~= "table" or dir.huge or dir.titanic or hasNoStrength(dir) then
+		return nil
+	end
+	local v = tonumber(dir.strengthMax)
+	if v and v > 0 and v == v and v < math.huge then
+		return v
+	end
+	return nil
+end
+
+local function previewStrength(id)
+	return pcall(origStrength, { id = tostring(id), uid = "skin_preview", s = skinStrength(tostring(id)) })
+end
+
 local function skinnedPet(pet)
 	if type(pet) == "table" and pet.uid then
 		local sid = skins[pet.uid]
 		if sid and PetDir[sid] and (pet.id ~= sid or variants[pet.uid]) then
 			local copy = table.clone(pet)
 			copy.id = sid
-			return applyVariant(copy, pet.uid)
+			local out = applyVariant(copy, pet.uid)
+			local st = skinStrength(sid)
+			if st and type(out) == "table" then
+				out.s = st
+			end
+			return out
 		end
 	end
 	return pet
@@ -583,22 +606,32 @@ local function applyLevelText(uid, skinId, item)
 			g.Name = "PetSkinsGradient"
 			g.Parent = lvl
 		end
-	elseif string.match(lvl.Text, "^%s*%?+%s*$") then
-		-- the real pet is Huge/Titanic but the skin is a normal pet: show a normal number
+	else
+		-- the skin is a normal pet: show its own strength from Directory (also replaces the real pet's number / ???)
+		local wasMarks = string.match(lvl.Text, "^%s*%?+%s*$") ~= nil
 		local cached = levelCache[uid]
-		if not cached or cached.skin ~= skinId then
-			local real = origGet(uid)
-			local ok, val = pcall(origStrength, skinnedPet(real))
-			cached = { skin = skinId, text = ok and formatStrength(val) or nil }
+		if not cached or cached.skin ~= skinId or (not cached.text and wasMarks) then
+			local text = nil
+			local st = skinStrength(skinId)
+			if st then
+				text = formatStrength(st)
+			elseif wasMarks then
+				local real = origGet(uid)
+				local ok, val = pcall(origStrength, skinnedPet(real))
+				text = ok and formatStrength(val) or nil
+			end
+			cached = { skin = skinId, text = text }
 			levelCache[uid] = cached
 		end
 		if cached.text then
-			lvl.Text = cached.text
-			if levelStyle.normal then
+			if lvl.Text ~= cached.text then
+				lvl.Text = cached.text
+			end
+			if levelStyle.normal and lvl.TextColor3 ~= levelStyle.normal then
 				lvl.TextColor3 = levelStyle.normal
 			end
 			local stroke = lvl:FindFirstChildOfClass("UIStroke")
-			if stroke and levelStyle.normalStroke then
+			if stroke and levelStyle.normalStroke and stroke.Color ~= levelStyle.normalStroke then
 				stroke.Color = levelStyle.normalStroke
 			end
 			local ours = lvl:FindFirstChild("PetSkinsGradient")
@@ -1926,7 +1959,7 @@ local function buildCatalog()
 		if type(dir) == "table" and type(dir.name) == "string" then
 			local strength = -1
 			if type(origStrength) == "function" then
-				local ok, v = pcall(origStrength, { id = tostring(id), uid = "skin_preview" })
+				local ok, v = previewStrength(id)
 				if ok and type(v) == "number" and v == v then
 					strength = v
 				end
@@ -1998,8 +2031,8 @@ local function styleLevel(lvl, marks, strengthId)
 	if not marks then
 		local text
 		if strengthId then
-			local ok, val = pcall(origStrength, { id = strengthId, uid = "skin_preview" })
-			text = ok and formatStrength(val) or nil
+			local ok, val = previewStrength(strengthId)
+			text = ok and type(val) == "number" and val > 0 and formatStrength(val) or nil
 		end
 		if not text then
 			lvl.Visible = false
@@ -2264,7 +2297,7 @@ local function makePreviewPet(id, pv)
 	p.uid, p.id = pv, id
 	p.nk, p.g, p.r, p.dm, p.sh, p.l, p.hc, p.powers = nil, nil, nil, nil, nil, nil, nil, nil
 	if type(origStrength) == "function" then
-		local ok, v = pcall(origStrength, { id = id, uid = "skin_preview" })
+		local ok, v = previewStrength(id)
 		if ok and type(v) == "number" then
 			p.s = v
 		end
@@ -2444,7 +2477,7 @@ local function tipData(id, extra)
 		end
 	end
 	if type(origStrength) == "function" and not hasNoStrength(dir) then
-		local ok, v = pcall(origStrength, { id = id, uid = "skin_preview" })
+		local ok, v = previewStrength(id)
 		if ok and type(v) == "number" and v > 0 and v == v and v < math.huge then
 			data.strength = fmtNumber(v)
 		end
