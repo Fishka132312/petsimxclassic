@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).we
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).123
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -2596,9 +2596,10 @@ do
 			setAutoOpen(on, egg, want)
 		end
 
-		if auto.Enabled then setAuto(false) end
+		local keep = LegitEgg.userAuto == true and auto.Enabled and not auto.Afk -- the user's own Auto Open Eggs stays as it is
+		if not keep and auto.Enabled then setAuto(false) end
 		if not pickAmount(egg, want) then return "broke" end
-		setAuto(true)
+		if keep then _G.EggPlainPause = false else setAuto(true) end
 		if not auto.Enabled then return "failed" end
 		LegitEgg.moving = false -- standing at the egg: the reward trip may interrupt
 
@@ -2636,7 +2637,7 @@ do
 			end
 		end)
 		LegitEgg.opened = before + math.max(counted, auto.Opened)
-		setAuto(false)
+		if keep then _G.EggPlainPause = true else setAuto(false) end
 		LegitEgg.moving = true
 		return result
 	end
@@ -2713,10 +2714,11 @@ do
 		Legit.paused = true
 		LegitEgg.moving = true
 
-		-- the user's own Auto Open Eggs may already be on: pause it during the trip, switch it back on afterwards
+		-- The user's own Auto Open Eggs may already be on: its checkbox is never touched, EggsOpen.lua only pauses it
+		-- (_G.EggPlainPause) while the player is not at the egg.
 		local userAuto = _G.EggTools and _G.EggTools.AutoOpen
-		local autoWas = userAuto ~= nil and userAuto.Enabled and not userAuto.Afk
-		if autoWas then pcall(setAutoOpen, false) end
+		LegitEgg.userAuto = userAuto ~= nil and userAuto.Enabled and not userAuto.Afk
+		if LegitEgg.userAuto then _G.EggPlainPause = true end
 
 		local ok = pcall(function()
 			local center = findEggCenter(egg)
@@ -2780,7 +2782,8 @@ do
 			local okR, r = pcall(returnToFarm, farmArea, farmAlive)
 			returned = okR and r == true
 		end
-		if autoWas then pcall(setAutoOpen, true, egg, want) end
+		_G.EggPlainPause = false
+		LegitEgg.userAuto = false
 		PetController.Reset()
 		Legit.paused = false
 		LegitEgg.moving = false
@@ -2909,6 +2912,7 @@ local function destroy()
 	if current then env.__PetToolsOff = true end
 	LegitEgg.on = false
 	LegitEgg.token += 1
+	_G.EggPlainPause = false
 	pcall(AutoFarm.SafeStop)
 	pcall(AutoFarm.Stop)
 	for _, c in ipairs(CoinManager.Connections) do pcall(function() c:Disconnect() end) end
