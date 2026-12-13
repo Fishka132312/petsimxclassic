@@ -1,4 +1,4 @@
---// PetSkins.luaдщд
+--// PetSkins.luaдщддщд
 --// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
@@ -213,32 +213,6 @@ local function imageFor(petData, skinId)
 		return img
 	end
 	return nil
-end
-
--- some pets draw a second image on top of the thumbnail (dir.thumbnailOverlay, same as PetUI);
--- it is never tinted by colour variants
-local function setOverlay(icon, skinId)
-	local dir = PetDir[skinId]
-	local img = dir and dir.thumbnailOverlay
-	local over = icon:FindFirstChild("PetIconOverlay")
-	if type(img) ~= "string" or img == "" then
-		if over then
-			over:Destroy()
-		end
-		return
-	end
-	if not over then
-		over = Instance.new("ImageLabel")
-		over.Name = "PetIconOverlay"
-		over.BackgroundTransparency = 1
-		over.Size = UDim2.fromScale(1, 1)
-		over.ScaleType = icon.ScaleType
-		over.ZIndex = icon.ZIndex
-		over.Parent = icon
-	end
-	if over.Image ~= img then
-		over.Image = img
-	end
 end
 
 ----------------------------------------------------------------------
@@ -474,14 +448,45 @@ local function tintFor(pet)
 	return color
 end
 
--- colour shown in the skin lists (fixed vertexColor only)
-local function previewTint(id)
-	return tintFor({ id = tostring(id) })
+local function sortedVariantKeys(dir)
+	local keys = {}
+	if type(dir) == "table" and type(dir.colorVariants) == "table" then
+		for k in pairs(dir.colorVariants) do
+			keys[#keys + 1] = k
+		end
+		table.sort(keys, function(a, b)
+			return tostring(a) < tostring(b)
+		end)
+	end
+	return keys
 end
 
--- colour variants are never applied to skins: drop the real pet's colour data
-local function applySkinColor(data)
+-- colour shown in the skin lists (fixed vertexColor, or the first colour variant)
+local function previewTint(id)
+	local dir = PetDir[id]
+	local keys = sortedVariantKeys(dir)
+	return tintFor({ id = tostring(id), cv = keys[1] })
+end
+
+-- a skin with colour variants gets one random variant per pet (stable for that pet), like a freshly hatched pet
+local cvCache = {}
+local function applySkinColor(data, uid, skinId)
 	data.vc, data.cv, data.rep = nil, nil, nil
+	local keys = sortedVariantKeys(PetDir[skinId])
+	if #keys == 0 or type(uid) ~= "string" then
+		return
+	end
+	local cacheKey = uid .. "|" .. skinId
+	local key = cvCache[cacheKey]
+	if key == nil then
+		local seed = 0
+		for i = 1, #uid do
+			seed = (seed * 31 + string.byte(uid, i)) % 1000003
+		end
+		key = keys[(seed % #keys) + 1]
+		cvCache[cacheKey] = key
+	end
+	data.cv = key
 end
 
 local function skinnedPet(pet)
@@ -492,7 +497,7 @@ local function skinnedPet(pet)
 			copy.id = sid
 			if pet.id ~= sid then
 				copy.powers = skinPowers(pet, sid)
-				applySkinColor(copy)
+				applySkinColor(copy, pet.uid, sid)
 			end
 			local out = applyVariant(copy, pet.uid)
 			local st = skinStrength(sid)
@@ -547,7 +552,7 @@ local function hookedSpawn(petData, player, ...)
 			data = table.clone(petData)
 			data.id = skinId
 			if petData.id ~= skinId then
-				applySkinColor(data)
+				applySkinColor(data, petData.uid, skinId)
 			end
 			applyVariant(data, petData.uid)
 		end
@@ -772,7 +777,6 @@ local function restoreIcon(uid)
 		if img then
 			icon.Image = img
 		end
-		setOverlay(icon, petData.id)
 	end
 end
 
@@ -850,9 +854,7 @@ connections[#connections + 1] = RunService.RenderStepped:Connect(function()
 	for i = #rarityGrads, 1, -1 do
 		local g = rarityGrads[i]
 		if g.Parent then
-			if g:IsDescendantOf(PlayerGui) then
-				g.Rotation = rot
-			end
+			g.Rotation = rot
 		else
 			table.remove(rarityGrads, i)
 		end
@@ -1132,7 +1134,6 @@ connections[#connections + 1] = RunService.RenderStepped:Connect(function()
 			if cached.image and icon.Image ~= cached.image then
 				icon.Image = cached.image
 			end
-			setOverlay(icon, skinId)
 		end
 	end
 	if os.clock() - lastFxScan > 0.1 then
@@ -2135,6 +2136,8 @@ end
 ----------------------------------------------------------------------
 -- SKIN PICKER: lives inside the game's own inventory window (no windows / buttons of its own)
 ----------------------------------------------------------------------
+local CHUNK = 600 -- max cells created per step while scrolling (keeps 1000+ pets smooth)
+local RENDER_BUDGET = 0.02 -- seconds of cell creation per frame, so opening / scrolling the list never stalls
 local ACTIVE_RENAME_IMAGE = "rbxassetid://6958936267"
 
 local function new(class, props, parent)
@@ -2760,10 +2763,6 @@ local function getLook(id)
 			return g
 		end
 	end
-	if not RL.sampled then
-		RL.sampled = true
-		pcall(sampleRealLooks)
-	end
 	local exact = lookCache[lookKey(dir, true)]
 	if exact then
 		return exact.inst
@@ -3304,7 +3303,6 @@ local function askVariant(skinId)
 			end
 			icon.ImageTransparency = 0
 			icon.ImageColor3 = (not o.rainbow and previewTint(skinId)) or Color3.new(1, 1, 1)
-			setOverlay(icon, skinId)
 			if o.rainbow then
 				cells[#cells + 1] = icon
 			end
@@ -3542,7 +3540,6 @@ local function makeCell(parent, order, entry, resetPet)
 			icon.Image = imageFor(resetPet, resetPet.id) or icon.Image
 			icon.ImageColor3 = tintFor(resetPet) or Color3.new(1, 1, 1)
 			icon.ImageTransparency = 0
-			setOverlay(icon, resetPet.id)
 		end
 		local lvl = cell:FindFirstChild("Level")
 		if lvl and lvl:IsA("TextLabel") then
@@ -3556,7 +3553,6 @@ local function makeCell(parent, order, entry, resetPet)
 			icon.Image = imageFor(nil, entry.id) or icon.Image
 			icon.ImageColor3 = previewTint(entry.id) or Color3.new(1, 1, 1)
 			icon.ImageTransparency = 0
-			setOverlay(icon, entry.id)
 		end
 		local entryMarks, entryKind = strengthMarks(PetDir[entry.id])
 		styleLevel(cell:FindFirstChild("Level"), entryMarks, (not hasNoStrength(PetDir[entry.id])) and entry.id or nil, entryKind)
@@ -3706,25 +3702,108 @@ local function createSection(name, realFrame, parent)
 	return { frame = frame, grid = grid, real = realFrame, list = {}, rendered = 0 }
 end
 
-function picker.drop()
-	if picker.scroll then
-		pcall(function()
-			picker.scroll:Destroy()
-		end)
+-- creates cells until the time budget (seconds) of this frame is used up, the rest follows on the next frames
+local function renderMore(sec, budget)
+	if not sec or sec.rendered >= #sec.list then
+		return
 	end
-	picker.scroll, picker.sections, picker.host, picker.cells, picker.reset = nil, nil, nil, nil, nil
+	local t0 = os.clock()
+	local limit = math.min(#sec.list, sec.rendered + CHUNK)
+	local i = sec.rendered
+	while i < limit do
+		i = i + 1
+		makeCell(sec.frame, i, sec.list[i])
+		sec.rendered = i
+		if budget and os.clock() - t0 >= budget then
+			break
+		end
+	end
 end
 
--- cells are created once and kept; closing only detaches the list, searching only toggles visibility
-function picker.ensure()
+local function maybeLoadMore()
+	local s = picker.scroll
+	if not picker.open or not s or not s.Parent then
+		return
+	end
+	if s.CanvasPosition.Y + s.AbsoluteWindowSize.Y > s.AbsoluteCanvasSize.Y - 700 then
+		local t0 = os.clock()
+		renderMore(picker.sections.titanic, RENDER_BUDGET)
+		local left = RENDER_BUDGET - (os.clock() - t0)
+		if left > 0 then
+			renderMore(picker.sections.normal, left)
+		end
+	end
+end
+
+local function rebuild()
+	if not picker.open or not picker.scroll then
+		return
+	end
+	local qb = getQueryBox()
+	local q = qb and string.lower(qb.Text) or ""
+	q = string.match(q, "^%s*(.-)%s*$") or ""
+
+	local normalList, titanicList = {}, {}
+	for _, e in ipairs(buildCatalog()) do
+		if matches(e, q) then
+			if e.titanic then
+				titanicList[#titanicList + 1] = e
+			else
+				normalList[#normalList + 1] = e
+			end
+		end
+	end
+
+	for _, sec in pairs(picker.sections) do
+		for _, c in ipairs(sec.frame:GetChildren()) do
+			if c:IsA("GuiObject") then
+				c:Destroy()
+			end
+		end
+		sec.rendered = 0
+	end
+	table.clear(previewPets)
+	picker.sections.normal.list = normalList
+	picker.sections.titanic.list = titanicList
+	picker.sections.titanic.frame.Visible = #titanicList > 0
+
+	local real = origGet(picker.uid)
+	if real and skins[picker.uid] and (q == "" or string.find("reset", q, 1, true) or string.find("original", q, 1, true)) then
+		makeCell(picker.sections.normal.frame, 0, nil, real)
+	end
+
+	renderMore(picker.sections.titanic, 0.03)
+	renderMore(picker.sections.normal, 0.03)
+	picker.scroll.CanvasPosition = Vector2.new()
+
+	local petName = real and skinName(real.id) or "pet"
+	picker.label = "Skin for " .. petName .. ": " .. (#normalList + #titanicList) .. " pets"
+	task.delay(0.15, maybeLoadMore)
+end
+
+local function openPicker(uid)
+	if picker.open then
+		return
+	end
 	local pets = getPetsFrame()
-	if not pets then
-		return false
+	local real = origGet(uid)
+	if not pets or not real then
+		return
 	end
-	if picker.scroll and picker.host == pets then
-		return true
+
+	picker.open = true
+	picker.uid = uid
+	picker.ignoreUntil = os.clock() + 0.3
+	table.clear(lookCache)
+	pcall(sampleRealLooks) -- read the rarity backgrounds before the real cells get hidden
+	picker.prevCanvas = pets.CanvasPosition
+	pets.Visible = false -- hides every real pet cell at once (the click that opened us can no longer equip it)
+
+	local qb = getQueryBox()
+	picker.prevQuery = qb and qb.Text or ""
+	if qb and qb.Text ~= "" then
+		qb.Text = ""
 	end
-	picker.drop()
 
 	local scroll = Instance.new("ScrollingFrame")
 	scroll.Name = "PetSkinsPicker"
@@ -3750,135 +3829,15 @@ function picker.ensure()
 		normal = createSection("Normal", pets:FindFirstChild("Normal"), scroll),
 		titanic = createSection("Titanic", pets:FindFirstChild("Titanic"), scroll),
 	}
-	picker.scroll, picker.host = scroll, pets
-	picker.cells, picker.order = {}, {}
-	for i, e in ipairs(buildCatalog()) do
-		picker.order[e.id] = i
-	end
-	picker.query, picker.matched, picker.matchPos, picker.allPos, picker.done = "", {}, 0, 0, false
-	return true
-end
+	scroll.Parent = pets.Parent
+	picker.scroll = scroll
 
--- creates missing cells (search results first) until the time budget is used; true = nothing left
-function picker.build(budget)
-	local t0 = os.clock()
-	local all = buildCatalog()
-	local fresh = {}
-	local finished = false
-	while os.clock() - t0 < budget do
-		local e
-		if picker.matchPos < #picker.matched then
-			picker.matchPos = picker.matchPos + 1
-			e = picker.matched[picker.matchPos]
-		elseif picker.allPos < #all then
-			picker.allPos = picker.allPos + 1
-			e = all[picker.allPos]
-		else
-			finished = true
-			break
-		end
-		if not picker.cells[e.id] then
-			pcall(function()
-				local sec = e.titanic and picker.sections.titanic or picker.sections.normal
-				local cell = makeCell(sec.frame, picker.order[e.id], e)
-				cell.Visible = matches(e, picker.query)
-				picker.cells[e.id] = cell
-				fresh[#fresh + 1] = cell:FindFirstChild("PetIcon")
-			end)
-		end
-	end
-	-- download thumbnails ahead of scrolling
-	if #fresh > 0 then
-		task.spawn(function()
-			pcall(function()
-				game:GetService("ContentProvider"):PreloadAsync(fresh)
-			end)
-		end)
-	end
-	return finished
-end
-
-local function rebuild()
-	if not picker.open or not picker.ensure() then
-		return
-	end
-	local qb = getQueryBox()
-	local q = qb and string.lower(qb.Text) or ""
-	q = string.match(q, "^%s*(.-)%s*$") or ""
-	picker.query = q
-
-	local matched, titanics = {}, 0
-	for _, e in ipairs(buildCatalog()) do
-		local hit = matches(e, q)
-		local cell = picker.cells[e.id]
-		if cell then
-			cell.Visible = hit
-		end
-		if hit then
-			matched[#matched + 1] = e
-			if e.titanic then
-				titanics = titanics + 1
-			end
-		end
-	end
-	picker.matched, picker.matchPos, picker.done = matched, 0, false
-	picker.sections.titanic.frame.Visible = titanics > 0
-
-	if picker.reset then
-		picker.reset:Destroy()
-		picker.reset = nil
-	end
-	local real = origGet(picker.uid)
-	if real and skins[picker.uid] and (q == "" or string.find("reset", q, 1, true) or string.find("original", q, 1, true)) then
-		picker.reset = makeCell(picker.sections.normal.frame, 0, nil, real)
-	end
-
-	picker.done = picker.build(0.06)
-	picker.scroll.CanvasPosition = Vector2.new()
-
-	local petName = real and skinName(real.id) or "pet"
-	picker.label = "Skin for " .. petName .. ": " .. #matched .. " pets"
-end
-
--- background build: fast while the list is open, light while it is closed
-connections[#connections + 1] = RunService.Heartbeat:Connect(function()
-	if unloaded or not changerOn or (picker.done and picker.scroll) then
-		return
-	end
-	if picker.ensure() then
-		picker.done = picker.build(picker.open and 0.03 or 0.008)
-	end
-end)
-
-local function openPicker(uid)
-	if picker.open then
-		return
-	end
-	local pets = getPetsFrame()
-	local real = origGet(uid)
-	if not pets or not real or not picker.ensure() then
-		return
-	end
-
-	picker.open = true
-	picker.uid = uid
-	picker.ignoreUntil = os.clock() + 0.3
-	picker.prevCanvas = pets.CanvasPosition
-	pets.Visible = false -- hides every real pet cell at once (the click that opened us can no longer equip it)
-
-	local qb = getQueryBox()
-	picker.prevQuery = qb and qb.Text or ""
-	if qb and qb.Text ~= "" then
-		qb.Text = ""
-	end
-
-	picker.scroll.Parent = pets.Parent
-
+	picker.conns[#picker.conns + 1] = RunService.Heartbeat:Connect(maybeLoadMore)
 	if qb then
 		picker.conns[#picker.conns + 1] = qb:GetPropertyChangedSignal("Text"):Connect(function()
 			picker.token = picker.token + 1
 			local mine = picker.token
-			task.delay(0.05, function()
+			task.delay(0.15, function()
 				if mine == picker.token then
 					rebuild()
 				end
@@ -3900,15 +3859,14 @@ function closePicker()
 		end)
 	end
 	picker.conns = {}
-	pcall(function()
-		Library.InfoOverlay.Remove()
-	end)
 	destroyTip()
 	if picker.scroll then
 		pcall(function()
-			picker.scroll.Parent = nil
+			picker.scroll:Destroy()
 		end)
+		picker.scroll = nil
 	end
+	picker.sections = nil
 	table.clear(previewPets)
 
 	local pets = getPetsFrame()
@@ -4573,7 +4531,6 @@ ENV.PetSkinsUnload = function()
 		end)
 	end
 	pcall(closePicker)
-	pcall(picker.drop)
 	unloaded = true
 	for _, conn in ipairs(connections) do
 		pcall(function()
