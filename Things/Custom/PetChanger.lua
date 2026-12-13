@@ -1,4 +1,4 @@
---// PetSkins.luaуцуцуйцу
+--// PetSkins.lua
 --// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
@@ -285,12 +285,134 @@ local function previewStrength(id)
 	return pcall(origStrength, { id = tostring(id), uid = "skin_preview", s = skinStrength(tostring(id)) })
 end
 
+-- enchants ("powers" = { { name, level }, ... }): the hover card builds its enchant block from pet.powers, so a
+-- skin must bring its own. Huge = Best Friend + one regular enchant, Titanic = Titanic + one regular enchant,
+-- normal pets keep only regular enchants (special ones of the old pet are dropped).
+local SPECIAL_POWERS = { ["Best Friend"] = true, Titanic = true, Evolved = true, Companion = true }
+local extraPowerCache = {} -- [uid] = { name, level }
+local powersCache = {} -- [uid] = { skin = id, src = original powers table, out = built powers }
+
+local function powerValid(name, level)
+	local ok, a, b = pcall(Shared.GetPowerDir, name, level)
+	return ok and a ~= nil and b ~= nil, b
+end
+
+local function resolveLevel(name, level)
+	for _, cand in ipairs({ level, tostring(level), tonumber(level) }) do
+		if cand ~= nil and powerValid(name, cand) then
+			return cand
+		end
+	end
+	return level
+end
+
+local function pickExtraPower(uid)
+	if type(uid) ~= "string" then
+		return nil
+	end
+	local cached = extraPowerCache[uid]
+	if cached then
+		return cached
+	end
+	local list = Library.Directory and Library.Directory.Powers
+	if type(list) ~= "table" then
+		return nil
+	end
+	local names = {}
+	for name in pairs(list) do
+		if type(name) == "string" and not SPECIAL_POWERS[name] then
+			names[#names + 1] = name
+		end
+	end
+	table.sort(names)
+	local n = #names
+	if n == 0 then
+		return nil
+	end
+	local seed = 0
+	for i = 1, #uid do
+		seed = (seed * 31 + string.byte(uid, i)) % 1000003
+	end
+	for i = 0, n - 1 do
+		local name = names[((seed + i) % n) + 1]
+		for _, lvl in ipairs({ 1, "1" }) do
+			local ok, levelDir = powerValid(name, lvl)
+			if ok and not (type(levelDir) == "table" and levelDir.isUnique) then
+				local entry = { name, lvl }
+				extraPowerCache[uid] = entry
+				return entry
+			end
+		end
+	end
+	return nil
+end
+
+local function buildPowers(real, skinId)
+	local dir = PetDir[skinId]
+	if type(dir) ~= "table" then
+		return real.powers
+	end
+	if hasNoStrength(dir) then
+		return {}
+	end
+	local regular = {}
+	if type(real.powers) == "table" then
+		for _, pw in ipairs(real.powers) do
+			if type(pw) == "table" and type(pw[1]) == "string" and not SPECIAL_POWERS[pw[1]] then
+				regular[#regular + 1] = pw
+			end
+		end
+	end
+	local special = nil
+	if dir.titanic then
+		special = { "Titanic", 1 }
+	elseif dir.huge then
+		special = { "Best Friend", 1 }
+	elseif dir.evolved then
+		special = { "Evolved", 1 }
+	elseif dir.companionEnchantLevel ~= nil then
+		special = { "Companion", dir.companionEnchantLevel }
+	end
+	if not special then
+		return regular
+	end
+	special[2] = resolveLevel(special[1], special[2])
+	local out = { special }
+	if dir.titanic or dir.huge then
+		local extra = regular[1] or pickExtraPower(real.uid)
+		if extra then
+			out[#out + 1] = extra
+		end
+	else
+		for _, pw in ipairs(regular) do
+			out[#out + 1] = pw
+		end
+	end
+	return out
+end
+
+local function skinPowers(real, skinId)
+	local c = powersCache[real.uid]
+	if c and c.skin == skinId and c.src == real.powers then
+		return c.out
+	end
+	local ok, out = pcall(buildPowers, real, skinId)
+	if not ok then
+		out = real.powers
+	end
+	powersCache[real.uid] = { skin = skinId, src = real.powers, out = out }
+	return out
+end
+
 local function skinnedPet(pet)
 	if type(pet) == "table" and pet.uid then
 		local sid = skins[pet.uid]
 		if sid and PetDir[sid] and (pet.id ~= sid or variants[pet.uid]) then
 			local copy = table.clone(pet)
 			copy.id = sid
+			if pet.id ~= sid then
+				copy.powers = skinPowers(pet, sid)
+			end
 			local out = applyVariant(copy, pet.uid)
 			local st = skinStrength(sid)
 			if st and type(out) == "table" then
