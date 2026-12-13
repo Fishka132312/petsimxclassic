@@ -1,4 +1,4 @@
---------------------------------------------------------------------------------цццу
+--------------------------------------------------------------------------------цццуqweqeqeqeq
 -- CONFIG
 --------------------------------------------------------------------------------
 local CONFIG = {
@@ -1142,6 +1142,12 @@ function AutoOpen.Start(eggId, amount)
 		local function step()
 			local id = AutoOpen.Egg
 			env.__EggInCycle = false
+
+			-- AutoFarm.lua (legit egg trip) pauses plain auto-open while the player is away from the egg; the toggle stays on
+			if _G.EggPlainPause and not AutoOpen.Afk then
+				task.wait(0.1)
+				return
+			end
 
 			if AutoOpen.Afk or AutoOpen.Teleport then
 				if blocked() then
