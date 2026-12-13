@@ -7,7 +7,7 @@
       Set(key, bool)  Get(key)  SetAll(bool)  Unload()  Cfg (settings, editable at runtime)
 
     Part keys:
-      CoinsFar        coins farther than Cfg.CoinDistance are taken out of workspace, returned when close
+      CoinsFar        coins farther than Cfg.CoinDistance are destroyed, never restored (only newly spawned coins appear)
       CoinFX          particles/lights on coins, hit particle templates
       CoinSounds      coin / hit / chest / destroy sounds (wraps Library.Audio.Play)
       HidePets        pets invisible locally (pet logic untouched)
@@ -43,7 +43,6 @@ local LocalPlayer       = Players.LocalPlayer
 
 local Cfg = {
 	CoinDistance      = 999, -- studs
-	CoinRestoreMargin = 50,
 	CoinCheck         = 1,   -- seconds
 	Batch             = 400, -- objects per frame
 	Timeout           = 15,  -- seconds to wait for game folders
@@ -433,86 +432,23 @@ newMod("CoinsFar", function(m, ok)
 	local folder = L.Things:WaitForChild("Coins", Cfg.Timeout)
 	if not folder or not ok() then return end
 
-	local info = {} -- [id] = { folder, pos, stored }
-	m.info, m.folder = info, folder
-
-	local function register(f)
-		if not f:IsA("Folder") then return end
-		local c = info[f.Name]
-		if c and c.folder == f then
-			c.stored = false -- we put it back ourselves
-			return
-		end
-		local pos = f:FindFirstChild("POS")
-		if not pos then return end
-		info[f.Name] = { folder = f, pos = pos.Position, stored = false }
-	end
-
-	track(m, folder.ChildAdded:Connect(function(f)
-		if ok() then register(f) end
-	end))
-	for _, f in ipairs(folder:GetChildren()) do register(f) end
-
-	-- A stored coin is no longer in Things.Coins, so the game cannot remove it: we destroy it.
-	track(m, L.Network.Fired("Remove Coin"):Connect(function(coinId)
-		if not ok() then return end
-		local key = tostring(coinId)
-		local c = info[key]
-		if not c then return end
-		info[key] = nil
-		if c.stored then c.folder:Destroy() end
-	end))
-
-	track(m, L.Signal.Fired("World Changed"):Connect(function()
-		if not ok() then return end
-		for _, c in pairs(info) do
-			if c.stored then c.folder:Destroy() end
-		end
-		info = {}
-		m.info = info
-	end))
-
+	-- Far coins are destroyed, never stored: other players can break them while hidden and they would stay as ghosts.
 	task.spawn(function()
 		while ok() do
-			task.wait(Cfg.CoinCheck)
 			local char = LocalPlayer.Character
-			local root = ok() and char and char:FindFirstChild("HumanoidRootPart")
+			local root = char and char:FindFirstChild("HumanoidRootPart")
 			if root then
 				local p = root.Position
-				local far = Cfg.CoinDistance
-				local restoreAt = far - math.min(Cfg.CoinRestoreMargin, far * 0.2)
-				for cid, c in pairs(info) do
-					local f = c.folder
-					local d = (c.pos - p).Magnitude
-					if c.stored then
-						if d <= restoreAt then
-							f.Parent = folder -- ChildAdded -> register resets stored
-						end
-					elseif d > far then
-						if f.Parent == folder then
-							c.stored = true
-							f.Parent = nil
-						else
-							info[cid] = nil
-						end
+				for _, f in ipairs(folder:GetChildren()) do
+					local pos = f:IsA("Folder") and f:FindFirstChild("POS")
+					if pos and (pos.Position - p).Magnitude > Cfg.CoinDistance then
+						f:Destroy()
 					end
 				end
 			end
+			task.wait(Cfg.CoinCheck)
 		end
 	end)
-end, function(m, sync)
-	local info, folder = m.info, m.folder
-	m.info, m.folder = nil, nil
-	if not info or not folder then return end
-	local n = 0
-	for _, c in pairs(info) do
-		if c.stored then
-			c.stored = false
-			pcall(function() c.folder.Parent = folder end)
-			n = n + 1
-			if not sync and n % Cfg.Batch == 0 then RunService.Heartbeat:Wait() end
-		end
-	end
 end)
 
 local COIN_FX = {
