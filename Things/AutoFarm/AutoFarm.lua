@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).112121
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).112121212121212
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -466,13 +466,12 @@ function CoinManager.GetLocationNames()
 	for coin in pairs(CoinManager.AllCoins) do
 		seen[coinLocation(coin)] = true
 	end
-	-- all unlocked areas of the current world, even when they have no coins right now
+	-- all areas of the current world, even when they have no coins right now
 	local areas = Library and Library.Directory and Library.Directory.Areas
 	if world ~= nil and type(areas) == "table" then
 		for name, a in pairs(areas) do
 			if type(a) == "table" and a.world == world then
-				local ok, has = pcall(Library.WorldCmds.HasArea, name)
-				if not ok or has ~= false then seen[tostring(name)] = true end
+				seen[tostring(name)] = true
 			end
 		end
 	end
