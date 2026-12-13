@@ -1,4 +1,4 @@
---// PetSkins.luaдщддщд
+--// PetSkins.lua
 --// Local pet skin changer: only YOU see the change (inventory icon + the pet model in the world).
 --// Nothing is sent to the server, your real pets / stats / trades stay untouched.
 --// No window of its own: open the inventory, RIGHT-CLICK the pet you want to re-skin, and the inventory
