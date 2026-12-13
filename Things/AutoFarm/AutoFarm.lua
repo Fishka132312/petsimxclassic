@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).12
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).12zzzzzzzz
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -64,6 +64,7 @@ local CONFIG = {
 	-- Legit egg trip (AutoFarm.SetLegitEgg): teleporter to the first farm location -> farm LegitEggFarmTime -> teleporter to the first location of the egg's world
 	-- -> walk -> open eggs for LegitEggOpenTime (or until the balance is spent) -> teleporter back to the first farm location
 	LegitEggFarmTime      = 300,  -- sec of farming between egg trips (GUI: 1 min .. 1 h)
+	LegitEggUntilBroke    = false, -- true: ignore LegitEggOpenTime, open until the balance is spent
 	LegitEggOpenTime      = 300,  -- max sec spent opening eggs per trip (GUI: 1 min .. 10 h)
 	LegitEggStandDist     = 6,    -- studs from the egg center to stand at
 	LegitEggNearDist      = 60,   -- closer than this to the egg (or to selected coins on return) = no teleport needed
@@ -75,7 +76,6 @@ local CONFIG = {
 	-- Potions (boosts) during legit farm + egg trips (AutoFarm.SetBoosts / GUI: Farm Settings (Legit))
 	BoostCheck  = 1,   -- sec between potion checks
 	BoostRefill = 3,   -- use the next potion when the active one has this many sec left (or is not active)
-	BoostMinUse = 0.5, -- use a potion only if the rest of the current phase is at least this share of its duration (0 = always)
 
 	-- ручная правка размера сундука, если авто-определение ошиблось.
 	-- Ключ = название монеты (с локацией или без, регистр не важен), значение = "Small" | "Medium" | "Large"
@@ -2577,9 +2577,8 @@ do
 	-- ===== potions (boosts) =====
 	-- Save.Boosts[name] = seconds left, Save.BoostsInventory[name] = owned count. Activation = "Activate Boost" remote.
 	-- Farm potions are used while farming (legit farm on, not on a trip), egg potions while standing at the egg.
-	-- The next potion is used when the active one is nearly over, and only if the rest of the current phase is long
-	-- enough to be worth it (BoostMinUse * potion duration; the duration is learned from the first activation).
-	local Boost = { farm = {}, egg = {}, seen = {}, dur = {}, retryAt = {} }
+	-- A selected potion is used on cooldown: the next one as soon as the active one is (nearly) over.
+	local Boost = { farm = {}, egg = {}, seen = {}, retryAt = {} }
 	local boostRemote
 
 	local function saveData()
@@ -2634,7 +2633,7 @@ do
 	local function useBoost(name)
 		local save = saveData()
 		if not save then return false end
-		local count0, left0, raw0 = boostCount(save, name), boostLeft(save, name), boostRaw(save, name) or 0
+		local count0, raw0 = boostCount(save, name), boostRaw(save, name) or 0
 		if not fireBoost(name) then return false end
 		local t0 = os.clock()
 		while os.clock() - t0 < 3 do
@@ -2643,8 +2642,6 @@ do
 			if s then
 				local raw = boostRaw(s, name) or 0
 				if boostCount(s, name) < count0 or raw > raw0 + 1 then
-					local gained = raw - left0
-					if gained > 5 then Boost.dur[name] = math.max(Boost.dur[name] or 0, gained) end
 					return true
 				end
 			end
@@ -2652,17 +2649,14 @@ do
 		return false
 	end
 
-	-- remain = seconds left in the current phase (math.huge = unknown / unlimited)
-	local function tickBoosts(list, remain)
+	local function tickBoosts(list)
 		if #list == 0 then return end
 		local save = saveData()
 		if not save then return end
 		local refill = tonumber(CONFIG.BoostRefill) or 3
-		local minUse = tonumber(CONFIG.BoostMinUse) or 0.5
 		for _, name in ipairs(list) do
 			local now = os.clock()
-			if now >= (Boost.retryAt[name] or 0) and boostCount(save, name) > 0 and boostLeft(save, name) <= refill
-				and remain >= (Boost.dur[name] or 0) * minUse then
+			if now >= (Boost.retryAt[name] or 0) and boostCount(save, name) > 0 and boostLeft(save, name) <= refill then
 				Boost.retryAt[name] = now + 5
 				if not useBoost(name) then Boost.retryAt[name] = os.clock() + 30 end
 				save = saveData() or save
@@ -2675,16 +2669,10 @@ do
 			task.wait(math.max(0.2, tonumber(CONFIG.BoostCheck) or 1))
 			pcall(function()
 				if _G.RankTripBusy or not Library or not (AutoFarm.Enabled and Legit.on) then return end
-				local now = os.clock()
 				if LegitEgg.atEgg then
-					tickBoosts(Boost.egg, (LegitEgg.phaseEnd or now) - now)
+					tickBoosts(Boost.egg)
 				elseif not Legit.paused and not LegitEgg.moving then
-					local remain, ft = math.huge, tonumber(CONFIG.LegitEggFarmTime) or 300
-					local retry = LegitEgg.egg and LegitEgg.retryAt[LegitEgg.egg]
-					if ft < 1e8 and LegitEgg.egg and LegitEgg.farmSince and not (retry and now < retry) then
-						remain = ft - (now - LegitEgg.farmSince)
-					end
-					tickBoosts(Boost.farm, remain)
+					tickBoosts(Boost.farm)
 				end
 			end)
 		end
@@ -2780,7 +2768,7 @@ do
 		if not keep and auto.Enabled then setAuto(false) end
 		if not pickAmount(egg, want) then return "broke" end
 		LegitEgg.phaseEnd = deadline
-		pcall(tickBoosts, Boost.egg, deadline - os.clock()) -- egg potions go in before the first purchase
+		pcall(tickBoosts, Boost.egg) -- egg potions go in before the first purchase
 		if keep then _G.EggPlainPause = false else setAuto(true) end
 		if not auto.Enabled then return "failed" end
 		LegitEgg.atEgg = true
@@ -2816,7 +2804,11 @@ do
 				counted = math.max(counted, auto.Opened)
 				LegitEgg.opened = before + counted
 				local left = math.max(0, math.ceil(deadline - os.clock()))
-				LegitEgg.status = string.format("Auto Open Eggs: %s x%d, %d:%02d left", egg, amount, math.floor(left / 60), left % 60)
+				if deadline == math.huge then
+					LegitEgg.status = string.format("Auto Open Eggs: %s x%d, until coins run out", egg, amount)
+				else
+					LegitEgg.status = string.format("Auto Open Eggs: %s x%d, %d:%02d left", egg, amount, math.floor(left / 60), left % 60)
+				end
 				task.wait(0.5)
 			end
 		end)
@@ -2939,7 +2931,8 @@ do
 				if not alive() then return end
 			end
 
-			local r = openEggs(egg, want, center, alive, os.clock() + (tonumber(CONFIG.LegitEggOpenTime) or 300))
+			local openTime = CONFIG.LegitEggUntilBroke and math.huge or tonumber(CONFIG.LegitEggOpenTime) or 300
+			local r = openEggs(egg, want, center, alive, os.clock() + openTime)
 			result = (r == "broke" or r == "timeout" or r == "stopped") and "ok" or "failed"
 
 			-- done: step away from the egg, wait, and only then teleport back
