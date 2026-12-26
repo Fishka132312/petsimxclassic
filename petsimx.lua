@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops alive уйцйу
+-- Without it, re-running the GUI left old while-true loops alive ыы
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -519,7 +519,7 @@ do
 	local file = dir .. "/" .. LocalPlayer.UserId .. ".json"
 	local canFile = writefile and readfile and isfile and makefolder and isfolder
 	local canSave = canFile and true or false
-	local data = { total = 0, day = "", today = 0, history = {} }
+	local data = { total = 0, day = "", today = 0, history = {}, points = {} }
 	local session = 0
 
 	if canFile then
@@ -530,12 +530,27 @@ do
 			data.day = tostring(d.day or "")
 			data.today = tonumber(d.today) or 0
 			data.history = type(d.history) == "table" and d.history or {}
+			for _, p in ipairs(type(d.points) == "table" and d.points or {}) do
+				if tonumber(p[1]) and tonumber(p[2]) then data.points[#data.points + 1] = { tonumber(p[1]), tonumber(p[2]) } end
+			end
 		end)
 		if not ok then canSave = false end -- unreadable file: do not overwrite the old count
 	end
 
 	local section = NoEventPage:Section({ Name = "Gingerbread Counter", Side = 2, Icon = "https://files.catbox.moe/61a2kb.png" })
 	local info = section:Paragraph({ Name = "Broken chests", Text = "-" })
+
+	-- graph of the total count; the extra "now" point draws the line up to the current moment (it is not saved)
+	local chartPoints = table.clone(data.points)
+	chartPoints[#chartPoints + 1] = { os.time(), data.total }
+	local chart = section.Chart and section:Chart({
+		Name = "Gingerbread chests",
+		Flag = "GingerChartRange",
+		Height = 120,
+		Default = "24H",
+		MaxStored = 10000,
+		Points = chartPoints
+	}) or nil
 
 	local function show()
 		local today = data.day == os.date("%Y-%m-%d") and data.today or 0
@@ -556,6 +571,10 @@ do
 		session += 1
 		table.insert(data.history, 1, os.date("%d.%m %H:%M") .. "  " .. tostring(area))
 		while #data.history > 5 do table.remove(data.history) end
+		local now = os.time()
+		data.points[#data.points + 1] = { now, data.total }
+		while #data.points > 5000 do table.remove(data.points, 1) end
+		if chart then pcall(function() chart:AddPoint(data.total, now) end) end
 		if canSave then
 			local ok = pcall(function()
 				if not isfolder(Library.Folders.Directory) then makefolder(Library.Folders.Directory) end
