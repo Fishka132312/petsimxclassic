@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops alive ыы
+-- Without it, re-running the GUI left old while-true loops alive da
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -874,7 +874,7 @@ do
 
 	task.spawn(function()
 		while alive() do
-			task.wait(1)
+			task.wait(0.25)
 			local okLoop, err = pcall(function()
 				local wanted = Library.Flags["FarmAfkTp"]
 				local mode = getTpMode()
@@ -963,7 +963,7 @@ local syncLegitEgg
 -- locations loaded late, General tab toggles). The farm is turned off ONLY by the AutoFarm toggle itself.
 task.spawn(function()
 	while alive() do
-		task.wait(1)
+		task.wait(0.25)
 		pcall(function()
 			if not Library.Flags["PetsAutoFarm"] or _G.GingerBusy then return end
 			local tools = _G.PetTools
