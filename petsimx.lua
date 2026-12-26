@@ -484,9 +484,16 @@ do
 		Name = "Gingerbread Chest",
 		Text = "Legit teleport to the chest, pets break it, then you go back."
 	})
+	-- teleport mode from the General tab, read by AutoFarm.lua when a trip starts
+	_G.GingerMode = function()
+		if Library.Flags["LegitTeleport"] then return "legit" end
+		if Library.Flags["SafeTeleport"] then return "safe" end
+		return "plain"
+	end
+
 	section:Toggle({
 		Name = "Gingerbread Farm",
-		Tooltip = "Whenever a Gingerbread Chest spawns: legit teleport, break it with pets, teleport back. Other farming waits meanwhile",
+		Tooltip = "Goes to every spawned Gingerbread Chest and back. General tab: Legit Teleport = walk and send pets like a player; Safe Teleport = hide under the chest; both off = teleport straight to it",
 		Flag = "GingerFarm",
 		Default = false,
 		Callback = function(Value)
