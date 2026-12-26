@@ -982,16 +982,8 @@ task.spawn(function()
 	end
 end)
 
-startListSync(LocationDropdown, locStable, function() return selectedLocations end, getLocationItems, getWorld, function(keep)
-	-- after a world change keep only the new world locations in the selection
-	selectedLocations = keep
-	local tools = _G.PetTools
-	-- never pass an empty selection to a running farm: it could start breaking coins everywhere
-	if #keep > 0 and tools and tools.AutoFarm and tools.AutoFarm.Enabled then
-		tools.AutoFarm.Location = keep
-		applyFarm()
-	end
-end)
+-- no world argument: the list has every world, so the selection is kept when the world changes
+startListSync(LocationDropdown, locStable, function() return selectedLocations end, getLocationItems)
 
 local CollectSection = EventPage:Section({ Name = "Collect & Stats", Side = 2, Icon = "https://files.catbox.moe/qtltd4.png" })
 
