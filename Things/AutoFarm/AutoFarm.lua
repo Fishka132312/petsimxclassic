@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).уйцуй
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).уйцуй3123123213131
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -1654,6 +1654,7 @@ end
 -- Игрок сам кликнул монету: сервер перекинул этих петов на неё, старые запросы автофарма для них мертвы.
 -- Выкидываем их из наших назначений и сразу раздаём остальных петов заново.
 function AutoFarm.OnManualJoin(cid, pets)
+	if type(pets) == "table" and AutoFarm.GingerJoined and AutoFarm.GingerJoined(cid, pets) then return end
 	if not AutoFarm.Enabled or type(pets) ~= "table" then return end
 	cid = tostring(cid)
 	local petSet, any = {}, false
@@ -2135,6 +2136,13 @@ do
 		end
 		Library.Variables.Teleporting = false -- the game's function refuses while the flag is set
 
+		Library.Variables.Teleporting = false
+		local gui = Library.GUI and Library.GUI.Teleport
+		local btn = gui and gui.Holder and gui.Holder:FindFirstChild(area)
+		if btn and firesignal then
+			pcall(firesignal, btn.Activated)
+			if waitThere(25) then return true end
+		end
 		if getsenv then
 			for _, d in ipairs(LocalPlayer.PlayerScripts:GetDescendants()) do
 				if d.Name == "Teleport" and (d:IsA("LocalScript") or d:IsA("ModuleScript")) then
@@ -2149,13 +2157,6 @@ do
 			end
 		end
 
-		Library.Variables.Teleporting = false
-		local gui = Library.GUI and Library.GUI.Teleport
-		local btn = gui and gui.Holder and gui.Holder:FindFirstChild(area)
-		if btn and firesignal then
-			pcall(firesignal, btn.Activated)
-			if waitThere(25) then return true end
-		end
 		return false
 	end
 
@@ -3126,6 +3127,250 @@ do
 	function AutoFarm.GetLegitEggStatus()
 		return LegitEgg.status, LegitEgg.opened
 	end
+
+	-- ===== 7. GINGERBREAD CHEST =====
+	-- AutoFarm.SetGinger(on): waits for the announcement / the chest, goes there with the legit teleport, walks up,
+	-- sends pets with the game's own click logic, then teleports the player back.
+	-- While a trip runs _G.GingerBusy and _G.RankTripBusy are true (other automation waits).
+	local Ginger = { on = false, token = 0, busy = false, status = "Off", pending = nil, conns = {}, done = setmetatable({}, { __mode = "k" }) }
+
+	local function gLog(...) print("[GINGER]", ...) end
+
+	local function findGinger()
+		for coin in pairs(CoinManager.AllCoins) do
+			local hp = coin:GetAttribute("Health")
+			if coin.Parent and not Ginger.done[coin] and getPos(coin) and not (hp and hp <= 0)
+				and coinTypeName(coin):lower():find("gingerbread chest", 1, true) then
+				return coin
+			end
+		end
+		return nil
+	end
+
+	-- area of the closest coin = the area the player stands in
+	local function areaHere()
+		local origin = getRootPos()
+		local best, bestD
+		for coin in pairs(CoinManager.AllCoins) do
+			local pos = coin.Parent and getPos(coin)
+			if pos and origin then
+				local d = (pos - origin).Magnitude
+				if not bestD or d < bestD then best, bestD = coinLocation(coin), d end
+			end
+		end
+		return best
+	end
+
+	-- pets run to the chest and hit it themselves; the hit remote is only the legit fallback for a stalled chest
+	local function breakGinger(coin, alive)
+		local t0 = os.clock()
+		while alive() and #GetEquippedPets() == 0 and os.clock() - t0 < 15 do task.wait(0.5) end
+
+		local id = coinId(coin)
+		Ginger.target, Ginger.joined = id, {}
+		local clicked, nextClick = 0, 0
+		local lastHp, lastProgress = coin:GetAttribute("Health"), os.clock()
+
+		while alive() and coin.Parent do
+			local now = os.clock()
+			local hp = coin:GetAttribute("Health")
+			if hp and hp <= 0 then break end
+			if hp ~= lastHp then lastHp, lastProgress = hp, now end
+			if now - lastProgress > 90 then gLog("HP не падает 90 сек, бросаю") break end
+
+			local total = #GetEquippedPets()
+			local joined = 0
+			for _ in pairs(Ginger.joined) do joined += 1 end
+			if not Legit.hooked then joined = clicked end
+			Ginger.status = string.format("Breaking: %d/%d pets, HP %s", joined, total, tostring(hp))
+
+			-- never click when every pet is already there: the game would toggle them off
+			if joined < total and now >= nextClick then
+				local group = joined == 0 and total > 1
+				Legit.requested[id] = now
+				if group then
+					pcall(Library.Signal.Fire, "Group Select Coin", coin)
+				else
+					legitSelect(coin)
+				end
+				while alive() and (Legit.sel[id] or 0) < now and os.clock() - now < 1.5 do task.wait(0.05) end
+				if (Legit.sel[id] or 0) >= now then
+					clicked = group and total or clicked + 1
+					nextClick = os.clock() + legitGap()
+				else
+					nextClick = os.clock() + 2 -- pets are still busy elsewhere or too far
+				end
+			end
+
+			local fb = tonumber(CONFIG.LegitFallback) or 0
+			if fb > 0 and now - lastProgress > math.max(fb, CONFIG.TravelGrace) and remotesReady() then
+				for petId in pairs(Ginger.joined) do netHit(id, petId) end
+			end
+			task.wait(0.2)
+		end
+		Ginger.target = nil
+		local hp = coin:GetAttribute("Health")
+		return not coin.Parent or (hp ~= nil and hp <= 0)
+	end
+
+	local function gingerTrip(area, tok)
+		Ginger.busy = true
+		_G.GingerBusy = true
+		local t0 = os.clock()
+		while _G.RankTripBusy and os.clock() - t0 < 60 do task.wait(0.3) end
+		_G.RankTripBusy = true
+
+		AutoFarm.NewCommand() -- cancels a running egg trip / route
+		local epoch = walk.epoch
+		local function alive()
+			return Ginger.on and Ginger.token == tok and walk.epoch == epoch
+		end
+
+		t0 = os.clock()
+		while (LegitEgg.moving or LegitEgg.atEgg) and os.clock() - t0 < 15 do task.wait(0.3) end
+		local prevPause = _G.EggPlainPause
+		_G.EggPlainPause = true
+
+		local ok, err = pcall(function()
+			task.wait(2) -- let the egg loop of the GUI stop
+			pcall(AutoFarm.SafeStop)
+			AutoFarm.Stop() -- the GUI farm guard starts it again after the trip
+
+			local _, root = charParts()
+			if not root then return end
+			local homePos = root.Position
+			local homeWorld = Library.WorldCmds.Get()
+			local home = areaHere()
+			if not (home and areaUsable(home)) then home = firstArea(homeWorld) end
+
+			local moved = false
+			local chest = findGinger()
+			if not chest then
+				if not area then return end
+				Ginger.status = "Teleporting to " .. area
+				local tpOk, why = teleportToArea(area, alive)
+				if not tpOk then gLog("телепорт не вышел:", why) return end
+				moved = true
+				local w0 = os.clock()
+				while alive() and not chest and os.clock() - w0 < 20 do
+					chest = findGinger()
+					if not chest then task.wait(0.5) end
+				end
+			end
+
+			if chest and alive() then
+				local pos = getPos(chest)
+				local _, r = charParts()
+				if r and (r.Position - pos).Magnitude > 80 then
+					local tpOk = teleportToArea(coinLocation(chest), alive)
+					moved = moved or tpOk
+				end
+				Ginger.status = "Walking to the chest"
+				walkTo(standPoint({ Position = pos }), 4, 40, alive)
+				moved = true
+				if alive() then
+					local broke = breakGinger(chest, alive)
+					gLog(broke and "сундук сломан" or "сундук не сломан")
+					if alive() then
+						Ginger.done[chest] = true
+						task.wait(5) -- loot
+					end
+				end
+			else
+				gLog("сундук не найден (уже сломали?)")
+			end
+
+			-- back where the player was
+			if moved and home and alive() then
+				Ginger.status = "Returning to " .. home
+				local tpOk, why = teleportToArea(home, alive)
+				if tpOk then
+					walkTo(homePos, 4, 30, alive)
+				else
+					gLog("не смог вернуться:", why)
+				end
+			end
+		end)
+		if not ok then warn("[GINGER] " .. tostring(err)) end
+
+		Ginger.target = nil
+		PetController.Reset()
+		_G.EggPlainPause = prevPause
+		_G.RankTripBusy = false
+		_G.GingerBusy = false
+		Ginger.busy = false
+	end
+
+	local function onAnnounce(text)
+		if not Ginger.on or type(text) ~= "string" then return end
+		text = text:gsub("<[^>]->", ""):gsub("%s+", " ")
+		local area = text:match("[Gg]ingerbread [Cc]hest has spawned in (.-) %(")
+		if not area then return end
+		for name in pairs(Library.Directory.Areas) do
+			if name:lower() == area:lower() then
+				if Ginger.lastArea ~= name or os.clock() - (Ginger.lastAt or 0) > 30 then
+					Ginger.lastArea, Ginger.lastAt, Ginger.pending = name, os.clock(), name
+					gLog("объявление:", name)
+				end
+				return
+			end
+		end
+		gLog("неизвестная локация в объявлении:", area)
+	end
+
+	function AutoFarm.SetGinger(on)
+		on = on and true or false
+		if on == Ginger.on or not (Library and Library.Directory) then return end
+		Ginger.on = on
+		Ginger.token += 1
+		for _, c in ipairs(Ginger.conns) do c:Disconnect() end
+		table.clear(Ginger.conns)
+		Ginger.pending = nil
+		if not on then
+			Ginger.status = "Off"
+			if Ginger.busy then stopWalking() end
+			return
+		end
+
+		local function watch(obj)
+			if not (obj:IsA("TextLabel") or obj:IsA("TextButton")) then return end
+			table.insert(Ginger.conns, obj:GetPropertyChangedSignal("Text"):Connect(function() onAnnounce(obj.Text) end))
+		end
+		for _, d in ipairs(LocalPlayer.PlayerGui:GetDescendants()) do watch(d) end -- old texts are not read
+		table.insert(Ginger.conns, LocalPlayer.PlayerGui.DescendantAdded:Connect(function(d)
+			watch(d)
+			if d:IsA("TextLabel") then onAnnounce(d.Text) end
+		end))
+		pcall(function()
+			table.insert(Ginger.conns, game:GetService("TextChatService").MessageReceived:Connect(function(m) onAnnounce(m.Text) end))
+		end)
+
+		local tok = Ginger.token
+		task.spawn(function()
+			while Ginger.on and Ginger.token == tok do
+				if not Ginger.busy then
+					Ginger.status = "Waiting for a Gingerbread Chest"
+					if Ginger.pending or findGinger() then
+						local area = Ginger.pending
+						Ginger.pending = nil
+						gingerTrip(area, tok)
+					end
+				end
+				task.wait(1)
+			end
+		end)
+	end
+
+	function AutoFarm.GetGingerStatus()
+		return Ginger.status
+	end
+
+	-- called by OnManualJoin: which pets the game sent to the chest
+	function AutoFarm.GingerJoined(cid, pets)
+		if Ginger.target ~= tostring(cid) then return false end
+		for _, id in pairs(pets) do Ginger.joined[tostring(id)] = true end
+		return true
+	end
 end
 
 local destroyed, sigConn, tools = false, nil, nil
@@ -3139,6 +3384,7 @@ local function destroy()
 	LegitEgg.on = false
 	LegitEgg.token += 1
 	_G.EggPlainPause = false
+	pcall(AutoFarm.SetGinger, false)
 	pcall(AutoFarm.SafeStop)
 	pcall(AutoFarm.Stop)
 	for _, c in ipairs(CoinManager.Connections) do pcall(function() c:Disconnect() end) end
