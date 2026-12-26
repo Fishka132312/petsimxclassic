@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).уйцуй
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).уйцууцйуйй
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -3262,6 +3262,22 @@ do
 		return true
 	end
 
+	-- Safe mode: hidden in the Safe Farm box under a point; AutoFarm.SafeStop brings the player back up
+	local function hideUnder(pos, loc)
+		local anchor = pos + Vector3.new(0, 3, 0)
+		local first = not Safe.Enabled
+		if first then
+			Safe.Enabled = true
+			Safe.Gen += 1
+		end
+		Safe.Anchor, Safe.Loc = anchor, loc
+		safeGoTo(anchor)
+		if first then
+			table.insert(Safe.Conns, RunService.Stepped:Connect(safeNoclip))
+			table.insert(Safe.Conns, RunService.Heartbeat:Connect(function() pcall(safeHold) end))
+		end
+	end
+
 	local function gingerTrip(area, tok)
 		Ginger.busy = true
 		_G.GingerBusy = true
@@ -3298,8 +3314,11 @@ do
 				moved = true
 				local tpOk, why = teleportToArea(area, alive)
 				if not tpOk then gLog("телепорт не вышел:", why) return end
+				-- Safe mode: wait for the chest hidden under the location
+				local pad = mode == "safe" and not findGinger() and padOf(area)
+				if pad then hideUnder(pad.Position, area) end
 				local w0 = os.clock()
-				while alive() and not chest and os.clock() - w0 < 60 do
+				while alive() and not chest and os.clock() - w0 < 60 do -- seconds to wait for the chest
 					chest = findGinger()
 					if not chest then task.wait(0.5) end
 				end
@@ -3309,21 +3328,14 @@ do
 				local pos = getPos(chest)
 				local _, r = charParts()
 				moved = true
-				if r and (r.Position - pos).Magnitude > 80 then
+				if mode ~= "safe" and r and (r.Position - pos).Magnitude > 80 then
 					teleportToArea(coinLocation(chest), alive)
 				end
 				if mode == "legit" then
 					Ginger.status = "Walking to the chest"
 					walkTo(standPoint({ Position = pos }), 4, 40, alive)
 				elseif mode == "safe" then
-					-- hidden in the Safe Farm box under the chest; AutoFarm.SafeStop brings the player back up
-					local anchor = pos + Vector3.new(0, 3, 0)
-					Safe.Enabled = true
-					Safe.Gen += 1
-					Safe.Anchor, Safe.Loc = anchor, coinLocation(chest)
-					safeGoTo(anchor)
-					table.insert(Safe.Conns, RunService.Stepped:Connect(safeNoclip))
-					table.insert(Safe.Conns, RunService.Heartbeat:Connect(function() pcall(safeHold) end))
+					hideUnder(pos, coinLocation(chest))
 				else
 					placeAt(CFrame.new(pos + Vector3.new(0, 5, 6)))
 				end
