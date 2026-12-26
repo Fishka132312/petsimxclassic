@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).уйцуйыыыыыыыыыыыыыыыыыыыыы
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).da
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -89,7 +89,9 @@ local CONFIG = {
 	RejectMoveDist = 25,
 
 	-- SAFE FARM: прячет игрока под землю в выбранной локации (как Safe Teleport у яиц), вокруг строится закрытая коробка
-	GingerDepth = 12, -- глубина под локацией при Gingerbread Farm (меньше = выше)
+	GingerDepth = 30, -- глубина под локацией, пока ждём сундук (больше = ниже)
+	GingerFightDepth = 12, -- глубина под локацией, пока петы бьют сундук (меньше = выше)
+	GingerLootWait = 1.5, -- сколько секунд ждать лут перед возвратом
 	GingerChestGap = 6, -- на сколько студов ниже НИЗА сундука прятаться (в сундуке - увеличь)
 	SafeDepth  = 30, -- на сколько студов ниже монет прятаться (не фармит на глубине -> уменьши, например 8)
 	SafeSize   = 16, -- внутренний размер коробки (X и Z)
@@ -1963,7 +1965,7 @@ function AutoFarm.SafeStart(locations)
 	end)
 end
 
-function AutoFarm.SafeStop()
+function AutoFarm.SafeStop(keepDown) -- keepDown: не поднимать наверх (коробка остаётся, игрок стоит в ней)
 	if not Safe.Enabled then return end
 	Safe.Enabled = false
 	Safe.Gen += 1
@@ -1972,7 +1974,7 @@ function AutoFarm.SafeStop()
 	table.clear(Safe.Conns)
 	-- поднимаем игрока обратно наверх ДО того, как уберём коробку (иначе улетит под карту)
 	local root = getRoot()
-	if root and Safe.Anchor and safeStanding(root.Position) then
+	if not keepDown and root and Safe.Anchor and safeStanding(root.Position) then
 		root.CFrame = CFrame.new(Safe.Anchor) * root.CFrame.Rotation
 		pcall(function()
 			root.AssemblyLinearVelocity = Vector3.zero
@@ -1980,8 +1982,10 @@ function AutoFarm.SafeStop()
 		end)
 	end
 	safeRelease()
-	safeDestroyBox()
-	Safe.Anchor, Safe.Loc = nil, nil
+	if not keepDown then
+		safeDestroyBox()
+		Safe.Anchor, Safe.Loc = nil, nil
+	end
 end
 
 --------------------------------------------------------------------------------
@@ -3274,6 +3278,8 @@ do
 	-- Safe mode: hidden in the Safe Farm box under a point; AutoFarm.SafeStop brings the player back up
 	local function hideUnder(pos, loc, depth)
 		local anchor = pos + Vector3.new(0, 3, 0)
+		local eggTP = _G.EggTools and _G.EggTools.SafeTP
+		if eggTP then eggTP.release() end -- чтобы коробка яиц не тянула игрока к себе
 		local first = not Safe.Enabled
 		if first then
 			Safe.Enabled = true
@@ -3303,6 +3309,18 @@ do
 		hideUnder(Vector3.new(pos.X, bottom, pos.Z), coinLocation(coin), 3 + CONFIG.GingerChestGap)
 	end
 
+	-- каждый кадр во время телепорта: как только игрок появился на локации, сразу уводим вниз
+	local function sinkOnArrival(area, sink)
+		return RunService.Heartbeat:Connect(function()
+			pcall(function()
+				local pad, root = padOf(area), getRoot()
+				if not (pad and root) then return end
+				local d = root.Position - pad.Position
+				if d.Y > -6 and Vector3.new(d.X, 0, d.Z).Magnitude < 30 then sink(pad) end
+			end)
+		end)
+	end
+
 	local function gingerTrip(area, tok)
 		Ginger.busy = true
 		_G.GingerBusy = true
@@ -3320,25 +3338,37 @@ do
 		local prevPause = _G.EggPlainPause
 		_G.EggPlainPause = true
 
-		local home, moved = nil, false
+		local home, moved, hideBack = nil, false, false
 		local mode = _G.GingerMode and _G.GingerMode() or "plain" -- "plain" | "safe" | "legit"
 		gLog("режим:", mode)
 		local ok, err = pcall(function()
-			task.wait(2) -- let the egg loop of the GUI stop
-			pcall(AutoFarm.SafeStop)
-			AutoFarm.Stop() -- the GUI farm guard starts it again after the trip
-
 			local _, root = charParts()
 			if not root then return end
+			-- точка возврата = место НАД локацией, даже если сейчас игрок под ней
+			local cf, under = root.CFrame, false
+			local eggs = _G.EggTools
+			if Safe.Anchor and safeStanding(root.Position) then
+				cf, under = CFrame.new(Safe.Anchor) * cf.Rotation, true
+			elseif eggs and eggs.SafeTP and eggs.SafeTP.standing(root.Position) then
+				cf, under = cf + Vector3.new(0, eggs.SafeTP.DEPTH, 0), true
+			end
+			hideBack = mode == "safe" and (under or AutoFarm.Enabled or (eggs and eggs.AutoOpen.Enabled) or false)
 			local world = Library.WorldCmds.Get()
-			home = { world = world, area = nearestPadArea() or firstArea(world), cf = root.CFrame }
+			home = { world = world, area = nearestPadArea() or firstArea(world), cf = cf }
+
+			task.wait(0.5) -- let the egg loop of the GUI stop
+			pcall(AutoFarm.SafeStop, mode ~= "legit")
+			AutoFarm.Stop() -- the GUI farm guard starts it again after the trip
 
 			local chest = findGinger()
 			if not chest then
 				if not area then return end
 				Ginger.status = "Teleporting to " .. area
 				moved = true
-				local tpOk, why = teleportToArea(area, alive)
+				local conn = mode ~= "legit" and sinkOnArrival(area, function(pad) hideUnder(pad.Position, area) end)
+				local okT, tpOk, why = pcall(teleportToArea, area, alive)
+				if conn then conn:Disconnect() end
+				if not okT then error(tpOk) end
 				if not tpOk then gLog("телепорт не вышел:", why) return end
 				-- Safe mode: wait for the chest hidden under the location
 				local pad = mode ~= "legit" and not findGinger() and padOf(area)
@@ -3362,10 +3392,10 @@ do
 					walkTo(standPoint({ Position = pos }), 4, 40, alive)
 				elseif mode == "safe" then
 					hideUnderChest(chest)
-				elseif not Safe.Enabled then
-					-- nothing enabled: stay under the location (the chest was already there, so no wait happened)
+				else
+					-- nothing enabled: stay under the location, closer to the surface for the fight
 					local pad = padOf(coinLocation(chest))
-					if pad then hideUnder(pad.Position, coinLocation(chest)) else hideUnderChest(chest) end
+					if pad then hideUnder(pad.Position, coinLocation(chest), CONFIG.GingerFightDepth) else hideUnderChest(chest) end
 				end
 				task.wait(1)
 				local coinArea = coinLocation(chest)
@@ -3375,7 +3405,7 @@ do
 				if broke and _G.GingerOnBroken then pcall(_G.GingerOnBroken, coinArea) end
 				if alive() then
 					Ginger.done[chest] = true
-					task.wait(3) -- loot
+					task.wait(tonumber(CONFIG.GingerLootWait) or 1.5) -- loot
 				end
 			else
 				gLog("сундук не найден (уже сломали?)")
@@ -3383,25 +3413,32 @@ do
 		end)
 		if not ok then warn("[GINGER] " .. tostring(err)) end
 		Ginger.target = nil
-		pcall(AutoFarm.SafeStop) -- does nothing unless the player is hidden
+		pcall(AutoFarm.SafeStop, mode ~= "legit") -- does nothing unless the player is hidden
 
 		-- back to the same world and the same spot, whatever happened above
 		if moved and home and home.area and env.__PetToolsRun == RUN_ID then
 			Ginger.status = "Returning to " .. home.area
 			local function yes() return env.__PetToolsRun == RUN_ID end
 			local back, why = false, nil
+			local function homeCF()
+				local eggs = _G.EggTools
+				if hideBack and eggs and eggs.SafeTP then return eggs.SafeTP.dest(home.cf) end
+				return home.cf
+			end
+			local conn = hideBack and sinkOnArrival(home.area, function() placeAt(homeCF()) end)
 			for _ = 1, 2 do
 				local okT, r, w = pcall(teleportToArea, home.area, yes)
 				back, why = okT and r == true, w or r
 				if back then break end
 				task.wait(1)
 			end
+			if conn then conn:Disconnect() end
 			if back and mode == "legit" then
 				walkTo(home.cf.Position, 3, 120, yes)
 			elseif back then
-				placeAt(home.cf)
-				task.wait(0.5)
-				placeAt(home.cf) -- the game may correct the position after loading
+				placeAt(homeCF())
+				task.wait(0.3)
+				placeAt(homeCF()) -- the game may correct the position after loading
 			else
 				gLog("не смог вернуться:", tostring(why))
 			end
