@@ -458,40 +458,29 @@ local function scanLocationUi(wanted)
 	for i, g in ipairs(best) do locRank[g.Name] = i end
 end
 
-local seenLocs = {} -- [world] = { [location] = true }
-local lastWorldKey
+local seenLocs = {} -- [location] = true
 
+-- locations of ALL worlds (not only the current one), grouped by world
 function CoinManager.GetLocationNames()
 	local areas = Library and Library.Directory and Library.Directory.Areas
-	local world
-	if type(areas) == "table" then
-		for coin in pairs(CoinManager.AllCoins) do
-			local def = areas[coinLocation(coin)]
-			if type(def) == "table" and def.world ~= nil then world = def.world break end
-		end
+	if type(areas) ~= "table" then areas = {} end
+	for name, def in pairs(areas) do
+		if type(def) == "table" and def.world ~= nil then seenLocs[tostring(name)] = true end
 	end
-	local key = world ~= nil and tostring(world) or lastWorldKey or "?"
-	lastWorldKey = key
-	local seen = seenLocs[key]
-	if not seen then seen = {}; seenLocs[key] = seen end
-
 	for coin in pairs(CoinManager.AllCoins) do
-		seen[coinLocation(coin)] = true
-	end
-	-- every area of the current world, even when it has no coins right now
-	if world ~= nil and type(areas) == "table" then
-		for name, def in pairs(areas) do
-			if type(def) == "table" and def.world == world then seen[tostring(name)] = true end
-		end
+		seenLocs[coinLocation(coin)] = true
 	end
 
-	local names, set = {}, {}
-	for name in pairs(seen) do
+	local names, set, worldOf = {}, {}, {}
+	for name in pairs(seenLocs) do
 		set[name] = true
 		names[#names + 1] = name
+		local def = areas[name]
+		worldOf[name] = type(def) == "table" and def.world ~= nil and tostring(def.world) or "~"
 	end
 	pcall(scanLocationUi, set)
 	table.sort(names, function(a, b)
+		if worldOf[a] ~= worldOf[b] then return worldOf[a] < worldOf[b] end
 		local ra, rb = locRank[a] or math.huge, locRank[b] or math.huge
 		if ra ~= rb then return ra < rb end
 		return a < b
@@ -1654,6 +1643,7 @@ end
 -- Игрок сам кликнул монету: сервер перекинул этих петов на неё, старые запросы автофарма для них мертвы.
 -- Выкидываем их из наших назначений и сразу раздаём остальных петов заново.
 function AutoFarm.OnManualJoin(cid, pets)
+	if type(pets) == "table" and AutoFarm.GingerJoined and AutoFarm.GingerJoined(cid, pets) then return end
 	if not AutoFarm.Enabled or type(pets) ~= "table" then return end
 	cid = tostring(cid)
 	local petSet, any = {}, false
@@ -1874,7 +1864,7 @@ local function safeGoTo(anchor)
 end
 
 local function safeNoclip()
-	if not (Safe.Enabled and Safe.Box) or _G.RankTripBusy then return end
+	if not (Safe.Enabled and Safe.Box) or (_G.RankTripBusy and not _G.GingerBusy) then return end
 	local ch = LocalPlayer.Character
 	if not ch then return end
 	for _, d in ipairs(ch:GetDescendants()) do
@@ -1886,7 +1876,7 @@ local function safeNoclip()
 end
 
 local function safeHold() -- каждый кадр: игрок не вылетает из коробки и не падает ниже пола
-	if _G.RankTripBusy then safeRelease() return end
+	if _G.RankTripBusy and not _G.GingerBusy then safeRelease() return end
 	safeNoclip()
 	local i = Safe.Info
 	local root = getRoot()
@@ -3160,11 +3150,15 @@ do
 		return best
 	end
 
-	-- direct break: Join Coin + Farm Coin remotes, no clicks and no walking
-	local function breakGinger(coin, alive)
+	-- remote = true: Join Coin + Farm Coin remotes. false (Legit): pets are sent with the game's own click logic
+	-- and hit the chest themselves; remotes are used only if that does not damage it (LegitFallback > 0).
+	local function breakGinger(coin, alive, remote)
 		local id = coinId(coin)
 		local startWorld = Library.WorldCmds.Get()
 		local joined, lastJoin, lastReport = {}, 0, 0
+		local clicked, nextClick, started = 0, 0, os.clock()
+		local firstHp, damaged = coin:GetAttribute("Health"), false
+		Ginger.target, Ginger.joined = id, joined
 		local lastHp, lastProgress = coin:GetAttribute("Health"), os.clock()
 
 		while alive() and coin.Parent do
@@ -3181,7 +3175,34 @@ do
 			end
 			Ginger.status = string.format("Breaking: %d/%d pets, HP %s", count, #pets, tostring(hp))
 
-			if #missing > 0 and now - lastJoin > 2 then
+			if hp ~= firstHp then damaged = true end
+			if not remote and not damaged and now - started > 25 and (tonumber(CONFIG.LegitFallback) or 0) > 0 then
+				gLog("клики не наносят урон, перехожу на ремоут")
+				remote = true
+				table.clear(joined)
+			end
+
+			if not remote then
+				if not Legit.hooked then count = clicked end
+				-- never click when every pet is already there: the game would toggle them off
+				if count < #pets and now >= nextClick then
+					local group = count == 0 and #pets > 1
+					Legit.requested[id] = now
+					if group then
+						pcall(Library.Signal.Fire, "Group Select Coin", coin)
+					else
+						legitSelect(coin)
+					end
+					while alive() and (Legit.sel[id] or 0) < now and os.clock() - now < 1.5 do task.wait(0.05) end
+					if (Legit.sel[id] or 0) >= now then
+						clicked = group and #pets or clicked + 1
+						nextClick = os.clock() + legitGap()
+					else
+						gLog("игра не ответила на клик по сундуку")
+						nextClick = os.clock() + 3
+					end
+				end
+			elseif #missing > 0 and now - lastJoin > 2 then
 				lastJoin = now
 				if remotesReady() then
 					local ok, res = netJoin(id, missing)
@@ -3205,13 +3226,16 @@ do
 				lastReport = now
 				gLog(Ginger.status)
 			end
-			for petId in pairs(joined) do netHit(id, petId) end
+			if remote then
+				for petId in pairs(joined) do netHit(id, petId) end
+			end
 			task.wait(math.max(0.1, tonumber(CONFIG.HitInterval) or 0.1))
 		end
 
 		local hp = coin:GetAttribute("Health")
 		local gone = not coin.Parent or (hp ~= nil and hp <= 0)
-		return gone and next(joined) ~= nil and Library.WorldCmds.Get() == startWorld
+		Ginger.target = nil
+		return gone and (next(joined) ~= nil or clicked > 0) and Library.WorldCmds.Get() == startWorld
 	end
 
 	-- area of the closest teleport pad (same way as AutoRankRewards.lua)
@@ -3256,6 +3280,7 @@ do
 		_G.EggPlainPause = true
 
 		local home, moved = nil, false
+		local mode = _G.GingerMode and _G.GingerMode() or "plain" -- "plain" | "safe" | "legit"
 		local ok, err = pcall(function()
 			task.wait(2) -- let the egg loop of the GUI stop
 			pcall(AutoFarm.SafeStop)
@@ -3287,10 +3312,24 @@ do
 				if r and (r.Position - pos).Magnitude > 80 then
 					teleportToArea(coinLocation(chest), alive)
 				end
-				placeAt(CFrame.new(pos + Vector3.new(0, 5, 6)))
+				if mode == "legit" then
+					Ginger.status = "Walking to the chest"
+					walkTo(standPoint({ Position = pos }), 4, 40, alive)
+				elseif mode == "safe" then
+					-- hidden in the Safe Farm box under the chest; AutoFarm.SafeStop brings the player back up
+					local anchor = pos + Vector3.new(0, 3, 0)
+					Safe.Enabled = true
+					Safe.Gen += 1
+					Safe.Anchor, Safe.Loc = anchor, coinLocation(chest)
+					safeGoTo(anchor)
+					table.insert(Safe.Conns, RunService.Stepped:Connect(safeNoclip))
+					table.insert(Safe.Conns, RunService.Heartbeat:Connect(function() pcall(safeHold) end))
+				else
+					placeAt(CFrame.new(pos + Vector3.new(0, 5, 6)))
+				end
 				task.wait(1)
 				local coinArea = coinLocation(chest)
-				local broke = breakGinger(chest, alive)
+				local broke = breakGinger(chest, alive, mode ~= "legit")
 				gLog(broke and "сундук сломан" or "сундук не сломан")
 				if broke and _G.GingerOnBroken then pcall(_G.GingerOnBroken, coinArea) end
 				if alive() then
@@ -3302,6 +3341,8 @@ do
 			end
 		end)
 		if not ok then warn("[GINGER] " .. tostring(err)) end
+		Ginger.target = nil
+		pcall(AutoFarm.SafeStop) -- does nothing unless the player is hidden
 
 		-- back to the same world and the same spot, whatever happened above
 		if moved and home and home.area and env.__PetToolsRun == RUN_ID then
@@ -3314,7 +3355,9 @@ do
 				if back then break end
 				task.wait(1)
 			end
-			if back then
+			if back and mode == "legit" then
+				walkTo(home.cf.Position, 3, 120, yes)
+			elseif back then
 				placeAt(home.cf)
 				task.wait(0.5)
 				placeAt(home.cf) -- the game may correct the position after loading
@@ -3391,6 +3434,13 @@ do
 
 	function AutoFarm.GetGingerStatus()
 		return Ginger.status
+	end
+
+	-- called by OnManualJoin: which pets the game sent to the chest (legit mode)
+	function AutoFarm.GingerJoined(cid, pets)
+		if Ginger.target ~= tostring(cid) then return false end
+		for _, id in pairs(pets) do Ginger.joined[tostring(id)] = true end
+		return true
 	end
 
 end
