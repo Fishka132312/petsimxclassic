@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).уйцуйуййцуйу
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).уйцуйыыыыыыыыыыыыыыыыыыыыы
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -89,7 +89,8 @@ local CONFIG = {
 	RejectMoveDist = 25,
 
 	-- SAFE FARM: прячет игрока под землю в выбранной локации (как Safe Teleport у яиц), вокруг строится закрытая коробка
-	GingerDepth = 12, -- глубина под локацией/сундуком при Gingerbread Farm (меньше = выше)
+	GingerDepth = 12, -- глубина под локацией при Gingerbread Farm (меньше = выше)
+	GingerChestGap = 6, -- на сколько студов ниже НИЗА сундука прятаться (в сундуке - увеличь)
 	SafeDepth  = 30, -- на сколько студов ниже монет прятаться (не фармит на глубине -> уменьши, например 8)
 	SafeSize   = 16, -- внутренний размер коробки (X и Z)
 	SafeHeight = 12, -- высота коробки
@@ -3153,7 +3154,7 @@ do
 
 	-- remote = true: Join Coin + Farm Coin remotes. false (Legit): pets are sent with the game's own click logic
 	-- and hit the chest themselves; remotes are used only if that does not damage it (LegitFallback > 0).
-	local function breakGinger(coin, alive, remote)
+	local function breakGinger(coin, alive, remote, onStall)
 		local id = coinId(coin)
 		local startWorld = Library.WorldCmds.Get()
 		local joined, lastJoin, lastReport = {}, 0, 0
@@ -3177,6 +3178,13 @@ do
 			Ginger.status = string.format("Breaking: %d/%d pets, HP %s", count, #pets, tostring(hp))
 
 			if hp ~= firstHp then damaged = true end
+			if onStall and not damaged and now - started > 10 then
+				gLog("из-под локации урона нет, перехожу под сундук")
+				onStall()
+				onStall = nil
+				table.clear(joined)
+				lastJoin = 0
+			end
 			if not remote and not damaged and now - started > 25 and (tonumber(CONFIG.LegitFallback) or 0) > 0 then
 				gLog("клики не наносят урон, перехожу на ремоут")
 				remote = true
@@ -3264,7 +3272,7 @@ do
 	end
 
 	-- Safe mode: hidden in the Safe Farm box under a point; AutoFarm.SafeStop brings the player back up
-	local function hideUnder(pos, loc)
+	local function hideUnder(pos, loc, depth)
 		local anchor = pos + Vector3.new(0, 3, 0)
 		local first = not Safe.Enabled
 		if first then
@@ -3272,11 +3280,27 @@ do
 			Safe.Gen += 1
 		end
 		Safe.Anchor, Safe.Loc = anchor, loc
-		safeGoTo(anchor, CONFIG.GingerDepth)
+		safeGoTo(anchor, depth or CONFIG.GingerDepth)
 		if first then
 			table.insert(Safe.Conns, RunService.Stepped:Connect(safeNoclip))
 			table.insert(Safe.Conns, RunService.Heartbeat:Connect(function() pcall(safeHold) end))
 		end
+	end
+
+	-- under the chest, not inside it: measured from the lowest point of its parts
+	local function hideUnderChest(coin)
+		local pos = getPos(coin)
+		local bottom = pos.Y
+		for _, name in ipairs({ "Coin", "POS" }) do
+			local p = coin:FindFirstChild(name)
+			if p and p:IsA("BasePart") then
+				local cf, size = p.CFrame, p.Size
+				local half = (math.abs(cf.RightVector.Y) * size.X + math.abs(cf.UpVector.Y) * size.Y + math.abs(cf.LookVector.Y) * size.Z) / 2
+				bottom = math.min(bottom, p.Position.Y - half)
+			end
+		end
+		-- hideUnder puts the player at (point.Y + 3 - depth)
+		hideUnder(Vector3.new(pos.X, bottom, pos.Z), coinLocation(coin), 3 + CONFIG.GingerChestGap)
 	end
 
 	local function gingerTrip(area, tok)
@@ -3298,6 +3322,7 @@ do
 
 		local home, moved = nil, false
 		local mode = _G.GingerMode and _G.GingerMode() or "plain" -- "plain" | "safe" | "legit"
+		gLog("режим:", mode)
 		local ok, err = pcall(function()
 			task.wait(2) -- let the egg loop of the GUI stop
 			pcall(AutoFarm.SafeStop)
@@ -3316,7 +3341,7 @@ do
 				local tpOk, why = teleportToArea(area, alive)
 				if not tpOk then gLog("телепорт не вышел:", why) return end
 				-- Safe mode: wait for the chest hidden under the location
-				local pad = mode == "safe" and not findGinger() and padOf(area)
+				local pad = mode ~= "legit" and not findGinger() and padOf(area)
 				if pad then hideUnder(pad.Position, area) end
 				local w0 = os.clock()
 				while alive() and not chest and os.clock() - w0 < 60 do -- seconds to wait for the chest
@@ -3329,20 +3354,23 @@ do
 				local pos = getPos(chest)
 				local _, r = charParts()
 				moved = true
-				if mode ~= "safe" and r and (r.Position - pos).Magnitude > 80 then
+				if mode == "legit" and r and (r.Position - pos).Magnitude > 80 then
 					teleportToArea(coinLocation(chest), alive)
 				end
 				if mode == "legit" then
 					Ginger.status = "Walking to the chest"
 					walkTo(standPoint({ Position = pos }), 4, 40, alive)
 				elseif mode == "safe" then
-					hideUnder(pos, coinLocation(chest))
-				else
-					placeAt(CFrame.new(pos + Vector3.new(0, 5, 6)))
+					hideUnderChest(chest)
+				elseif not Safe.Enabled then
+					-- nothing enabled: stay under the location (the chest was already there, so no wait happened)
+					local pad = padOf(coinLocation(chest))
+					if pad then hideUnder(pad.Position, coinLocation(chest)) else hideUnderChest(chest) end
 				end
 				task.wait(1)
 				local coinArea = coinLocation(chest)
-				local broke = breakGinger(chest, alive, mode ~= "legit")
+				local broke = breakGinger(chest, alive, mode ~= "legit",
+					mode == "plain" and function() hideUnderChest(chest) end or nil)
 				gLog(broke and "сундук сломан" or "сундук не сломан")
 				if broke and _G.GingerOnBroken then pcall(_G.GingerOnBroken, coinArea) end
 				if alive() then
