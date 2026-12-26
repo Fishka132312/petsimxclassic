@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops alive ыы
+-- Without it, re-running the GUI left old while-true loops alive ыы1111
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -478,10 +478,38 @@ local NoEventPage = Window:Page({
 	Category = EventCat
 })
 
-NoEventPage:Section({ Name = "Event", Side = 1, Icon = "https://files.catbox.moe/omancx.png" }):Paragraph({
-	Name = "No event right now",
-	Text = "There is no active event at the moment. Check back later."
-})
+do
+	local section = NoEventPage:Section({ Name = "Gingerbread Chest", Side = 1, Icon = "https://files.catbox.moe/omancx.png" })
+	local info = section:Paragraph({
+		Name = "Gingerbread Chest",
+		Text = "Legit teleport to the chest, pets break it, then you go back."
+	})
+	section:Toggle({
+		Name = "Gingerbread Farm",
+		Tooltip = "Whenever a Gingerbread Chest spawns: legit teleport, break it with pets, teleport back. Other farming waits meanwhile",
+		Flag = "GingerFarm",
+		Default = false,
+		Callback = function(Value)
+			local af = _G.PetTools and _G.PetTools.AutoFarm
+			if not (af and af.SetGinger) then
+				if Value then
+					Library:Notification({ Title = "Gingerbread", Description = "AutoFarm.lua is not loaded or outdated", Duration = 5 })
+				end
+				return
+			end
+			af.SetGinger(Value)
+		end
+	})
+	task.spawn(function()
+		while alive() do
+			task.wait(1)
+			local af = _G.PetTools and _G.PetTools.AutoFarm
+			if af and af.GetGingerStatus then
+				pcall(function() info:SetText(af.GetGingerStatus()) end)
+			end
+		end
+	end)
+end
 
 --AutoFarm--
 local AutoFarmSection = EventPage:Section({Name = "Auto Farm", Side = 1, Icon = "https://files.catbox.moe/asd5ld.png"})
@@ -624,6 +652,7 @@ local function startFarm(kind)
 	local tools = _G.PetTools
 	local af = tools and tools.AutoFarm
 	if not af then return false end
+	if _G.GingerBusy then return true end -- started again by the farm guard after the chest
 	local locs = normalize(Library.Flags["FarmLocations"])
 	if #locs == 0 then locs = selectedLocations end
 	if #locs == 0 then return false end
@@ -770,7 +799,7 @@ do
 					return
 				end
 				local auto, af = et.AutoOpen, tools.AutoFarm
-				local want = wanted and mode ~= "legit" and not Library.Flags["AutoOpenEggs"]
+				local want = wanted and mode ~= "legit" and not Library.Flags["AutoOpenEggs"] and not _G.GingerBusy
 
 				if wanted and not owned then
 					if mode == "legit" then
@@ -851,7 +880,7 @@ task.spawn(function()
 	while alive() do
 		task.wait(1)
 		pcall(function()
-			if not Library.Flags["PetsAutoFarm"] then return end
+			if not Library.Flags["PetsAutoFarm"] or _G.GingerBusy then return end
 			local tools = _G.PetTools
 			local af = tools and tools.AutoFarm
 			if not af then return end
