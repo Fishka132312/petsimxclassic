@@ -3299,7 +3299,7 @@ do
 				local tpOk, why = teleportToArea(area, alive)
 				if not tpOk then gLog("телепорт не вышел:", why) return end
 				local w0 = os.clock()
-				while alive() and not chest and os.clock() - w0 < 20 do
+				while alive() and not chest and os.clock() - w0 < 60 do
 					chest = findGinger()
 					if not chest then task.wait(0.5) end
 				end
