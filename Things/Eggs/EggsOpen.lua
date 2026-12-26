@@ -519,8 +519,45 @@ local function sortEggNames(names)
 	end)
 end
 
+-- eggs of ALL worlds from the game's Directory (the map only holds the current world's eggs)
+local function directoryEggs()
+	local lib = getLib()
+	local dir = lib and lib.Directory
+	if not (dir and type(dir.Eggs) == "table" and type(dir.Areas) == "table") then return nil end
+	local info = {}
+	for id, def in pairs(dir.Eggs) do
+		local area = type(def) == "table" and def.area and dir.Areas[def.area]
+		if type(area) == "table" and area.world ~= nil and def.hatchable ~= false then
+			info[id] = { world = tostring(area.world), cost = tonumber(def.cost) or math.huge }
+		end
+	end
+	return next(info) and info or nil
+end
+
 function EggTools.GetEggNames()
 	local names = {}
+	local info = directoryEggs()
+	if info then
+		for id in pairs(info) do names[#names + 1] = id end
+		-- by world, then by price; a Golden egg goes right after its regular version
+		local function key(id)
+			local golden = id:sub(1, #GOLDEN_PREFIX) == GOLDEN_PREFIX
+			local base = golden and id:sub(#GOLDEN_PREFIX + 1) or id
+			if golden and not info[base] then base, golden = id, false end
+			return info[base].world, info[base].cost, base, golden
+		end
+		table.sort(names, function(a, b)
+			local wa, ca, na, ga = key(a)
+			local wb, cb, nb, gb = key(b)
+			if wa ~= wb then return wa < wb end
+			if ca ~= cb then return ca < cb end
+			if na ~= nb then return na < nb end
+			return (not ga) and gb
+		end)
+		return names
+	end
+
+	-- game Directory not available: only the eggs found on the map
 	for id, list in pairs(eggCache) do
 		for _, inst in ipairs(list) do
 			if inst.Parent and inst:GetAttribute("Unlocked") ~= false then
