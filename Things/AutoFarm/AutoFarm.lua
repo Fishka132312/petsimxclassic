@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).уйцууцйуйй
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).уйцуйуййцуйу
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -89,6 +89,7 @@ local CONFIG = {
 	RejectMoveDist = 25,
 
 	-- SAFE FARM: прячет игрока под землю в выбранной локации (как Safe Teleport у яиц), вокруг строится закрытая коробка
+	GingerDepth = 12, -- глубина под локацией/сундуком при Gingerbread Farm (меньше = выше)
 	SafeDepth  = 30, -- на сколько студов ниже монет прятаться (не фармит на глубине -> уменьши, например 8)
 	SafeSize   = 16, -- внутренний размер коробки (X и Z)
 	SafeHeight = 12, -- высота коробки
@@ -1850,10 +1851,10 @@ local function safePickAnchor(locations)
 	return near + Vector3.new(0, 3, 0), bestLoc
 end
 
-local function safeGoTo(anchor)
+local function safeGoTo(anchor, depth)
 	local root = getRoot()
 	if not root then return false end
-	local low = anchor - Vector3.new(0, CONFIG.SafeDepth, 0)
+	local low = anchor - Vector3.new(0, depth or CONFIG.SafeDepth, 0)
 	safeBuildBox(low)
 	root.CFrame = CFrame.new(low) * root.CFrame.Rotation
 	pcall(function()
@@ -3271,7 +3272,7 @@ do
 			Safe.Gen += 1
 		end
 		Safe.Anchor, Safe.Loc = anchor, loc
-		safeGoTo(anchor)
+		safeGoTo(anchor, CONFIG.GingerDepth)
 		if first then
 			table.insert(Safe.Conns, RunService.Stepped:Connect(safeNoclip))
 			table.insert(Safe.Conns, RunService.Heartbeat:Connect(function() pcall(safeHold) end))
