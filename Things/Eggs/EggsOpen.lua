@@ -1,4 +1,4 @@
---------------------------------------------------------------------------------цццу
+--------------------------------------------------------------------------------da
 -- CONFIG
 --------------------------------------------------------------------------------
 local CONFIG = {
@@ -1062,6 +1062,11 @@ local function afkOpenOnce(eggId, amount, token)
 
 	local egg, center = nearestEgg(eggId)
 	if not (egg and center) then
+		scanEggs() -- после смены мира список старый: обновляем сразу, а не раз в 15 секунд
+		egg, center = nearestEgg(eggId)
+	end
+	if not (egg and center) then
+		task.wait(0.3)
 		return false, "Egg not found on the map"
 	end
 
@@ -1313,6 +1318,7 @@ function AutoOpen.Stop()
 			task.wait(0.05)
 		end
 		if AutoOpen.Enabled then return end -- re-enabled in the meantime
+		if _G.GingerBusy and SafeTP.on() then return end -- поход за сундуком сам переместит: наверх не поднимаем
 		local r = getRoot()
 		if not r or not rightWorld() or not SafeTP.standing(r.Position) then return end -- not under the map - touch nothing
 		SafeTP.release() -- release noclip and leave the box
