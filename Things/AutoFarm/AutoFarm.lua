@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).уйцуй3123123213131
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).уууу
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -3167,6 +3167,7 @@ do
 		while alive() and #GetEquippedPets() == 0 and os.clock() - t0 < 15 do task.wait(0.5) end
 
 		local id = coinId(coin)
+		local startWorld = Library.WorldCmds.Get()
 		Ginger.target, Ginger.joined = id, {}
 		local clicked, nextClick = 0, 0
 		local lastHp, lastProgress = coin:GetAttribute("Health"), os.clock()
@@ -3210,7 +3211,9 @@ do
 		end
 		Ginger.target = nil
 		local hp = coin:GetAttribute("Health")
-		return not coin.Parent or (hp ~= nil and hp <= 0)
+		local gone = not coin.Parent or (hp ~= nil and hp <= 0)
+		local ours = next(Ginger.joined) ~= nil or (not Legit.hooked and clicked > 0)
+		return gone and ours and Library.WorldCmds.Get() == startWorld
 	end
 
 	local function gingerTrip(area, tok)
@@ -3269,8 +3272,10 @@ do
 				walkTo(standPoint({ Position = pos }), 4, 40, alive)
 				moved = true
 				if alive() then
+					local coinArea = coinLocation(chest)
 					local broke = breakGinger(chest, alive)
 					gLog(broke and "сундук сломан" or "сундук не сломан")
+					if broke and _G.GingerOnBroken then pcall(_G.GingerOnBroken, coinArea) end
 					if alive() then
 						Ginger.done[chest] = true
 						task.wait(5) -- loot
