@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).ы
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).йцуйцуйцуйцу
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -2118,6 +2118,35 @@ do
 		return ok and res and true or false
 	end
 
+	-- WC.Load спрашивает сервер через Library.Network.Invoke("Request World"), а из экзекутора этот вызов
+	-- не проходит (Load сразу отвечает false). На один этот запрос подставляем прямой вызов ремоута.
+	local function loadWorld(world, finalCF)
+		local request = findRemote(Library.Network.Invoke, "_remoteFunction", "RemoteFunction", "Request World")
+		if not request then
+			warn("[World] ремоут Request World не найден")
+			return false
+		end
+		local net = Library.Network
+		pcall(function() net = require(ReplicatedStorage.Library.Client.Network) end)
+		local original = net.Invoke
+		local function direct(name, ...)
+			if name ~= "Request World" then return original(name, ...) end
+			net.Invoke = original -- сразу возвращаем настоящую функцию
+			local res = table.pack(request:InvokeServer(...))
+			warn("[World] Request World: " .. tostring(res[1]) .. " " .. tostring(res[2] or ""))
+			return table.unpack(res, 1, res.n)
+		end
+		local swapped, swapErr = pcall(function() net.Invoke = direct end)
+		if not swapped then warn("[World] не смог подменить Invoke: " .. tostring(swapErr)) end
+		local ok, res = pcall(Library.WorldCmds.Load, world, nil, finalCF)
+		pcall(function() net.Invoke = original end)
+		if not ok then
+			warn("[World] ошибка загрузки: " .. tostring(res))
+			Library.Variables.LoadingWorld = false
+		end
+		return ok and res and true or false
+	end
+
 	-- Another world: let the game's own teleport load it (its Teleport function, then its area button handler).
 	local function changeWorld(area, world)
 		local function there()
@@ -2161,7 +2190,7 @@ do
 		if WC.Get() ~= a.world then
 			if changeWorld(area, a.world) then return true end
 			Library.Variables.Teleporting = true
-			if not WC.Load(a.world) then return false, "world failed to load" end
+			if not loadWorld(a.world) then return false, "world failed to load" end
 		end
 		local pad = padOf(area)
 		if not pad then return false, "no teleport pad for the area" end
@@ -2245,87 +2274,51 @@ do
 			local ok, why = teleportByPad(pad, alive)
 			if not ok then return false, why end
 		end
-		-- из кода экзекутора мир не грузится (WC.Load отвечает false), поэтому выстрел должна делать сама игра:
-		-- 1) заходим в пушку пешком, как игрок; 2) вызываем функцию игрового скрипта пушек с правами игры
+		-- шаги те же, что в скрипте Cannons игры: запрос на запуск -> "Cannon Fire" -> загрузка мира
+		local net = Library.Network
+		local request = findRemote(net.Invoke, "_remoteFunction", "RemoteFunction", "Request Cannon Launch")
+		local fire = findRemote(net.Fire, "_remoteEvent", "RemoteEvent", "Cannon Fire")
+		if not (request and fire) then return false, "cannon remotes not found" end
+
 		local function log(text) warn("[Cannon] " .. text) end
-		local function fired() return Library.Variables.UsingCannon or WC.Get() == world end
-		local function waitFor(cond, sec)
-			local t = os.clock()
-			while not cond() and os.clock() - t < sec do task.wait(0.1) end
-			return cond()
-		end
-		local setIdentity = setthreadidentity or setidentity or setthreadcontext
-
-		local function gameCall(cannon)
-			local scripts = LocalPlayer.PlayerScripts:FindFirstChild("Scripts")
-			local folder = scripts and scripts:FindFirstChild("Game")
-			local module = folder and folder:FindFirstChild("Cannons")
-			if not (module and getsenv and setIdentity) then
-				log("нет getsenv/setthreadidentity или скрипта Cannons")
-				return
-			end
-			local ok, senv = pcall(getsenv, module)
-			if not (ok and type(senv) == "table" and type(senv.ClientAttemptFire) == "function") then
-				log("не нашёл ClientAttemptFire: " .. tostring(senv))
-				return
-			end
-			task.spawn(function()
-				setIdentity(2)
-				local okCall, err = pcall(senv.ClientAttemptFire, cannon)
-				if not okCall then log("ошибка ClientAttemptFire: " .. tostring(err)) end
-			end)
-		end
-
+		local lastErr = "cannon did not work"
 		for attempt = 1, 3 do
-			waitFor(function() return canAct() or not alive() end, 20)
+			local t0 = os.clock()
+			while alive() and not canAct() and os.clock() - t0 < 20 do task.wait(0.1) end
 			if not alive() then return false, "stopped" end
 			local okM, map = pcall(WC.GetMap)
 			local folder = okM and typeof(map) == "Instance" and map:WaitForChild("Cannons", 10)
 			local cannon = folder and folder:WaitForChild(world, 10)
 			if not cannon then return false, "cannon not found" end
-			local hum, root = charParts()
-			if not hum then return false, "character not ready" end
-			Library.Variables.Teleporting = false
-
-			-- каждый раз подходим с другой стороны: с какой-то может мешать стена
-			local look = cannon.CFrame.LookVector * Vector3.new(1, 0, 1)
-			look = look.Magnitude > 0.1 and look.Unit or Vector3.new(0, 0, -1)
-			local side = CFrame.Angles(0, math.rad((attempt - 1) * 120), 0) * look
-			local floorY = cannon.Position.Y - cannon.Size.Y / 2
-			local start = Vector3.new(cannon.Position.X, floorY + 5, cannon.Position.Z) + side * 32
-
-			log("попытка " .. attempt .. ": захожу в пушку пешком")
-			root.Parent:PivotTo(CFrame.new(start))
+			local _, root = charParts()
+			if not root then return false, "character not ready" end
+			log("попытка " .. attempt .. ", встаю у пушки")
+			root.Parent:PivotTo(cannon.CFrame + Vector3.new(0, cannon.Size.Y / 2 + 3, 0))
 			root.AssemblyLinearVelocity = Vector3.zero
-			task.wait(0.8)
-			local t = os.clock()
-			while not fired() and os.clock() - t < 6 do
-				hum:MoveTo(cannon.Position)
-				task.wait(0.2)
-			end
+			task.wait(0.7) -- сервер должен увидеть нас рядом с пушкой
 
-			if not fired() then
-				log("пешком не сработала, вызываю функцию игры")
-				gameCall(cannon)
-				waitFor(fired, 8)
-			end
-
-			if fired() then
-				log("пушка стреляет, жду загрузку")
-				if waitFor(arrived, 30) then
-					log("успех")
-					return true
+			if not Library.Variables.UsingCannon then -- игра не запустила пушку сама
+				local res = timed(10, request.InvokeServer, request, world)
+				log("запрос на запуск: " .. tostring(res[2]) .. " " .. tostring(res[3] or ""))
+				if res[1] and res[2] then
+					pcall(fire.FireServer, fire, WC.Get(), world)
+					task.wait(1.3) -- столько длится выстрел в самой игре
+					loadWorld(world, cannon:GetAttribute("FinalPosition"))
+				else
+					lastErr = "server refused: " .. tostring(res[3] or res[2])
 				end
-				log("мир не загрузился, сейчас: " .. tostring(WC.Get()))
-				Library.Variables.UsingCannon = false
-				local _, r = charParts()
-				if r then r.Anchored = false end
-			else
-				log("пушка не запустилась")
 			end
-			task.wait(1.5)
+
+			local t1 = os.clock()
+			while not arrived() and os.clock() - t1 < 15 do task.wait(0.1) end
+			if arrived() then
+				log("успех")
+				return true
+			end
+			log("не получилось, мир сейчас: " .. tostring(WC.Get()))
+			task.wait(2)
 		end
-		return false, "cannon did not work"
+		return false, lastErr
 	end
 
 	local function teleportToArea(area, alive)
