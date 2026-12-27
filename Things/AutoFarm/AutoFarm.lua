@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).wwww
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).wwwwweqe
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -2245,17 +2245,22 @@ do
 			local ok, why = teleportByPad(pad, alive)
 			if not ok then return false, why end
 		end
-		-- пушка срабатывает не от касания, а от кнопки взаимодействия, поэтому повторяем шаги игры сами:
-		-- запрос на сервер -> "Cannon Fire" -> загрузка мира (как функции ClientAttemptFire и Fire в скрипте Cannons)
+		-- у пушки кнопка взаимодействия: игра может запустить выстрел сама, как только мы встали рядом.
+		-- Тогда не вмешиваемся. Если не запустила, повторяем её шаги: запрос -> "Cannon Fire" -> загрузка мира
 		local net = Library.Network
 		local request = findRemote(net.Invoke, "_remoteFunction", "RemoteFunction", "Request Cannon Launch")
 		local fire = findRemote(net.Fire, "_remoteEvent", "RemoteEvent", "Cannon Fire")
-		if not (request and fire) then return false, "cannon remotes not found" end
+
+		local function log(text) warn("[Cannon] " .. text) end
+		local function waitFor(cond, sec)
+			local t = os.clock()
+			while not cond() and os.clock() - t < sec do task.wait(0.1) end
+			return cond()
+		end
 
 		local lastErr = "cannon did not fire"
-		for _ = 1, 3 do
-			local t0 = os.clock()
-			while alive() and not canAct() and os.clock() - t0 < 20 do task.wait(0.1) end
+		for attempt = 1, 3 do
+			waitFor(function() return canAct() or not alive() end, 20)
 			if not alive() then return false, "stopped" end
 			local okM, map = pcall(WC.GetMap)
 			local folder = okM and typeof(map) == "Instance" and map:WaitForChild("Cannons", 10)
@@ -2263,31 +2268,47 @@ do
 			if not cannon then return false, "cannon not found" end
 			local _, root = charParts()
 			if not root then return false, "character not ready" end
+			local final = cannon:GetAttribute("FinalPosition")
+
+			local function loadWorld()
+				Library.Variables.Teleporting = false
+				local ok, res = pcall(WC.Load, world, nil, final)
+				log("загрузка мира: ok=" .. tostring(ok) .. " ответ=" .. tostring(res) .. " мир сейчас=" .. tostring(WC.Get()))
+				return waitFor(arrived, 15)
+			end
+
+			log("попытка " .. attempt .. ", встаю у пушки")
+			Library.Variables.Teleporting = false
 			root.Parent:PivotTo(cannon.CFrame + Vector3.new(0, cannon.Size.Y / 2 + 3, 0))
 			root.AssemblyLinearVelocity = Vector3.zero
-			task.wait(0.7) -- сервер должен увидеть нас рядом с пушкой
 
-			local res = timed(10, request.InvokeServer, request, world)
-			if res[1] and res[2] then
-				local from = WC.Get()
-				Library.Variables.UsingCannon = true
-				Library.Variables.Teleporting = true
-				local okLoad, err = pcall(function()
-					fire:FireServer(from, world)
-					pcall(Library.Signal.Fire, "Entered Cannon")
-					task.wait(1.3) -- столько же длится выстрел в самой игре
-					WC.Load(world, nil, cannon:GetAttribute("FinalPosition"))
-				end)
+			if waitFor(function() return Library.Variables.UsingCannon or WC.Get() == world end, 4) then
+				log("игра сама запустила пушку, жду")
+				if waitFor(arrived, 20) then return true end
+				log("игра не загрузила мир, гружу сам")
 				Library.Variables.UsingCannon = false
-				Library.Variables.Teleporting = false
-				local t1 = os.clock()
-				while not arrived() and os.clock() - t1 < 30 do task.wait(0.1) end
-				if arrived() then return true end
-				return false, "world did not load: " .. tostring(err)
+				local _, r = charParts()
+				if r then r.Anchored = false end
+				if loadWorld() then return true end
+				lastErr = "world did not load"
+			elseif request and fire then
+				local res = timed(10, request.InvokeServer, request, world)
+				log("ответ сервера: " .. tostring(res[1]) .. " / " .. tostring(res[2]) .. " / " .. tostring(res[3]))
+				if res[1] and res[2] then
+					local okFire, err = pcall(fire.FireServer, fire, WC.Get(), world)
+					if not okFire then log("Cannon Fire: " .. tostring(err)) end
+					task.wait(1.3) -- столько длится выстрел в самой игре
+					if loadWorld() then return true end
+					lastErr = "world did not load"
+				else
+					lastErr = "server refused: " .. tostring(res[3] or res[2])
+				end
+			else
+				lastErr = "cannon remotes not found"
 			end
-			-- res: [1] = вызов прошёл, [2] = ответ сервера, [3] = его сообщение
-			lastErr = "server refused: " .. tostring(res[3] or res[2])
-			warn("[Cannon] " .. lastErr)
+			log(lastErr)
+			local _, r = charParts()
+			if r then r.Parent:PivotTo(cannon.CFrame + Vector3.new(0, 40, 0)) end -- отходим, чтобы кнопка сработала заново
 			task.wait(1.5)
 		end
 		return false, lastErr
