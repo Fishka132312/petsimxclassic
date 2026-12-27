@@ -1,4 +1,4 @@
--- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)kyлн
+-- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -3673,6 +3673,90 @@ do
 		Ginger.busy = false
 	end
 
+	-- Server Hop: visits every reachable world and looks for a chest.
+	-- Returns "found", "empty", "busy" or "stopped". wanted() = false cancels it.
+	function AutoFarm.GingerSweep(wanted)
+		if not Ginger.on then return "stopped" end
+		if Ginger.busy or Ginger.sweeping then return "busy" end
+		if Ginger.pending or findGinger() then return "found" end
+
+		local tok = Ginger.token
+		local function alive()
+			return Ginger.on and Ginger.token == tok and (not wanted or wanted() and true or false)
+		end
+		local function found()
+			return Ginger.pending ~= nil or findGinger() ~= nil
+		end
+
+		local t0 = os.clock()
+		while alive() and (_G.RankTripBusy or LegitEgg.moving or LegitEgg.atEgg) and os.clock() - t0 < 30 do task.wait(0.3) end
+		if not alive() then return "stopped" end
+		if _G.RankTripBusy then return "busy" end
+
+		Ginger.sweeping = true
+		_G.GingerBusy, _G.RankTripBusy = true, true
+		local prevPause = _G.EggPlainPause
+		_G.EggPlainPause = true
+		local mode = _G.GingerMode and _G.GingerMode() or "plain"
+
+		local ok = pcall(function()
+			AutoFarm.NewCommand()
+			pcall(AutoFarm.SafeStop, mode == "safe")
+			AutoFarm.Stop()
+
+			local c0 = os.clock()
+			while alive() and not charParts() and os.clock() - c0 < 20 do task.wait(0.5) end
+
+			local current = Library.WorldCmds.Get()
+			local worlds, seen = {}, {}
+			for name, def in pairs(Library.Directory.Areas) do
+				local world = def.world
+				if world and world ~= current and not seen[world] then
+					local area = firstArea(world) or (areaUsable(name) and name) or nil
+					local cannon = not area and cannonArea(world) or nil
+					if area or cannon then
+						seen[world] = true
+						worlds[#worlds + 1] = { world = world, area = area or cannon, cannon = cannon ~= nil }
+					end
+				end
+			end
+			-- cannon worlds go last
+			table.sort(worlds, function(x, y)
+				if x.cannon ~= y.cannon then return y.cannon end
+				return tostring(x.world) < tostring(y.world)
+			end)
+
+			for i, w in ipairs(worlds) do
+				if not alive() or found() then return end
+				Ginger.status = string.format("Checking world %s (%d/%d)", tostring(w.world), i, #worlds)
+				pcall(AutoFarm.SafeStop, mode == "safe")
+				AutoFarm.NewCommand()
+				local conn = mode == "safe" and sinkOnArrival(w.area, function(pad) hideUnder(pad.Position, w.area) end)
+				local okT, arrived = pcall(teleportToArea, w.area, alive)
+				if conn then conn:Disconnect() end
+				if okT and arrived then
+					local w0 = os.clock()
+					while alive() and not found() do
+						local waited = os.clock() - w0
+						if waited > 10 or (waited > 4 and next(CoinManager.AllCoins)) then break end
+						task.wait(0.5)
+					end
+				end
+			end
+		end)
+
+		if onHover() then pcall(setHover, false) end
+		pcall(AutoFarm.SafeStop, mode == "safe")
+		PetController.Reset()
+		_G.EggPlainPause = prevPause
+		_G.GingerBusy, _G.RankTripBusy = false, false
+		Ginger.sweeping = false
+
+		if Ginger.on and Ginger.token == tok and found() then return "found" end
+		if not ok or not alive() then return "stopped" end
+		return "empty"
+	end
+
 	local function onAnnounce(text)
 		if not Ginger.on or type(text) ~= "string" then return end
 		text = text:gsub("<[^>]->", ""):gsub("%s+", " ")
@@ -3717,7 +3801,7 @@ do
 		local tok = Ginger.token
 		task.spawn(function()
 			while Ginger.on and Ginger.token == tok do
-				if not Ginger.busy then
+				if not Ginger.busy and not Ginger.sweeping then
 					Ginger.status = "Waiting for a Gingerbread Chest"
 					if Ginger.pending or findGinger() then
 						local area = Ginger.pending
@@ -3731,7 +3815,7 @@ do
 	end
 
 	function AutoFarm.GingerState()
-		if Ginger.busy or Ginger.pending or findGinger() then return "chest" end
+		if Ginger.busy or Ginger.sweeping or Ginger.pending or findGinger() then return "chest" end
 		if not next(CoinManager.AllCoins) then return "loading" end
 		return "none"
 	end
