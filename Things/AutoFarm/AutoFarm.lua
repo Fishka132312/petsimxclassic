@@ -1,4 +1,4 @@
--- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)
+-- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)ky
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -2475,7 +2475,7 @@ do
 			end)
 			pcall(function()
 				local points = computePath(root.Position, target, 1) or { { Position = target } }
-				local i, t0 = 1, os.clock()
+				local i, t0, dt = 1, os.clock(), 1 / 60
 				local checkPos, checkAt, stuck = root.Position, t0, 0
 				while alive() and onHover() and os.clock() - t0 < timeout do
 					local h, r = charParts()
@@ -2488,6 +2488,10 @@ do
 					-- smooth weaving so the path is not a ruler line, none near the target
 					local turn = left > 40 and math.noise(os.clock() * 0.6, seed) * 0.45 or 0
 					dir = delta.Magnitude > 0.1 and CFrame.Angles(0, turn, 0):VectorToWorldSpace(delta.Unit) * slow or Vector3.zero
+					-- let go early: the board coasts the rest of the way (speed * dt * 27 studs)
+					local toTarget = (target - r.Position) * Vector3.new(1, 0, 1)
+					local closing = toTarget.Magnitude > 0.1 and r.AssemblyLinearVelocity:Dot(toTarget.Unit) or 0
+					if not keep and left <= math.max(0, closing) * dt * 27 + stop * 0.5 then dir = Vector3.zero end
 					-- jump = hoverboard dash, at random moments and never right before the target
 					if os.clock() >= nextJump and (keep or left > 80) then
 						pressSpace()
@@ -2504,7 +2508,7 @@ do
 						if stuck >= 3 then break end
 						checkPos, checkAt = r.Position, os.clock()
 					end
-					RunService.Heartbeat:Wait()
+					dt = RunService.Heartbeat:Wait()
 				end
 			end)
 			RunService:UnbindFromRenderStep("PetToolsHover")
@@ -2512,6 +2516,13 @@ do
 			if h then h:Move(Vector3.zero, false) end
 		end
 		if keep or not onHover() then return end
+		-- wait until the board stops coasting, only then check the real position
+		local settleAt = os.clock()
+		while alive() and onHover() and os.clock() - settleAt < 3 do
+			local _, r = charParts()
+			if not r or (r.AssemblyLinearVelocity * Vector3.new(1, 0, 1)).Magnitude < 4 then break end
+			task.wait(0.05)
+		end
 		local h, r = charParts()
 		-- arrived on the board: 50% chance to stay on it. Not arrived: get off, MoveTo needs the board off
 		if h and flat(r.Position, target) <= stop and math.random() < 0.5 then return true end
@@ -2591,7 +2602,7 @@ do
 			hum:MoveTo(goal)
 		end
 		local ok = true
-		local t0 = os.clock()
+		local t0, dt = os.clock(), 1 / 60
 		local checkPos, checkAt = root.Position, t0
 		local jumpAt = math.random() < 0.2 and t0 + 0.2 + math.random() * 0.5 or nil
 		pcall(function()
@@ -2599,8 +2610,12 @@ do
 				local h, r = charParts()
 				if not h then break end
 				local delta = (goal - r.Position) * Vector3.new(1, 0, 1)
-				-- the dot check stops the board if it slid past the goal
-				if delta.Magnitude <= (board and 3 or 1.5) or delta:Dot(start) <= 0 then break end
+				-- board inertia (Hoverboard.lua: Velocity:Lerp(target, 0.035) per frame): coasts about speed * dt * 27 studs
+				local stopDist = 1.5
+				if board then
+					stopDist = math.max(2, (r.AssemblyLinearVelocity * Vector3.new(1, 0, 1)).Magnitude * dt * 27)
+				end
+				if delta.Magnitude <= stopDist or delta:Dot(start) <= 0 then break end
 				dir = delta.Unit * ROAM.boardSpeed
 				if jumpAt and os.clock() >= jumpAt then
 					jumpAt = nil
@@ -2613,7 +2628,7 @@ do
 					end
 					checkPos, checkAt = r.Position, os.clock()
 				end
-				RunService.Heartbeat:Wait()
+				dt = RunService.Heartbeat:Wait()
 			end
 		end)
 		if board then RunService:UnbindFromRenderStep("PetToolsHover") end
