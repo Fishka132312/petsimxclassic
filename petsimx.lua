@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops alive da
+-- Without it, re-running the GUI left old while-true loops alive ыыda
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -491,7 +491,7 @@ do
 		return "plain"
 	end
 
-	section:Toggle({
+	local gingerToggle = section:Toggle({
 		Name = "Gingerbread Farm",
 		Tooltip = "Goes to every spawned Gingerbread Chest and back. General tab: Legit Teleport = walk and send pets like a player; Safe Teleport = hide under the chest; both off = teleport straight to it",
 		Flag = "GingerFarm",
@@ -507,6 +507,130 @@ do
 			af.SetGinger(Value)
 		end
 	})
+	-- ===== SERVER HOP: нет сундука -> другой сервер =====
+	section:Toggle({
+		Name = "Server Hop (no chest)",
+		Tooltip = "If there is no Gingerbread Chest in your world for 12 sec, joins another server. Needs AutoExecute and an autoload config",
+		Flag = "GingerHop",
+		Default = false,
+		Callback = function(Value)
+			if Value and not Library.Flags["GingerFarm"] then
+				pcall(function() gingerToggle:Set(true) end)
+			end
+		end
+	})
+
+	do
+		local Http = game:GetService("HttpService")
+		local TS = game:GetService("TeleportService")
+		local NO_CHEST_WAIT = 12 -- сколько секунд подряд без сундука перед хопом
+		local REJOIN_BLOCK = 15 * 60 -- не заходить на тот же сервер столько секунд
+		local dir = Library.Folders.Directory .. "/Gingerbread"
+		local file = dir .. "/visited.json"
+
+		local function wanted()
+			if not (alive() and Library.Flags["GingerHop"] and Library.Flags["GingerFarm"]) then return false end
+			local af = _G.PetTools and _G.PetTools.AutoFarm
+			return af ~= nil and af.GingerState ~= nil and af.GingerState() ~= "chest" and not _G.RankTripBusy
+		end
+
+		local function note(text)
+			Library:Notification({ Title = "Server Hop", Description = text, Duration = 4 })
+		end
+
+		local function loadVisited()
+			local list = {}
+			pcall(function()
+				for id, at in pairs(Http:JSONDecode(readfile(file))) do
+					if os.time() - at < REJOIN_BLOCK then list[id] = at end
+				end
+			end)
+			list[game.JobId] = os.time()
+			pcall(function()
+				if not isfolder(Library.Folders.Directory) then makefolder(Library.Folders.Directory) end
+				if not isfolder(dir) then makefolder(dir) end
+				writefile(file, Http:JSONEncode(list))
+			end)
+			return list
+		end
+
+		local function getServers(cursor)
+			local url = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Desc&excludeFullGames=true&limit=100"):format(game.PlaceId)
+			if cursor then url ..= "&cursor=" .. Http:UrlEncode(cursor) end
+			local ok, data = pcall(function() return Http:JSONDecode(game:HttpGet(url)) end)
+			if ok and type(data) == "table" and data.data then return data end
+			warn("[HOP] не получил список серверов (возможно, лимит запросов)")
+		end
+
+		local function hop()
+			local visited = loadVisited()
+			local failed = false
+			local conn = TS.TeleportInitFailed:Connect(function(player, result, msg)
+				if player == LocalPlayer then
+					failed = true
+					warn("[HOP] не зашёл:", result.Name, msg)
+				end
+			end)
+			pcall(function()
+				local cursor
+				for _ = 1, 3 do
+					if not wanted() then return end
+					local list = getServers(cursor)
+					if not list then return end
+					local servers = {}
+					for _, s in ipairs(list.data) do
+						if not visited[s.id] and s.playing and s.playing < s.maxPlayers - 1 then
+							table.insert(servers, math.random(1, #servers + 1), s)
+						end
+					end
+					for _, s in ipairs(servers) do
+						if not wanted() then return end -- сундук появился или чекбокс выключили
+						failed = false
+						print("[HOP] пробую:", s.id, s.playing .. "/" .. s.maxPlayers)
+						local ok, err = pcall(function()
+							TS:TeleportToPlaceInstance(game.PlaceId, s.id, LocalPlayer)
+						end)
+						if not ok then warn("[HOP]", err) failed = true end
+						local t = os.clock()
+						while not failed and os.clock() - t < 10 do task.wait(0.5) end
+						task.wait(1)
+					end
+					cursor = list.nextPageCursor
+					if not cursor then return end
+					task.wait(2)
+				end
+			end)
+			conn:Disconnect()
+		end
+
+		task.spawn(function()
+			if not game:IsLoaded() then game.Loaded:Wait() end
+			local since, loadingSince
+			while alive() do
+				task.wait(1)
+				local ok, err = pcall(function()
+					if not wanted() then since, loadingSince = nil, nil return end
+					if _G.PetTools.AutoFarm.GingerState() == "loading" then
+						since = nil
+						loadingSince = loadingSince or os.clock()
+						if os.clock() - loadingSince < 60 then return end
+					else
+						loadingSince = nil
+					end
+					if not since then
+						since = os.clock()
+						note("No chest here, hopping in " .. NO_CHEST_WAIT .. " sec")
+					end
+					if os.clock() - since < NO_CHEST_WAIT then return end
+					hop()
+					since = nil
+					if wanted() then task.wait(20) end -- не нашли сервер: пауза и заново
+				end)
+				if not ok then warn("[HOP]", err) end
+			end
+		end)
+	end
+
 	task.spawn(function()
 		while alive() do
 			task.wait(1)
