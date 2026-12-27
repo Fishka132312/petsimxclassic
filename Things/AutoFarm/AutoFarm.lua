@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).йцуйцуйцуйцу
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).ячсясчся
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -2126,24 +2126,40 @@ do
 			warn("[World] ремоут Request World не найден")
 			return false
 		end
-		local net = Library.Network
-		pcall(function() net = require(ReplicatedStorage.Library.Client.Network) end)
-		local original = net.Invoke
-		local function direct(name, ...)
-			if name ~= "Request World" then return original(name, ...) end
-			net.Invoke = original -- сразу возвращаем настоящую функцию
-			local res = table.pack(request:InvokeServer(...))
-			warn("[World] Request World: " .. tostring(res[1]) .. " " .. tostring(res[2] or ""))
-			return table.unpack(res, 1, res.n)
+		local load = Library.WorldCmds.Load
+		local getUps = (debug and debug.getupvalues) or getupvalues
+		local setUp = (debug and debug.setupvalue) or setupvalue
+		if not (getUps and setUp) then
+			warn("[World] экзекутор не умеет менять upvalue")
+			return false
 		end
-		local swapped, swapErr = pcall(function() net.Invoke = direct end)
-		if not swapped then warn("[World] не смог подменить Invoke: " .. tostring(swapErr)) end
-		local ok, res = pcall(Library.WorldCmds.Load, world, nil, finalCF)
-		pcall(function() net.Invoke = original end)
-		if not ok then
-			warn("[World] ошибка загрузки: " .. tostring(res))
-			Library.Variables.LoadingWorld = false
+
+		-- меняем модуль Network только внутри самой функции Load, остальная игра его не видит
+		local swapped, count = {}, 0
+		local okUps, ups = pcall(getUps, load)
+		for index, value in pairs(okUps and ups or {}) do
+			local okI, invoke = pcall(function() return type(value) == "table" and value.Invoke end)
+			if okI and type(invoke) == "function" then
+				local proxy = setmetatable({
+					Invoke = function(name, ...)
+						if name ~= "Request World" then return invoke(name, ...) end
+						local res = table.pack(request:InvokeServer(...))
+						warn("[World] Request World: " .. tostring(res[1]) .. " " .. tostring(res[2] or ""))
+						return table.unpack(res, 1, res.n)
+					end,
+				}, { __index = value })
+				if pcall(setUp, load, index, proxy) then
+					swapped[index] = value
+					count += 1
+				end
+			end
 		end
+
+		warn("[World] гружу " .. world .. ", подменено модулей: " .. count)
+		local ok, res = pcall(load, world, nil, finalCF)
+		for index, value in pairs(swapped) do pcall(setUp, load, index, value) end
+		warn("[World] Load: ok=" .. tostring(ok) .. " ответ=" .. tostring(res))
+		if not ok then Library.Variables.LoadingWorld = false end
 		return ok and res and true or false
 	end
 
