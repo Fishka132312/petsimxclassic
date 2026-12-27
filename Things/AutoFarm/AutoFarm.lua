@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).da
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).уйцуйыыыыыыыыыыыыыыыыыыыыы
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -8,7 +8,7 @@
 -- Закрытие GUI: env.PetsSignal вызывает Destroy (циклы, коннекты, коробка Safe Farm, хуки становятся пассивными).
 --
 -- Как работает:
---  1. Ремоуты "Join Coin" / "Farm Coin" вызываются через helper-ы Library.Network (как это делает игра).
+--  1. Ремоуты "Join Coin" / "Farm Coin" вызываются через helper-ы Library.Network (как это делает игра).aaaaa
 --     Старый хук __namecall остаётся запасным вариантом, если ремоуты найти не удалось.
 --  2. Пропускаются монеты, которые сервер всё равно отклонит: закрытые зоны (PreventClick),
 --     ещё падающие монеты (HasLanded), монеты с Health <= 0.
@@ -3508,6 +3508,13 @@ do
 				task.wait(1)
 			end
 		end)
+	end
+
+	-- для серверхопа: "chest" = сундук есть или идёт поход, "loading" = монеты ещё не прогрузились, "none" = сундука нет
+	function AutoFarm.GingerState()
+		if Ginger.busy or Ginger.pending or findGinger() then return "chest" end
+		if not next(CoinManager.AllCoins) then return "loading" end
+		return "none"
 	end
 
 	function AutoFarm.GetGingerStatus()
