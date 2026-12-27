@@ -510,7 +510,7 @@ do
 	-- ===== SERVER HOP: no chest -> another server =====
 	section:Toggle({
 		Name = "Server Hop (no chest)",
-		Tooltip = "If there is no Gingerbread Chest in your world for 12 sec, joins another server. Needs AutoExecute and an autoload config",
+		Tooltip = "Checks every world for a Gingerbread Chest, then joins a small server if there is none. Needs AutoExecute and an autoload config",
 		Flag = "GingerHop",
 		Default = false,
 		Callback = function(Value)
@@ -523,7 +523,7 @@ do
 	do
 		local Http = game:GetService("HttpService")
 		local TS = game:GetService("TeleportService")
-		local NO_CHEST_WAIT = 12 -- seconds in a row without a chest before hopping
+		local NO_CHEST_WAIT = 6 -- seconds without a chest before checking the other worlds
 		local REJOIN_BLOCK = 15 * 60 -- do not rejoin the same server for this many seconds
 		local dir = Library.Folders.Directory .. "/Gingerbread"
 		local file = dir .. "/visited.json"
@@ -555,7 +555,7 @@ do
 		end
 
 		local function getServers(cursor)
-			local url = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Desc&excludeFullGames=true&limit=100"):format(game.PlaceId)
+			local url = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&excludeFullGames=true&limit=100"):format(game.PlaceId)
 			if cursor then url ..= "&cursor=" .. Http:UrlEncode(cursor) end
 			local ok, data = pcall(function() return Http:JSONDecode(game:HttpGet(url)) end)
 			if ok and type(data) == "table" and data.data then return data end
@@ -578,9 +578,10 @@ do
 					local servers = {}
 					for _, s in ipairs(list.data) do
 						if not visited[s.id] and s.playing and s.playing < s.maxPlayers - 1 then
-							table.insert(servers, math.random(1, #servers + 1), s)
+							table.insert(servers, s)
 						end
 					end
+					table.sort(servers, function(x, y) return x.playing < y.playing end)
 					for _, s in ipairs(servers) do
 						if not wanted() then return end -- a chest appeared or the checkbox was turned off
 						failed = false
@@ -600,6 +601,14 @@ do
 			conn:Disconnect()
 		end
 
+		-- test: checks all worlds without hopping (Gingerbread Farm must be on)
+		_G.GingerSweepTest = function()
+			local af = _G.PetTools and _G.PetTools.AutoFarm
+			local result = af and af.GingerSweep and af.GingerSweep() or "AutoFarm.lua is outdated"
+			note("Sweep result: " .. result)
+			return result
+		end
+
 		task.spawn(function()
 			if not game:IsLoaded() then game.Loaded:Wait() end
 			local since, loadingSince
@@ -616,11 +625,23 @@ do
 					end
 					if not since then
 						since = os.clock()
-						note("No chest here, hopping in " .. NO_CHEST_WAIT .. " sec")
+						note("No chest here, checking all worlds in " .. NO_CHEST_WAIT .. " sec")
 					end
 					if os.clock() - since < NO_CHEST_WAIT then return end
-					hop()
+					local af = _G.PetTools.AutoFarm
+					if not af.GingerSweep then
+						note("AutoFarm.lua is outdated, update it on GitHub")
+						since = nil
+						task.wait(20)
+						return
+					end
+					local result = af.GingerSweep(function()
+						return alive() and Library.Flags["GingerHop"] and Library.Flags["GingerFarm"]
+					end)
 					since = nil
+					if result ~= "empty" then return end
+					note("No chest in any world, hopping")
+					hop()
 					if wanted() then task.wait(20) end -- no server found: pause and retry
 				end)
 				if not ok then end
