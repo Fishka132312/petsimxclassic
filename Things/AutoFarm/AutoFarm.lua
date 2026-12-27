@@ -1,4 +1,4 @@
--- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)da
+-- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -2233,6 +2233,8 @@ do
 		controls = require(LocalPlayer.PlayerScripts:WaitForChild("PlayerModule", 5)):GetControls()
 	end)
 
+	local scriptJumpUntil = 0
+
 	local function userIsMoving()
 		if controls then
 			local ok, v = pcall(controls.GetMoveVector, controls)
@@ -2241,7 +2243,8 @@ do
 		if UserInputService:GetFocusedTextBox() then return false end
 		for _, key in ipairs({ Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D,
 			Enum.KeyCode.Up, Enum.KeyCode.Down, Enum.KeyCode.Space }) do
-			if UserInputService:IsKeyDown(key) then return true end
+			local scripted = key == Enum.KeyCode.Space and os.clock() < scriptJumpUntil
+			if not scripted and UserInputService:IsKeyDown(key) then return true end
 		end
 		return false
 	end
@@ -2437,11 +2440,24 @@ do
 
 	-- On the board PlatformStand is true, so MoveTo does nothing: the game moves the character by Humanoid.MoveDirection.
 	-- Humanoid:Move is applied after the control module (it resets the direction every frame).
-	local function rideTo(target, stop, timeout, alive)
+	-- a real Space press, the same input a player gives (setting Humanoid.Jump alone did not work on the board)
+	local function pressSpace()
+		if UserInputService:GetFocusedTextBox() then return end
+		scriptJumpUntil = os.clock() + 0.4
+		task.spawn(function()
+			local VIM = game:GetService("VirtualInputManager")
+			pcall(VIM.SendKeyEvent, VIM, true, Enum.KeyCode.Space, false, game)
+			task.wait(0.2)
+			pcall(VIM.SendKeyEvent, VIM, false, Enum.KeyCode.Space, false, game)
+		end)
+	end
+
+	-- keep = roaming: no braking, stay on the board at the end
+	local function rideTo(target, stop, timeout, alive, keep)
 		local hum, root = charParts()
 		if not hum then return end
 		stop = math.max(stop, 6)
-		local far = CONFIG.LegitHoverboard and flat(root.Position, target) > 60
+		local far = CONFIG.LegitHoverboard and (keep or onHover() or flat(root.Position, target) > 60)
 		if far then
 			local okS, board = pcall(function() return Library.Save.Get().EquippedHoverboard end)
 			far = okS and board ~= nil and board ~= "" and setHover(true)
@@ -2468,12 +2484,13 @@ do
 					local goal = i < #points and points[i].Position or target
 					local delta = (goal - r.Position) * Vector3.new(1, 0, 1)
 					local left = flat(r.Position, target)
-					local slow = math.clamp(left / 70, 0.15, 1) -- brake before the target
+					local slow = keep and 1 or math.clamp(left / 70, 0.15, 1) -- brake before the target
 					-- smooth weaving so the path is not a ruler line, none near the target
 					local turn = left > 40 and math.noise(os.clock() * 0.6, seed) * 0.45 or 0
 					dir = delta.Magnitude > 0.1 and CFrame.Angles(0, turn, 0):VectorToWorldSpace(delta.Unit) * slow or Vector3.zero
 					-- jump = hoverboard dash, at random moments and never right before the target
-					if os.clock() >= nextJump and left > 80 then
+					if os.clock() >= nextJump and (keep or left > 80) then
+						pressSpace()
 						jumpUntil = os.clock() + 0.15
 						nextJump = os.clock() + 1.3 + math.random() * 2.5
 					end
@@ -2495,7 +2512,7 @@ do
 			if h then h:Move(Vector3.zero, false) end
 		end
 		-- the last studs are always walked, MoveTo needs the board off
-		if onHover() then setHover(false) end
+		if not keep and onHover() then setHover(false) end
 	end
 
 	-- human-like idling while waiting: a jump or a few steps around the spot, from time to time
@@ -2519,6 +2536,30 @@ do
 		if delta.Magnitude < 1 or freeDistance(hum, root, delta.Unit, delta.Magnitude) < delta.Magnitude then return end
 		hum:MoveTo(goal)
 		if math.random() < 0.25 then jump(hum) end
+	end
+
+	-- ride around the whole location (between random coin spots) until wanted() turns false
+	local function roam(area, wanted)
+		if userIsMoving() then
+			task.wait(3)
+			return
+		end
+		local _, root = charParts()
+		if not root then return end
+		local spots = {}
+		for coin in pairs(CoinManager.AllCoins) do
+			local pos = coin.Parent and coinLocation(coin) == area and getPos(coin)
+			if pos and flat(root.Position, pos) > 40 then spots[#spots + 1] = pos end
+		end
+		if CONFIG.LegitHoverboard and #spots > 0 then
+			rideTo(spots[math.random(#spots)], 15, 12, function()
+				return wanted() and not userIsMoving()
+			end, true)
+		end
+		if not onHover() then
+			fidget()
+			task.wait(0.5)
+		end
 	end
 
 	local function walkTo(target, stop, timeout, alive)
@@ -3377,6 +3418,7 @@ do
 		_G.EggPlainPause = true
 
 		local home, moved, hideBack = nil, false, false
+		local roamed = false
 		local mode = _G.GingerMode and _G.GingerMode() or "plain"
 		local ok, err = pcall(function()
 			local _, root = charParts()
@@ -3413,8 +3455,13 @@ do
 				while alive() and not chest and os.clock() - w0 < 60 do
 					chest = findGinger()
 					if not chest then
-						if mode == "legit" then fidget() end
-						task.wait(0.5)
+						if mode == "legit" then
+							roamed = true
+							roam(area, function() return alive() and not findGinger() and os.clock() - w0 < 60 end)
+							task.wait(0.1)
+						else
+							task.wait(0.5)
+						end
 					end
 				end
 			end
@@ -3435,7 +3482,7 @@ do
 				if mode == "legit" then
 					-- send the pets right away, the character walks at the same time
 					task.spawn(attack)
-					if r and (r.Position - pos).Magnitude > 80 then
+					if not roamed and r and (r.Position - pos).Magnitude > 80 then
 						teleportToArea(coinArea, walking)
 					end
 					if walking() then
@@ -3461,6 +3508,7 @@ do
 			end
 		end)
 		Ginger.target = nil
+		if onHover() then pcall(setHover, false) end
 		pcall(AutoFarm.SafeStop, mode == "safe")
 
 		if moved and home and home.area and env.__PetToolsRun == RUN_ID then
