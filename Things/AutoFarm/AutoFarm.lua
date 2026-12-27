@@ -1,4 +1,4 @@
--- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)
+-- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)22
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -2511,8 +2511,11 @@ do
 			local h = charParts()
 			if h then h:Move(Vector3.zero, false) end
 		end
-		-- the last studs are always walked, MoveTo needs the board off
-		if not keep and onHover() then setHover(false) end
+		if keep or not onHover() then return end
+		local h, r = charParts()
+		-- arrived on the board: 50% chance to stay on it. Not arrived: get off, MoveTo needs the board off
+		if h and flat(r.Position, target) <= stop and math.random() < 0.5 then return true end
+		setHover(false)
 	end
 
 	-- human-like idling while waiting: a jump or a few steps around the spot, from time to time
@@ -2538,7 +2541,7 @@ do
 		if math.random() < 0.25 then jump(hum) end
 	end
 
-	-- ride around the whole location (between random coin spots) until wanted() turns false
+	-- waiting like a normal player: stand for a while, a few steps or a jump, sometimes a short ride nearby
 	local function roam(area, wanted)
 		if userIsMoving() then
 			task.wait(3)
@@ -2546,19 +2549,31 @@ do
 		end
 		local _, root = charParts()
 		if not root then return end
-		local spots = {}
-		for coin in pairs(CoinManager.AllCoins) do
-			local pos = coin.Parent and coinLocation(coin) == area and getPos(coin)
-			if pos and flat(root.Position, pos) > 40 then spots[#spots + 1] = pos end
+		local roll = math.random()
+		if roll < 0.35 and CONFIG.LegitHoverboard then
+			local spots = {}
+			for coin in pairs(CoinManager.AllCoins) do
+				local pos = coin.Parent and coinLocation(coin) == area and getPos(coin)
+				local d = pos and flat(root.Position, pos)
+				if d and d > 25 and d < 90 then spots[#spots + 1] = pos end
+			end
+			if #spots > 0 then
+				rideTo(spots[math.random(#spots)], 12, 8, function()
+					return wanted() and not userIsMoving()
+				end, true)
+			end
+		elseif roll < 0.55 and onHover() then
+			setHover(false)
 		end
-		if CONFIG.LegitHoverboard and #spots > 0 then
-			rideTo(spots[math.random(#spots)], 15, 12, function()
-				return wanted() and not userIsMoving()
-			end, true)
-		end
-		if not onHover() then
-			fidget()
-			task.wait(0.5)
+		-- pause before the next action
+		local untilT = os.clock() + 2 + math.random() * 5
+		while wanted() and os.clock() < untilT do
+			if onHover() then
+				if math.random() < 0.04 then pressSpace() end
+			else
+				fidget()
+			end
+			task.wait(0.25)
 		end
 	end
 
@@ -2582,7 +2597,7 @@ do
 			return callerAlive()
 		end
 
-		rideTo(target, stop, timeout, alive)
+		if rideTo(target, stop, timeout, alive) then return true end
 
 		local t0 = os.clock()
 		local noPath, lastRing = 0, -1e9
