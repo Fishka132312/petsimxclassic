@@ -1,7 +1,7 @@
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))()
 local CheatName = "Evade"
 
--- ===== RUN TOKEN =====
+-- ===== RUN TOKEN =====  lol
 -- Without it, re-running the GUI left old while-true loops alive privet
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
@@ -507,7 +507,7 @@ do
 			af.SetGinger(Value)
 		end
 	})
-	-- ===== SERVER HOP: нет сундука -> другой сервер =====
+	-- ===== SERVER HOP: no chest -> another server =====
 	section:Toggle({
 		Name = "Server Hop (no chest)",
 		Tooltip = "If there is no Gingerbread Chest in your world for 12 sec, joins another server. Needs AutoExecute and an autoload config",
@@ -523,8 +523,8 @@ do
 	do
 		local Http = game:GetService("HttpService")
 		local TS = game:GetService("TeleportService")
-		local NO_CHEST_WAIT = 12 -- сколько секунд подряд без сундука перед хопом
-		local REJOIN_BLOCK = 15 * 60 -- не заходить на тот же сервер столько секунд
+		local NO_CHEST_WAIT = 12 -- seconds in a row without a chest before hopping
+		local REJOIN_BLOCK = 15 * 60 -- do not rejoin the same server for this many seconds
 		local dir = Library.Folders.Directory .. "/Gingerbread"
 		local file = dir .. "/visited.json"
 
@@ -582,7 +582,7 @@ do
 						end
 					end
 					for _, s in ipairs(servers) do
-						if not wanted() then return end -- сундук появился или чекбокс выключили
+						if not wanted() then return end -- a chest appeared or the checkbox was turned off
 						failed = false
 						local ok, err = pcall(function()
 							TS:TeleportToPlaceInstance(game.PlaceId, s.id, LocalPlayer)
@@ -621,7 +621,7 @@ do
 					if os.clock() - since < NO_CHEST_WAIT then return end
 					hop()
 					since = nil
-					if wanted() then task.wait(20) end -- не нашли сервер: пауза и заново
+					if wanted() then task.wait(20) end -- no server found: pause and retry
 				end)
 				if not ok then end
 			end
@@ -1667,6 +1667,18 @@ local SafeTeleportToggle = TeleportSection:Toggle({
 	Default = false,
 	Callback = function(Value)
 		_G.SafeTeleport = Value and true or false
+		-- lift the player up before any safe box is removed, otherwise he falls under the map
+		if not Value then
+			local et, tools = _G.EggTools, _G.PetTools
+			local char = LocalPlayer.Character
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+			if root and et and et.SafeTP and et.SafeTP.standing and et.SafeTP.standing(root.Position) then
+				root.CFrame = root.CFrame + Vector3.new(0, et.SafeTP.DEPTH, 0)
+				root.AssemblyLinearVelocity = Vector3.zero
+				if et.SafeTP.clear then pcall(et.SafeTP.clear) end
+			end
+			if tools and tools.AutoFarm and tools.AutoFarm.SafeLift then pcall(tools.AutoFarm.SafeLift) end
+		end
 		if Value and not tpSwitching and LegitTeleportToggle and Library.Flags["LegitTeleport"] then
 			tpSwitching = true
 			pcall(function() LegitTeleportToggle:Set(false) end)
