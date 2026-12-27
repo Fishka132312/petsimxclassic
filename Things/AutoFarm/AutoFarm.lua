@@ -1,4 +1,4 @@
--- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)ky
+-- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)kyлн
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -3658,7 +3658,7 @@ do
 			if conn then conn:Disconnect() end
 			if back and mode == "legit" then
 				AutoFarm.NewCommand() -- the cannon flight must not count as manual movement
-				walkTo(home.cf.Position, 3, 120, yes)
+				walkTo(home.cf.Position, 10, 120, yes)
 			elseif back then
 				placeAt(homeCF())
 				task.wait(0.3)
