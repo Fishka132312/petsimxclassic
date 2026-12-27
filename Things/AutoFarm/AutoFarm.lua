@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).уйцуйыыыыыыыыыыыыыыыыыыыыы
+-- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).da
 -- Управляется GUI (petsimx.lua) через глобальный объект PetTools (поля: AutoFarm, CoinManager, PetController, Config, GetPetCount, Destroy).
 --   AutoFarm.Start(locations) / Stop() / Restart() / SetLocation(...) / SetMode(mode) / SafeStart(locations) / SafeStop()
 --   AutoFarm.SetCoinTypes({ "Small Chests", "Diamonds", ... })  -- какие группы монет ломать (пусто/nil = все)
@@ -8,7 +8,7 @@
 -- Закрытие GUI: env.PetsSignal вызывает Destroy (циклы, коннекты, коробка Safe Farm, хуки становятся пассивными).
 --
 -- Как работает:
---  1. Ремоуты "Join Coin" / "Farm Coin" вызываются через helper-ы Library.Network (как это делает игра).aaaaa
+--  1. Ремоуты "Join Coin" / "Farm Coin" вызываются через helper-ы Library.Network (как это делает игра).
 --     Старый хук __namecall остаётся запасным вариантом, если ремоуты найти не удалось.
 --  2. Пропускаются монеты, которые сервер всё равно отклонит: закрытые зоны (PreventClick),
 --     ещё падающие монеты (HasLanded), монеты с Health <= 0.
@@ -2179,7 +2179,7 @@ do
 		return true
 	end
 
-	local function teleportToArea(area, alive)
+	local function teleportByPad(area, alive)
 		if not (Library and area and Library.Directory and Library.Directory.Areas) then return false, "no library" end
 		if not areaUsable(area) then return false, "area not available" end
 		local lastErr = "unknown"
@@ -2218,6 +2218,75 @@ do
 			end
 		end
 		return best
+	end
+
+	-- ===== миры без телепорта (Christmas Event): туда ведёт пушка на спавне =====
+	-- пушка называется так же, как мир; по касанию игра сама стреляет и грузит мир
+	local function cannonArea(world)
+		local WC = Library.WorldCmds
+		for name, a in pairs(Library.Directory.Areas) do
+			if a.world == world and Library.Directory.Worlds[world] then
+				local ok, res = pcall(function()
+					return WC.HasAccess(world) and WC.HasArea(name) and not WC.HasTeleport(name)
+				end)
+				if ok and res then return name end
+			end
+		end
+		return nil
+	end
+
+	local function goByCannon(world, alive)
+		local WC = Library.WorldCmds
+		local function arrived() return WC.Get() == world and not Library.Variables.UsingCannon end
+		if arrived() then return true end
+		if WC.Get() ~= "Spawn" then
+			local pad = firstArea("Spawn")
+			if not pad then return false, "no teleport to Spawn" end
+			local ok, why = teleportByPad(pad, alive)
+			if not ok then return false, why end
+		end
+		for _ = 1, 3 do
+			local t0 = os.clock()
+			while alive() and not canAct() and os.clock() - t0 < 20 do task.wait(0.1) end
+			if not alive() then return false, "stopped" end
+			local okM, map = pcall(WC.GetMap)
+			local folder = okM and typeof(map) == "Instance" and map:WaitForChild("Cannons", 10)
+			local cannon = folder and folder:WaitForChild(world, 10)
+			if not cannon then return false, "cannon not found" end
+			local _, root = charParts()
+			if not root then return false, "character not ready" end
+			-- сначала встаём рядом, чтобы сервер увидел нас у пушки, потом касаемся её
+			root.Parent:PivotTo(cannon.CFrame + Vector3.new(0, cannon.Size.Y / 2 + 4, 0))
+			root.AssemblyLinearVelocity = Vector3.zero
+			task.wait(0.5)
+			root.Parent:PivotTo(cannon.CFrame)
+			if firetouchinterest then
+				pcall(firetouchinterest, root, cannon, 0)
+				task.wait()
+				pcall(firetouchinterest, root, cannon, 1)
+			end
+			local t1 = os.clock()
+			while not (Library.Variables.UsingCannon or WC.Get() == world) and os.clock() - t1 < 6 do task.wait(0.1) end
+			if Library.Variables.UsingCannon or WC.Get() == world then
+				local t2 = os.clock()
+				while not arrived() and os.clock() - t2 < 30 do task.wait(0.1) end
+				if arrived() then return true end
+				return false, "cannon did not finish"
+			end
+			warn("[Cannon] пушка не сработала, пробую ещё раз")
+			local _, r = charParts()
+			if r then r.Parent:PivotTo(cannon.CFrame + Vector3.new(0, 25, 0)) end
+			task.wait(1)
+		end
+		return false, "cannon did not fire"
+	end
+
+	local function teleportToArea(area, alive)
+		local a = area and Library and Library.Directory and Library.Directory.Areas and Library.Directory.Areas[area]
+		if a and not areaUsable(area) and cannonArea(a.world) then
+			return goByCannon(a.world, alive)
+		end
+		return teleportByPad(area, alive)
 	end
 
 	-- ===== walking =====
@@ -3354,7 +3423,7 @@ do
 			end
 			hideBack = mode == "safe" and (under or AutoFarm.Enabled or (eggs and eggs.AutoOpen.Enabled) or false)
 			local world = Library.WorldCmds.Get()
-			home = { world = world, area = nearestPadArea() or firstArea(world), cf = cf }
+			home = { world = world, area = nearestPadArea() or firstArea(world) or cannonArea(world), cf = cf }
 
 			task.wait(0.5) -- let the egg loop of the GUI stop
 			pcall(AutoFarm.SafeStop, mode ~= "legit")
