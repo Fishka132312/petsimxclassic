@@ -1,4 +1,4 @@
--- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)
+-- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)dadada
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -45,6 +45,7 @@ local CONFIG = {
 
 	-- Legit egg trip (AutoFarm.SetLegitEgg): teleporter to the first farm location -> farm LegitEggFarmTime -> teleporter to the first location of the egg's world
 	-- -> walk -> open eggs for LegitEggOpenTime (or until the balance is spent) -> teleporter back to the first farm location
+	LegitHoverboard       = true, -- ride the equipped hoverboard on long legit walks
 	LegitEggFarmTime      = 300,  -- sec of farming between egg trips (GUI: 1 min .. 1 h)
 	LegitEggUntilBroke    = false, -- true: ignore LegitEggOpenTime, open until the balance is spent
 	LegitEggOpenTime      = 300,  -- max sec spent opening eggs per trip (GUI: 1 min .. 10 h)
@@ -2413,6 +2414,77 @@ do
 		return true
 	end
 
+	local function onHover()
+		return Library.Variables.UsingHoverboard and true or false
+	end
+
+	local function setHover(on)
+		if onHover() == on then return true end
+		local ok, button = pcall(function() return Library.GUI.Main.Tools.Hoverboard end)
+		if ok and button and firesignal then
+			pcall(firesignal, button.Activated)
+		end
+		local t0 = os.clock()
+		while onHover() ~= on and os.clock() - t0 < 1 do task.wait(0.05) end
+		if onHover() ~= on and getsenv then
+			pcall(function()
+				getsenv(LocalPlayer.PlayerScripts.Scripts.Game.Hoverboard).Toggle()
+			end)
+		end
+		task.wait(0.3)
+		return onHover() == on
+	end
+
+	-- On the board PlatformStand is true, so MoveTo does nothing: the game moves the character by Humanoid.MoveDirection.
+	-- Humanoid:Move is applied after the control module (it resets the direction every frame).
+	local function rideTo(target, stop, timeout, alive)
+		local hum, root = charParts()
+		if not hum then return end
+		stop = math.max(stop, 25)
+		local far = CONFIG.LegitHoverboard and flat(root.Position, target) > 60
+		if far then
+			local okS, board = pcall(function() return Library.Save.Get().EquippedHoverboard end)
+			far = okS and board ~= nil and board ~= "" and setHover(true)
+		end
+		if far then
+			local dir = Vector3.zero
+			RunService:BindToRenderStep("PetToolsHover", Enum.RenderPriority.Character.Value, function()
+				local h = charParts()
+				if h then h:Move(dir, false) end
+			end)
+			pcall(function()
+				local points = computePath(root.Position, target, 1) or { { Position = target } }
+				local i, t0 = 1, os.clock()
+				local checkPos, checkAt, stuck = root.Position, t0, 0
+				while alive() and onHover() and os.clock() - t0 < timeout do
+					local h, r = charParts()
+					if not h or flat(r.Position, target) <= stop then break end
+					while i < #points and flat(r.Position, points[i].Position) <= 10 do i += 1 end
+					local goal = i < #points and points[i].Position or target
+					local delta = (goal - r.Position) * Vector3.new(1, 0, 1)
+					local slow = flat(r.Position, target) < 50 and 0.45 or 1
+					dir = delta.Magnitude > 0.1 and delta.Unit * slow or Vector3.zero
+					if os.clock() - checkAt > 1.5 then
+						if flat(r.Position, checkPos) < 8 then
+							stuck += 1
+							jump(h)
+						else
+							stuck = 0
+						end
+						if stuck >= 3 then break end
+						checkPos, checkAt = r.Position, os.clock()
+					end
+					RunService.Heartbeat:Wait()
+				end
+			end)
+			RunService:UnbindFromRenderStep("PetToolsHover")
+			local h = charParts()
+			if h then h:Move(Vector3.zero, false) end
+		end
+		-- the last studs are always walked, MoveTo needs the board off
+		if onHover() then setHover(false) end
+	end
+
 	local function walkTo(target, stop, timeout, alive)
 		if AutoFarm.WalkAborted(walk.epoch) then return false end
 		local myEpoch, callerAlive = walk.epoch, alive
@@ -2422,7 +2494,7 @@ do
 			local hum, root = charParts()
 			if root then
 				local now = os.clock()
-				if userIsMoving() or (lastPos and (root.Position - lastPos).Magnitude > 60 + hum.WalkSpeed * (now - lastAt)) then
+				if userIsMoving() or (lastPos and (root.Position - lastPos).Magnitude > 60 + math.max(hum.WalkSpeed, onHover() and 150 or 0) * (now - lastAt)) then
 					walk.epoch += 1
 					walk.blockedUntil = now + USER_PAUSE
 					stopWalking()
@@ -2432,6 +2504,8 @@ do
 			end
 			return callerAlive()
 		end
+
+		rideTo(target, stop, timeout, alive)
 
 		local t0 = os.clock()
 		local noPath, lastRing = 0, -1e9
