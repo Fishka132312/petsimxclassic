@@ -6,7 +6,7 @@
 -- Counting ALWAYS runs from script start. The flag only shows/hides the GUI:
 --   _G.StatsFarm = true   -> copies visible
 --   _G.StatsFarm = false  -> copies removed, counting continues
--- If _G.StatsFarm is nil at start, it is set to true.
+-- If _G.StatsFarm is nil at start, it is set to false.
 --
 -- Re-run: env.__FarmStats.Destroy() kills the previous instance (RUN_ID prevents overlapping runs).
 -- env.PetsSignal.OnClose also calls Destroy (counting stops, copies removed).
@@ -26,7 +26,7 @@ end
 local RUN_ID = (env.__FarmStatsRun or 0) + 1
 env.__FarmStatsRun = RUN_ID
 if _G[FLAG] == nil then
-	_G[FLAG] = true
+	_G[FLAG] = false
 end
 
 local function enabled()
