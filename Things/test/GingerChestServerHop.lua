@@ -1,4 +1,4 @@
--- Gingerbread Farm standalone (Pet Simulator X): check every world -> break the chest with pets -> hop to a small server.
+-- Gingerbread Farm standalone (Pet Simulator X): check every world -> break the chest with pets -> hop to a small server.dqwqe
 -- Put it into the executor autoexec folder; no GUI or AutoFarm.lua needed. _G.GingerSolo = false stops it.
 local CONFIG = {
 	ServerWait = 3,      -- seconds to wait for a chest in a freshly joined server
@@ -7,6 +7,8 @@ local CONFIG = {
 	StallTimeout = 90,   -- give up if chest HP does not change for this long
 	RejoinBlock = 15 * 60,
 	Folder = "GingerSolo",
+	IdAttr = "ID",
+	OwnerAttr = "Owner",
 }
 
 if not game:IsLoaded() then game.Loaded:Wait() end
