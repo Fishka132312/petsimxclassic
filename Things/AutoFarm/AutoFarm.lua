@@ -1,4 +1,4 @@
--- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)
+-- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)вф
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -3728,17 +3728,35 @@ do
 			for i, w in ipairs(worlds) do
 				if not alive() or found() then return end
 				Ginger.status = string.format("Checking world %s (%d/%d)", tostring(w.world), i, #worlds)
-				pcall(AutoFarm.SafeStop, mode == "safe")
-				AutoFarm.NewCommand()
-				local conn = mode == "safe" and sinkOnArrival(w.area, function(pad) hideUnder(pad.Position, w.area) end)
-				local okT, arrived = pcall(teleportToArea, w.area, alive)
-				if conn then conn:Disconnect() end
-				if okT and arrived then
+				-- coins that existed before the teleport belong to the previous world
+				local old = {}
+				for coin in pairs(CoinManager.AllCoins) do old[coin] = true end
+
+				local arrived = false
+				for _ = 1, 2 do
+					pcall(AutoFarm.SafeStop, mode == "safe")
+					AutoFarm.NewCommand()
+					local conn = mode == "safe" and sinkOnArrival(w.area, function(pad) hideUnder(pad.Position, w.area) end)
+					local okT, res = pcall(teleportToArea, w.area, alive)
+					if conn then conn:Disconnect() end
+					arrived = okT and res == true
+					if arrived or not alive() then break end
+					task.wait(1)
+				end
+
+				if arrived then
 					table.insert(_G.GingerSweepWorlds, tostring(w.world))
+					-- loaded = new coins appeared and their peak count did not grow for SETTLE seconds
+					local SETTLE, MAX_WAIT = 1.5, 15
 					local w0 = os.clock()
-					while alive() and not found() do
-						local waited = os.clock() - w0
-						if waited > 6 or (waited > 2 and next(CoinManager.AllCoins)) then break end
+					local peak, grewAt = 0, w0
+					while alive() and not found() and os.clock() - w0 < MAX_WAIT do
+						local count = 0
+						for coin in pairs(CoinManager.AllCoins) do
+							if not old[coin] then count += 1 end
+						end
+						if count > peak then peak, grewAt = count, os.clock() end
+						if peak > 0 and os.clock() - grewAt >= SETTLE then break end
 						task.wait(0.2)
 					end
 				end
