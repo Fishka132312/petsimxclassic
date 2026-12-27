@@ -1,4 +1,4 @@
--- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)22
+-- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -2541,40 +2541,137 @@ do
 		if math.random() < 0.25 then jump(hum) end
 	end
 
-	-- waiting like a normal player: stand for a while, a few steps or a jump, sometimes a short ride nearby
-	local function roam(area, wanted)
+	-- waiting for a chest: short, calm back and forth around the arrival point (spot), never far from it
+	local ROAM = { dist = 12, leash = 25, boardSpeed = 0.25, boardChance = 0.15 }
+
+	-- how far one can go from the point in this direction: stops before walls and ledges
+	function ROAM.reach(hum, root, dir)
+		local free = math.min(ROAM.dist, freeDistance(hum, root, dir, ROAM.dist + 4) - 4)
+		local params = rayParams()
+		local feet = root.Position.Y - (hum.HipHeight + root.Size.Y / 2)
+		local good = 0
+		for d = 2, free, 2 do
+			local p = root.Position + dir * d
+			local hit = Workspace:Raycast(Vector3.new(p.X, feet + 3, p.Z), Vector3.new(0, -7, 0), params)
+			if not hit then break end
+			good = d
+		end
+		return good
+	end
+
+	function ROAM.newSpot(hum, root)
+		local look = root.CFrame.LookVector * Vector3.new(1, 0, 1)
+		look = look.Magnitude > 0.1 and look.Unit or Vector3.new(0, 0, 1)
+		local best, bestScore
+		for _, deg in ipairs({ 0, 45, -45, 90 }) do
+			local axis = CFrame.Angles(0, math.rad(deg), 0):VectorToWorldSpace(look)
+			local front, back = ROAM.reach(hum, root, axis), ROAM.reach(hum, root, -axis)
+			local score = math.min(front, back) * 2 + math.max(front, back)
+			if not bestScore or score > bestScore + 3 then
+				best, bestScore = { pos = root.Position, axis = axis, reach = { [1] = front, [-1] = back }, side = 1 }, score
+			end
+		end
+		return best
+	end
+
+	-- one smooth move to the goal, on foot or on the board; false = blocked
+	function ROAM.go(goal, wanted)
+		local hum, root = charParts()
+		if not hum then return true end
+		local start = (goal - root.Position) * Vector3.new(1, 0, 1)
+		if start.Magnitude < 1 then return true end
+		local board = onHover()
+		local dir = start.Unit * ROAM.boardSpeed
+		if board then
+			RunService:BindToRenderStep("PetToolsHover", Enum.RenderPriority.Character.Value, function()
+				local h = charParts()
+				if h then h:Move(dir, false) end
+			end)
+		else
+			hum:MoveTo(goal)
+		end
+		local ok = true
+		local t0 = os.clock()
+		local checkPos, checkAt = root.Position, t0
+		local jumpAt = math.random() < 0.2 and t0 + 0.2 + math.random() * 0.5 or nil
+		pcall(function()
+			while wanted() and not userIsMoving() and os.clock() - t0 < 3 do
+				local h, r = charParts()
+				if not h then break end
+				local delta = (goal - r.Position) * Vector3.new(1, 0, 1)
+				-- the dot check stops the board if it slid past the goal
+				if delta.Magnitude <= (board and 3 or 1.5) or delta:Dot(start) <= 0 then break end
+				dir = delta.Unit * ROAM.boardSpeed
+				if jumpAt and os.clock() >= jumpAt then
+					jumpAt = nil
+					if board then pressSpace() else jump(h) end
+				end
+				if os.clock() - checkAt > 0.5 then
+					if flat(r.Position, checkPos) < 0.7 then
+						ok = false
+						break
+					end
+					checkPos, checkAt = r.Position, os.clock()
+				end
+				RunService.Heartbeat:Wait()
+			end
+		end)
+		if board then RunService:UnbindFromRenderStep("PetToolsHover") end
+		local h, r = charParts()
+		if h then
+			if board then h:Move(Vector3.zero, false) else h:MoveTo(r.Position) end
+		end
+		return ok
+	end
+
+	local function roam(spot, wanted)
 		if userIsMoving() then
 			task.wait(3)
-			return
+			return spot
 		end
-		local _, root = charParts()
-		if not root then return end
-		local roll = math.random()
-		if roll < 0.35 and CONFIG.LegitHoverboard then
-			local spots = {}
-			for coin in pairs(CoinManager.AllCoins) do
-				local pos = coin.Parent and coinLocation(coin) == area and getPos(coin)
-				local d = pos and flat(root.Position, pos)
-				if d and d > 25 and d < 90 then spots[#spots + 1] = pos end
-			end
-			if #spots > 0 then
-				rideTo(spots[math.random(#spots)], 12, 8, function()
-					return wanted() and not userIsMoving()
-				end, true)
-			end
-		elseif roll < 0.55 and onHover() then
-			setHover(false)
+		local hum, root = charParts()
+		if not hum then return spot end
+		-- first call, or the character was moved somewhere else
+		if not spot or flat(root.Position, spot.pos) > 80 then
+			task.wait(0.5 + math.random())
+			hum, root = charParts()
+			if not hum then return spot end
+			spot = ROAM.newSpot(hum, root)
 		end
-		-- pause before the next action
-		local untilT = os.clock() + 2 + math.random() * 5
-		while wanted() and os.clock() < untilT do
+
+		if CONFIG.LegitHoverboard and math.random() < ROAM.boardChance then
 			if onHover() then
-				if math.random() < 0.04 then pressSpace() end
+				setHover(false)
 			else
-				fidget()
+				local okS, board = pcall(function() return Library.Save.Get().EquippedHoverboard end)
+				if okS and board ~= nil and board ~= "" then setHover(true) end
 			end
-			task.wait(0.25)
 		end
+
+		hum, root = charParts()
+		if not hum then return spot end
+		if flat(root.Position, spot.pos) > ROAM.leash then
+			-- drifted too far (board inertia): get off and walk back
+			if onHover() then setHover(false) end
+			ROAM.go(spot.pos, wanted)
+		elseif math.random() < 0.15 then
+			if onHover() then pressSpace() else jump(hum) end
+		else
+			local side = spot.side
+			local dist = spot.reach[side] * (0.5 + math.random() * 0.5)
+			if dist >= 3 then
+				if not ROAM.go(spot.pos + spot.axis * side * dist, wanted) then
+					spot.reach[side] = spot.reach[side] * 0.5
+				end
+			end
+			spot.side = -side
+		end
+
+		local untilT = os.clock() + 1.5 + math.random() * 3
+		while wanted() and os.clock() < untilT do
+			task.wait(0.2)
+		end
+		return spot
 	end
 
 	local function walkTo(target, stop, timeout, alive)
@@ -3467,12 +3564,13 @@ do
 				local pad = mode == "safe" and not findGinger() and padOf(area)
 				if pad then hideUnder(pad.Position, area) end
 				local w0 = os.clock()
+				local spot = nil
 				while alive() and not chest and os.clock() - w0 < 20 do
 					chest = findGinger()
 					if not chest then
 						if mode == "legit" then
 							roamed = true
-							roam(area, function() return alive() and not findGinger() and os.clock() - w0 < 20 end)
+							spot = roam(spot, function() return alive() and not findGinger() and os.clock() - w0 < 20 end)
 							task.wait(0.1)
 						else
 							task.wait(0.5)
