@@ -525,13 +525,38 @@ do
 	})
 	section:Slider({
 		Name = "Pause when faster by",
-		Tooltip = "If you farm this much faster than everyone in the top 100: stops chests and server hop, teleports to the egg selected in the Eggs tab (keep Auto Open Eggs on). Resumes when your speed drops to the fastest player. 0 = never pause",
+		Tooltip = "If you farm this much faster than everyone in the top 100: stops chests and server hop, does what is checked below (eggs or AutoFarm). Resumes when your speed drops to the fastest player. 0 = never pause",
 		Flag = "GingerPauseLimit",
 		Min = 0,
 		Max = 50,
 		Default = 10,
 		Decimals = 1,
 		Suffix = "%"
+	})
+
+	-- what to do while paused: only one of the two can be checked
+	local pauseEggsToggle, pauseFarmToggle
+	pauseEggsToggle = section:Toggle({
+		Name = "While paused: open eggs",
+		Tooltip = "Teleports to the egg selected in the Eggs tab. Keep Auto Open Eggs on",
+		Flag = "GingerPauseEggs",
+		Default = true,
+		Callback = function(Value)
+			if Value and pauseFarmToggle and Library.Flags["GingerPauseFarm"] then
+				pcall(function() pauseFarmToggle:Set(false) end)
+			end
+		end
+	})
+	pauseFarmToggle = section:Toggle({
+		Name = "While paused: AutoFarm",
+		Tooltip = "Teleports to the location and turns on AutoFarm with the settings from the Auto Farm tab (locations, coin types)",
+		Flag = "GingerPauseFarm",
+		Default = false,
+		Callback = function(Value)
+			if Value and Library.Flags["GingerPauseEggs"] then
+				pcall(function() pauseEggsToggle:Set(false) end)
+			end
+		end
 	})
 
 	-- ===== SERVER HOP: no chest -> another server =====
@@ -689,7 +714,7 @@ do
 			local af = _G.PetTools and _G.PetTools.AutoFarm
 			if af and af.GetGingerStatus then
 				pcall(function()
-					info:SetText(_G.GingerPaused and "Paused: you farm too fast, opening eggs" or af.GetGingerStatus())
+					info:SetText(_G.GingerPaused and "Paused: you farm too fast" or af.GetGingerStatus())
 				end)
 			end
 		end
@@ -764,12 +789,64 @@ do
 			end
 		end
 
+		local farmReady, farmOwned, warnedFarm = false, false, false
+
+		-- turns AutoFarm off only if the pause turned it on
+		local function stopPauseFarm()
+			farmReady = false
+			if farmOwned and _G.SetPetsAutoFarm then
+				farmOwned = false
+				_G.SetPetsAutoFarm(false)
+			end
+		end
+
+		-- teleports to the world of the first selected location, then turns AutoFarm on
+		local function goToFarm(af)
+			local L = lib()
+			if not (L and L.Directory and af.LegitTeleport and _G.SetPetsAutoFarm) then return end
+			if farmReady and Library.Flags["PetsAutoFarm"] then return end
+			if os.clock() < retryAt or _G.GingerBusy or _G.RankTripBusy then return end
+			local area = normalize(Library.Flags["FarmLocations"])[1]
+			if not area then
+				if not warnedFarm then
+					warnedFarm = true
+					note("Select a location in the Auto Farm tab")
+				end
+				return
+			end
+			retryAt = os.clock() + 15
+
+			local arrived = true
+			if L.Directory.Areas[area] then
+				_G.GingerBusy, _G.RankTripBusy = true, true
+				local ok, res = pcall(function()
+					pcall(af.SafeStop)
+					af.NewCommand()
+					return af.LegitTeleport(area, function()
+						return alive() and _G.GingerPaused
+					end)
+				end)
+				_G.GingerBusy, _G.RankTripBusy = false, false
+				arrived = ok and res == true
+			end
+			if not (arrived and _G.GingerPaused) then return end
+
+			farmReady = true
+			if not Library.Flags["PetsAutoFarm"] then
+				farmOwned = true
+				_G.SetPetsAutoFarm(true)
+			end
+		end
+
 		task.spawn(function()
 			while alive() do
 				task.wait(2)
 				pcall(function()
 					local af = _G.PetTools and _G.PetTools.AutoFarm
 					if not (af and af.SetGinger) then return end
+					local mode = (Library.Flags["GingerPauseFarm"] and "farm") or (Library.Flags["GingerPauseEggs"] and "eggs") or nil
+					if not (_G.GingerPaused and mode == "farm") then stopPauseFarm() end
+					if mode ~= "eggs" then atEggWorld = nil end
 					local farmOn = Library.Flags["GingerFarm"]
 					local limit = tonumber(Library.Flags["GingerPauseLimit"]) or 10
 					if not (farmOn and limit > 0) then
@@ -802,7 +879,11 @@ do
 					if _G.GingerPaused then
 						if os.time() - savedAt >= 60 then save() end
 						af.SetGinger(false)
-						goToEgg(af)
+						if mode == "farm" then
+							goToFarm(af)
+						elseif mode == "eggs" then
+							goToEgg(af)
+						end
 					else
 						af.SetGinger(true)
 					end
@@ -1737,6 +1818,9 @@ PetsFarmToggle = AutoFarmSection:Toggle({
 		end
 	end
 })
+
+-- the speed pause (Gingerbread section) switches AutoFarm on and off
+_G.SetPetsAutoFarm = function(on) PetsFarmToggle:Set(on and true or false) end
 
 -- ===== OPEN EGGS WHILE FARM =====
 -- Egg and amount come from the Eggs tab. Plain mode: teleports to the farm location, then to the egg, and back, in a loop.
