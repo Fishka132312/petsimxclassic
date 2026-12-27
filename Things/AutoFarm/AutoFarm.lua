@@ -1,4 +1,4 @@
--- AutoFarm v2: авто-фарм монет питомцами + выбор типов монет + Safe Farm (фарм из-под земли).privet
+-- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground) lol
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -6,12 +6,12 @@ local CONFIG = {
 	LocationAttr = "Area",
 	IdAttr       = "ID",
 	OwnerAttr    = "Owner",
-	NameAttr     = "Name",   -- тип монеты (атрибут ставит игра в Coins.lua)
+	NameAttr     = "Name",   -- coin type (attribute is set by the game in Coins.lua)
 
-	SearchRadius   = math.huge, -- "auto" | number | math.huge (unlimited). Как в старом фарме: все монеты на карте
+	SearchRadius   = math.huge, -- "auto" | number | math.huge (unlimited). Like the old farm: all coins on the map
 	ProbeInterval  = 15,     -- every N sec try a coin farther than the current radius
 	ProbeFactor    = 1.5,    -- how many times farther to probe
-	RequireLanded  = false,  -- only take coins that have landed (false = как в старом фарме)
+	RequireLanded  = false,  -- only take coins that have landed (false = like the old farm)
 
 	PetsPerCoin    = 1,      -- initial number of pets per coin
 	MaxPetsPerCoin = 100,    -- cap when adding extra pets
@@ -19,12 +19,12 @@ local CONFIG = {
 
 	LoopInterval   = 0.2,    -- fallback assignment loop (the main trigger is event-based)
 	HitInterval    = 0.1,    -- how often to send hits when they are needed
-	HitsPerPet     = 1,      -- сколько ударов на пета за один тик (2-3 = ломает быстрее, но больше нагрузка на сервер)
-	Mode           = "Nearest", -- "Nearest" (ближайшие) | "Biggest" (от самых больших) | "Smallest" (от самых маленьких) | "Hop" (тест: пет бьёт монету HopTime сек и сразу прыгает на следующую)
-	HopTime        = 0.3,    -- Hop: сколько секунд бить одну монету до переключения
-	ManualHold     = 20,     -- сколько секунд не трогать петов, которых ты сам отправил кликом на монету (если она не сломалась раньше)
-	InstantHit     = true,   -- ударить сразу, как сервер принял пета (не ждать следующего тика)
-	FastRelease    = true,   -- как только Health <= 0 - сразу брать следующую монету, не ждать пока эта исчезнет
+	HitsPerPet     = 1,      -- hits per pet per tick (2-3 = breaks faster, more server load)
+	Mode           = "Nearest", -- "Nearest" | "Biggest" | "Smallest" | "Hop" (test: a pet hits a coin for HopTime sec and jumps to the next one)
+	HopTime        = 0.3,    -- Hop: seconds to hit one coin before switching
+	ManualHold     = 20,     -- seconds to leave alone pets you sent by clicking a coin yourself (unless it breaks earlier)
+	InstantHit     = true,   -- hit right after the server accepts the pet (do not wait for the next tick)
+	FastRelease    = true,   -- Health <= 0 -> take the next coin at once, do not wait for this one to disappear
 	StallResume    = 2.5,    -- sec without Health dropping -> start sending hits again
 	SendDelay      = 0.01,   -- delay between assignments
 	TravelGrace    = 10,     -- sec for travel: the coin is not dropped while Health hasn't changed
@@ -61,24 +61,24 @@ local CONFIG = {
 	BoostMinUse = 0.5, -- farm potions: use a new one only if the farm time left is at least this share of its duration
 	BoostHoldMax = 0.5, -- farm potions: when the farm time is over, keep farming while the active potion has at most this share of its duration left
 
-	-- ручная правка размера сундука, если авто-определение ошиблось.
-	-- Ключ = название монеты (с локацией или без, регистр не важен), значение = "Small" | "Medium" | "Large"
-	-- пример: ChestSizeOverrides = { ["Giant Rainbow Chest"] = "Medium", ["Mystic Chest"] = "Large" }
+	-- manual chest size override if auto-detection is wrong.
+	-- Key = coin name (with or without location, case-insensitive), value = "Small" | "Medium" | "Large"
+	-- example: ChestSizeOverrides = { ["Giant Rainbow Chest"] = "Medium", ["Mystic Chest"] = "Large" }
 	ChestSizeOverrides = {},
 
-	-- ТЕЛЕПОРТЫ (AFK+TP из EggsOpen): если персонаж сместился больше чем на столько студов,
-	-- отказы сервера ("далеко" и т.п.) считаются устаревшими и монеты пробуются заново сразу.
+	-- TELEPORTS (AFK+TP from EggsOpen): if the character moved more than this many studs,
+	-- server refusals ("too far" etc.) are treated as outdated and coins are retried at once.
 	RejectMoveDist = 25,
 
-	-- SAFE FARM: прячет игрока под землю в выбранной локации (как Safe Teleport у яиц), вокруг строится закрытая коробка
+	-- SAFE FARM: hides the player under the selected location (like Safe Teleport at eggs) inside a closed box
 	GingerDepth = 30, -- Safe Teleport: depth under the location while waiting for the chest
 	GingerFightDepth = 12, -- Safe Teleport: depth under the floor while breaking (smaller = higher)
-	GingerLootWait = 1.5, -- сколько секунд ждать лут перед возвратом
-	SafeDepth  = 30, -- на сколько студов ниже монет прятаться (не фармит на глубине -> уменьши, например 8)
-	SafeSize   = 16, -- внутренний размер коробки (X и Z)
-	SafeHeight = 12, -- высота коробки
-	SafeThick  = 4,  -- толщина стенок
-	SafeCheck  = 0.5, -- как часто проверять, что игрок всё ещё в коробке (респавн, смена мира, смена локации)
+	GingerLootWait = 1.5, -- seconds to wait for loot before returning
+	SafeDepth  = 30, -- how many studs below the coins to hide (no farming at this depth -> lower it, e.g. 8)
+	SafeSize   = 16, -- inner box size (X and Z)
+	SafeHeight = 12, -- box height
+	SafeThick  = 4,  -- wall thickness
+	SafeCheck  = 0.5, -- how often to check the player is still in the box (respawn, world change, location change)
 }
 
 local Players = game:GetService("Players")
@@ -1602,7 +1602,7 @@ function AutoFarm.SetMode(mode)
 	if AutoFarm.Enabled then AutoFarm.Restart() end
 end
 
--- 5. SAFE FARM: автофарм из-под земли
+-- 5. SAFE FARM: auto-farm from under the ground
 local SAFE_NAME = "SafeTPBox_Farm"
 local Safe = {
 	Enabled = false, Gen = 0, Conns = {},
@@ -1853,6 +1853,22 @@ function AutoFarm.SafeStop(keepDown)
 	end
 end
 
+-- Lifts the player out of the farm box before it is removed (the box can outlive Safe.Enabled after a chest trip)
+function AutoFarm.SafeLift()
+	if Safe.Enabled then
+		AutoFarm.SafeStop()
+		return
+	end
+	local root = getRoot()
+	if root and Safe.Anchor and safeStanding(root.Position) then
+		root.CFrame = CFrame.new(Safe.Anchor) * root.CFrame.Rotation
+		root.AssemblyLinearVelocity = Vector3.zero
+	end
+	safeRelease()
+	safeDestroyBox()
+	Safe.Anchor, Safe.Loc = nil, nil
+end
+
 -- 6. LEGIT EGG TRIP (only while Legit farm is on)
 local LegitEgg = { on = false, egg = nil, amount = 1, token = 0, status = "Off", opened = 0, retryAt = {} }
 
@@ -1971,8 +1987,8 @@ do
 		return ok and res and true or false
 	end
 
-	-- WC.Load спрашивает сервер через Library.Network.Invoke("Request World"), а из экзекутора этот вызов
-	-- не проходит (Load сразу отвечает false). На один этот запрос подставляем прямой вызов ремоута.
+	-- WC.Load asks the server via Library.Network.Invoke("Request World"), and from an executor that call
+	-- fails (Load returns false at once). For this one request a direct remote call is substituted.
 	local function loadWorld(world, finalCF)
 		local request = findRemote(Library.Network.Invoke, "_remoteFunction", "RemoteFunction", "Request World")
 		if not request then
@@ -1985,7 +2001,7 @@ do
 			return false
 		end
 
-		-- меняем модуль Network только внутри самой функции Load, остальная игра его не видит
+		-- patch the Network module only inside Load itself, the rest of the game does not see it
 		local swapped, count = {}, 0
 		local okUps, ups = pcall(getUps, load)
 		for index, value in pairs(okUps and ups or {}) do
@@ -2108,7 +2124,7 @@ do
 		return best
 	end
 
-	-- ===== миры без телепорта (Christmas Event): туда ведёт пушка на спавне =====
+	-- ===== worlds without a teleport (Christmas Event): reached by the cannon at spawn =====
 	-- a cannon is named after its destination world
 	local function cannonArea(world)
 		local WC = Library.WorldCmds
@@ -2151,6 +2167,23 @@ do
 			if not cannon then return false, "cannon not found" end
 			local _, root = charParts()
 			if not root then return false, "character not ready" end
+			-- legit mode: use the game teleporter to the area closest to the cannon, then walk
+			if _G.GingerMode and _G.GingerMode() == "legit" and (root.Position - cannon.Position).Magnitude > 80 then
+				local best, bestD = nil, (root.Position - cannon.Position).Magnitude
+				for name, a in pairs(Library.Directory.Areas) do
+					local pad = a.world == "Spawn" and areaUsable(name) and padOf(name)
+					if pad then
+						local d = (pad.Position - cannon.Position).Magnitude
+						if d < bestD then best, bestD = name, d end
+					end
+				end
+				if best then
+					local ok, why = teleportByPad(best, alive)
+					if not ok then return false, why end
+					_, root = charParts()
+					if not root then return false, "character not ready" end
+				end
+			end
 			local walked = false
 			if _G.GingerMode and _G.GingerMode() == "legit" then
 				walked = legitWalk(cannon.Position, function() return alive() and not Library.Variables.UsingCannon end)
@@ -3171,6 +3204,8 @@ do
 	end
 
 	local function hideUnder(pos, loc, depth)
+		-- Safe Teleport may be turned off in the middle of a trip
+		if _G.GingerMode and _G.GingerMode() ~= "safe" then return end
 		local anchor = pos + Vector3.new(0, 3, 0)
 		local eggTP = _G.EggTools and _G.EggTools.SafeTP
 		if eggTP then eggTP.release() end
@@ -3235,7 +3270,7 @@ do
 		local ok, err = pcall(function()
 			local _, root = charParts()
 			if not root then return end
-			-- точка возврата = место НАД локацией, даже если сейчас игрок под ней
+			-- return point = spot ABOVE the location, even if the player is under it now
 			local cf, under = root.CFrame, false
 			local eggs = _G.EggTools
 			if Safe.Anchor and safeStanding(root.Position) then
@@ -3304,7 +3339,7 @@ do
 			local back, why = false, nil
 			local function homeCF()
 				local eggs = _G.EggTools
-				if hideBack and eggs and eggs.SafeTP then return eggs.SafeTP.dest(home.cf) end
+				if hideBack and _G.GingerMode() == "safe" and eggs and eggs.SafeTP then return eggs.SafeTP.dest(home.cf) end
 				return home.cf
 			end
 			local conn = hideBack and sinkOnArrival(home.area, function() placeAt(homeCF()) end)
