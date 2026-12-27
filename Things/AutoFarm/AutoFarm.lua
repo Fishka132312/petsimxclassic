@@ -3452,12 +3452,12 @@ do
 				local pad = mode == "safe" and not findGinger() and padOf(area)
 				if pad then hideUnder(pad.Position, area) end
 				local w0 = os.clock()
-				while alive() and not chest and os.clock() - w0 < 60 do
+				while alive() and not chest and os.clock() - w0 < 20 do
 					chest = findGinger()
 					if not chest then
 						if mode == "legit" then
 							roamed = true
-							roam(area, function() return alive() and not findGinger() and os.clock() - w0 < 60 end)
+							roam(area, function() return alive() and not findGinger() and os.clock() - w0 < 20 end)
 							task.wait(0.1)
 						else
 							task.wait(0.5)
