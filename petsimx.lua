@@ -491,6 +491,11 @@ do
 		return "plain"
 	end
 
+	_G.GingerHopOn = function()
+		return Library.Flags["GingerHop"] and true or false
+	end
+	_G.GingerBrokenHere = nil
+
 	local gingerToggle = section:Toggle({
 		Name = "Gingerbread Farm",
 		Tooltip = "Goes to every spawned Gingerbread Chest and back. General tab: Legit Teleport = walk and send pets like a player; Safe Teleport = hide under the chest; both off = teleport straight to it",
@@ -523,7 +528,7 @@ do
 	do
 		local Http = game:GetService("HttpService")
 		local TS = game:GetService("TeleportService")
-		local NO_CHEST_WAIT = 6 -- seconds without a chest before checking the other worlds
+		local NO_CHEST_WAIT = 3 -- seconds without a chest before checking the other worlds
 		local REJOIN_BLOCK = 15 * 60 -- do not rejoin the same server for this many seconds
 		local dir = Library.Folders.Directory .. "/Gingerbread"
 		local file = dir .. "/visited.json"
@@ -613,9 +618,16 @@ do
 			if not game:IsLoaded() then game.Loaded:Wait() end
 			local since, loadingSince
 			while alive() do
-				task.wait(1)
+				task.wait(0.5)
 				local ok, err = pcall(function()
 					if not wanted() then since, loadingSince = nil, nil return end
+					if _G.GingerBrokenHere then
+						note("Chest broken, hopping")
+						hop()
+						since, loadingSince = nil, nil
+						if wanted() then task.wait(10) end -- no server found: pause and retry
+						return
+					end
 					if _G.PetTools.AutoFarm.GingerState() == "loading" then
 						since = nil
 						loadingSince = loadingSince or os.clock()
