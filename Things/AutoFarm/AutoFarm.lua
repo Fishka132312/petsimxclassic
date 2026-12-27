@@ -3562,7 +3562,7 @@ do
 			local world = Library.WorldCmds.Get()
 			home = { world = world, area = nearestPadArea() or firstArea(world) or cannonArea(world), cf = cf }
 
-			task.wait(0.5)
+			task.wait(0.2)
 			pcall(AutoFarm.SafeStop, mode == "safe")
 			AutoFarm.Stop()
 
@@ -3631,7 +3631,10 @@ do
 				if broke and _G.GingerOnBroken then pcall(_G.GingerOnBroken, coinArea) end
 				if alive() then
 					Ginger.done[chest] = true
-					task.wait(tonumber(CONFIG.GingerLootWait) or 1.5)
+					-- one chest per server: the GUI hops right away when this flag is set
+					local hopping = broke and _G.GingerHopOn and _G.GingerHopOn()
+					if hopping then _G.GingerBrokenHere = true end
+					task.wait(hopping and 3 or tonumber(CONFIG.GingerLootWait) or 1.5)
 				end
 			end
 		end)
@@ -3639,7 +3642,7 @@ do
 		if onHover() then pcall(setHover, false) end
 		pcall(AutoFarm.SafeStop, mode == "safe")
 
-		if moved and home and home.area and env.__PetToolsRun == RUN_ID then
+		if moved and home and home.area and not _G.GingerBrokenHere and env.__PetToolsRun == RUN_ID then
 			Ginger.status = "Returning to " .. home.area
 			local function yes() return env.__PetToolsRun == RUN_ID end
 			local back, why = false, nil
@@ -3735,8 +3738,8 @@ do
 					local w0 = os.clock()
 					while alive() and not found() do
 						local waited = os.clock() - w0
-						if waited > 10 or (waited > 4 and next(CoinManager.AllCoins)) then break end
-						task.wait(0.5)
+						if waited > 6 or (waited > 2 and next(CoinManager.AllCoins)) then break end
+						task.wait(0.2)
 					end
 				end
 			end
@@ -3806,7 +3809,7 @@ do
 						gingerTrip(area, tok)
 					end
 				end
-				task.wait(1)
+				task.wait(0.3)
 			end
 		end)
 	end
