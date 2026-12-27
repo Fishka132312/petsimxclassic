@@ -3673,7 +3673,7 @@ do
 		Ginger.busy = false
 	end
 
-	-- Server Hop: visits every reachable world and looks for a chest.
+	-- Server Hop: visits every teleport world (not cannon worlds, chests do not spawn there) and looks for a chest.
 	-- Returns "found", "empty", "busy" or "stopped". wanted() = false cancels it.
 	function AutoFarm.GingerSweep(wanted)
 		if not Ginger.on then return "stopped" end
@@ -3713,18 +3713,14 @@ do
 				local world = def.world
 				if world and world ~= current and not seen[world] then
 					local area = firstArea(world) or (areaUsable(name) and name) or nil
-					local cannon = not area and cannonArea(world) or nil
-					if area or cannon then
+					if area then
 						seen[world] = true
-						worlds[#worlds + 1] = { world = world, area = area or cannon, cannon = cannon ~= nil }
+						worlds[#worlds + 1] = { world = world, area = area }
 					end
 				end
 			end
-			-- cannon worlds go last
-			table.sort(worlds, function(x, y)
-				if x.cannon ~= y.cannon then return y.cannon end
-				return tostring(x.world) < tostring(y.world)
-			end)
+			table.sort(worlds, function(x, y) return tostring(x.world) < tostring(y.world) end)
+			_G.GingerSweepWorlds = { tostring(current) }
 
 			for i, w in ipairs(worlds) do
 				if not alive() or found() then return end
@@ -3735,6 +3731,7 @@ do
 				local okT, arrived = pcall(teleportToArea, w.area, alive)
 				if conn then conn:Disconnect() end
 				if okT and arrived then
+					table.insert(_G.GingerSweepWorlds, tostring(w.world))
 					local w0 = os.clock()
 					while alive() and not found() do
 						local waited = os.clock() - w0
