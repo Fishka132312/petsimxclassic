@@ -605,7 +605,7 @@ do
 		_G.GingerSweepTest = function()
 			local af = _G.PetTools and _G.PetTools.AutoFarm
 			local result = af and af.GingerSweep and af.GingerSweep() or "AutoFarm.lua is outdated"
-			note("Sweep result: " .. result)
+			note("Sweep result: " .. result .. " | Worlds: " .. table.concat(_G.GingerSweepWorlds or {}, ", "))
 			return result
 		end
 
