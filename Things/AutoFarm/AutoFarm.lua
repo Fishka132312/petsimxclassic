@@ -1,4 +1,4 @@
--- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)dadada
+-- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)da
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -2440,17 +2440,22 @@ do
 	local function rideTo(target, stop, timeout, alive)
 		local hum, root = charParts()
 		if not hum then return end
-		stop = math.max(stop, 25)
+		stop = math.max(stop, 6)
 		local far = CONFIG.LegitHoverboard and flat(root.Position, target) > 60
 		if far then
 			local okS, board = pcall(function() return Library.Save.Get().EquippedHoverboard end)
 			far = okS and board ~= nil and board ~= "" and setHover(true)
 		end
 		if far then
-			local dir = Vector3.zero
+			local dir, jumpUntil = Vector3.zero, 0
+			local nextJump, seed = os.clock() + 1 + math.random() * 2, math.random() * 100
 			RunService:BindToRenderStep("PetToolsHover", Enum.RenderPriority.Character.Value, function()
 				local h = charParts()
-				if h then h:Move(dir, false) end
+				if h then
+					h:Move(dir, false)
+					-- the control module resets Jump every frame too
+					if os.clock() < jumpUntil then h.Jump = true end
+				end
 			end)
 			pcall(function()
 				local points = computePath(root.Position, target, 1) or { { Position = target } }
@@ -2462,8 +2467,16 @@ do
 					while i < #points and flat(r.Position, points[i].Position) <= 10 do i += 1 end
 					local goal = i < #points and points[i].Position or target
 					local delta = (goal - r.Position) * Vector3.new(1, 0, 1)
-					local slow = flat(r.Position, target) < 50 and 0.45 or 1
-					dir = delta.Magnitude > 0.1 and delta.Unit * slow or Vector3.zero
+					local left = flat(r.Position, target)
+					local slow = math.clamp(left / 70, 0.15, 1) -- brake before the target
+					-- smooth weaving so the path is not a ruler line, none near the target
+					local turn = left > 40 and math.noise(os.clock() * 0.6, seed) * 0.45 or 0
+					dir = delta.Magnitude > 0.1 and CFrame.Angles(0, turn, 0):VectorToWorldSpace(delta.Unit) * slow or Vector3.zero
+					-- jump = hoverboard dash, at random moments and never right before the target
+					if os.clock() >= nextJump and left > 80 then
+						jumpUntil = os.clock() + 0.15
+						nextJump = os.clock() + 1.3 + math.random() * 2.5
+					end
 					if os.clock() - checkAt > 1.5 then
 						if flat(r.Position, checkPos) < 8 then
 							stuck += 1
@@ -2483,6 +2496,29 @@ do
 		end
 		-- the last studs are always walked, MoveTo needs the board off
 		if onHover() then setHover(false) end
+	end
+
+	-- human-like idling while waiting: a jump or a few steps around the spot, from time to time
+	local idle = { at = 0, spot = nil }
+	local function fidget()
+		local hum, root = charParts()
+		if not hum or onHover() or userIsMoving() then return end
+		local now = os.clock()
+		if not idle.spot or (idle.spot - root.Position).Magnitude > 20 then
+			idle.spot, idle.at = root.Position, now + 1 + math.random() * 2
+		end
+		if now < idle.at then return end
+		idle.at = now + 2 + math.random() * 5
+		if math.random() < 0.3 then
+			jump(hum)
+			return
+		end
+		local angle = math.random() * math.pi * 2
+		local goal = idle.spot + Vector3.new(math.cos(angle), 0, math.sin(angle)) * (3 + math.random() * 5)
+		local delta = (goal - root.Position) * Vector3.new(1, 0, 1)
+		if delta.Magnitude < 1 or freeDistance(hum, root, delta.Unit, delta.Magnitude) < delta.Magnitude then return end
+		hum:MoveTo(goal)
+		if math.random() < 0.25 then jump(hum) end
 	end
 
 	local function walkTo(target, stop, timeout, alive)
@@ -2568,6 +2604,13 @@ do
 			for i = first, #points do
 				local wp = points[i]
 				if wp.Action == Enum.PathWaypointAction.Jump then jump(hum) end
+				-- small random offset on the middle points and a rare hop, like a real player
+				local side = Vector3.zero
+				if i < #points then
+					side = Vector3.new(math.random() - 0.5, 0, math.random() - 0.5) * 3
+				end
+				if math.random() < 0.04 then jump(hum) end
+				wp = { Position = wp.Position + side, Action = wp.Action }
 				hum:MoveTo(wp.Position)
 				local s = os.clock()
 				local lastJump, lastScan, highSince, obs = 0, 0, nil, nil
@@ -3369,7 +3412,10 @@ do
 				local w0 = os.clock()
 				while alive() and not chest and os.clock() - w0 < 60 do
 					chest = findGinger()
-					if not chest then task.wait(0.5) end
+					if not chest then
+						if mode == "legit" then fidget() end
+						task.wait(0.5)
+					end
 				end
 			end
 
@@ -3395,7 +3441,10 @@ do
 					if walking() then
 						walkTo(standPoint({ Position = pos }), 4, 40, walking)
 					end
-					while alive() and not done do task.wait(0.1) end
+					while alive() and not done do
+						fidget()
+						task.wait(0.2)
+					end
 				else
 					if mode == "safe" then
 						hideUnderChest(chest)
