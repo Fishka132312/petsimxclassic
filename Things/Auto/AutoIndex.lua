@@ -808,6 +808,26 @@ if not TeleportFn then
 	TeleportFn = manualTeleport
 end
 
+-- event worlds (Christmas etc.) have no teleports at all: they are reached by the cannon at spawn
+function X.isCannonWorld(world)
+	if not world or world == "Spawn" or not Dir.Worlds[world] then return false end
+	local ok, res = pcall(function()
+		local WC = Library.WorldCmds
+		if not WC.HasAccess(world) then return false end
+		for name, a in pairs(Dir.Areas) do
+			if a.world == world and WC.HasTeleport(name) then return false end
+		end
+		return true
+	end)
+	return ok and res == true
+end
+
+function X.canReach(area)
+	local a = Dir.Areas[area]
+	if not a then return false end
+	return Library.WorldCmds.HasTeleport(area) or X.isCannonWorld(a.world)
+end
+
 local function curWorld()
 	local ok, w = pcall(Library.WorldCmds.Get)
 	return ok and w or nil
@@ -817,7 +837,8 @@ local function arrived(area)
 	local a = Dir.Areas[area]
 	if not a or curWorld() ~= a.world then return false end
 	local ok, map = pcall(Library.WorldCmds.GetMap)
-	return ok and typeof(map) == "Instance" and map.Parent ~= nil and map:FindFirstChild("Teleports") ~= nil
+	return ok and typeof(map) == "Instance" and map.Parent ~= nil
+		and (map:FindFirstChild("Teleports") ~= nil or X.isCannonWorld(a.world))
 end
 
 local function canAct()
@@ -954,6 +975,22 @@ end
 
 function X.safeTeleportInner(area)
 	local lastErr = "unknown"
+	local a = Dir.Areas[area]
+	if a and X.isCannonWorld(a.world) then
+		if arrived(area) then return true end
+		-- AutoFarm already knows how to use the cannon
+		local tools = _G.PetTools
+		local travel = tools and tools.AutoFarm and tools.AutoFarm.LegitTeleport
+		if not travel then return false, "AutoFarm.lua is needed to use the cannon" end
+		waitCanAct(20)
+		pcall(SafeTP.release)
+		local okCall, ok, why = pcall(travel, area, function() return state.running end)
+		if okCall and ok and waitArrived(area, 25) then
+			SafeTP.ensureSunk(2)
+			return true
+		end
+		return false, "cannon: " .. tostring(okCall and why or ok)
+	end
 	for attempt = 1, TELEPORT_RETRIES do
 		if not state.running then return false, "stopped" end
 		for i, st in ipairs(TELEPORT_STRATEGIES) do
@@ -2491,12 +2528,12 @@ local function buildCandidates(variant, wantBroke)
 		local direct = egg.isGolden and true or false
 		local route = (variant == 1 and not direct) or (variant >= 2 and (not direct or USE_GOLDEN_EGGS))
 		local area = egg.area and Dir.Areas[egg.area]
-		if route and area and not area.hidden
+		if route and area and (not area.hidden or X.isCannonWorld(area.world))
 			and not isCooling("egg:" .. eggName)
 			and Library.RebornLock.AreaOpen(egg.area)
 			and Library.WorldCmds.HasAccess(area.world)
 			and Library.WorldCmds.HasArea(egg.area)
-			and Library.WorldCmds.HasTeleport(egg.area)
+			and X.canReach(egg.area)
 			and eggUnlocked(eggName, save) then
 
 			local cost = eggCost(egg)
@@ -2842,11 +2879,11 @@ local function cheapestEgg(golden)
 	for eggName, egg in pairs(Dir.Eggs) do
 		local isG = egg.isGolden and true or false
 		local area = egg.area and Dir.Areas[egg.area]
-		if isG == golden and area and not area.hidden
+		if isG == golden and area and (not area.hidden or X.isCannonWorld(area.world))
 			and Library.RebornLock.AreaOpen(egg.area)
 			and Library.WorldCmds.HasAccess(area.world)
 			and Library.WorldCmds.HasArea(egg.area)
-			and Library.WorldCmds.HasTeleport(egg.area)
+			and X.canReach(egg.area)
 			and eggUnlocked(eggName, save) then
 			local cost = eggCost(egg)
 			local drops = resolveDrops(egg)
@@ -3023,7 +3060,7 @@ local function goldenCounterpart(e)
 			local area = Dir.Areas[egg.area]
 			local drops = resolveDrops(egg)
 			local cost = eggCost(egg)
-			if area and not area.hidden and drops and eggUnlocked(eggName, save) and getCurrency(egg.currency) >= cost then
+			if area and (not area.hidden or X.isCannonWorld(area.world)) and drops and eggUnlocked(eggName, save) and getCurrency(egg.currency) >= cost then
 				local same = (egg.drops == e.egg) or (normalDrops ~= nil and drops == normalDrops)
 				if not best or (same and not best.same) or (same == best.same and cost < best.cost) then
 					best = { egg = eggName, area = egg.area, cost = cost, currency = egg.currency, same = same }
@@ -3291,7 +3328,7 @@ function CF.areaOk(name, a)
 		return Library.RebornLock.AreaOpen(name)
 			and Library.WorldCmds.HasAccess(a.world)
 			and Library.WorldCmds.HasArea(name)
-			and Library.WorldCmds.HasTeleport(name)
+			and X.canReach(name)
 	end)
 	return (ok and res) and true or false
 end
