@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops alive ыыda
+-- Without it, re-running the GUI left old while-true loops alive privet
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -559,7 +559,6 @@ do
 			if cursor then url ..= "&cursor=" .. Http:UrlEncode(cursor) end
 			local ok, data = pcall(function() return Http:JSONDecode(game:HttpGet(url)) end)
 			if ok and type(data) == "table" and data.data then return data end
-			warn("[HOP] не получил список серверов (возможно, лимит запросов)")
 		end
 
 		local function hop()
@@ -568,7 +567,6 @@ do
 			local conn = TS.TeleportInitFailed:Connect(function(player, result, msg)
 				if player == LocalPlayer then
 					failed = true
-					warn("[HOP] не зашёл:", result.Name, msg)
 				end
 			end)
 			pcall(function()
@@ -586,11 +584,10 @@ do
 					for _, s in ipairs(servers) do
 						if not wanted() then return end -- сундук появился или чекбокс выключили
 						failed = false
-						print("[HOP] пробую:", s.id, s.playing .. "/" .. s.maxPlayers)
 						local ok, err = pcall(function()
 							TS:TeleportToPlaceInstance(game.PlaceId, s.id, LocalPlayer)
 						end)
-						if not ok then warn("[HOP]", err) failed = true end
+						if not ok then failed = true end
 						local t = os.clock()
 						while not failed and os.clock() - t < 10 do task.wait(0.5) end
 						task.wait(1)
@@ -626,7 +623,7 @@ do
 					since = nil
 					if wanted() then task.wait(20) end -- не нашли сервер: пауза и заново
 				end)
-				if not ok then warn("[HOP]", err) end
+				if not ok then end
 			end
 		end)
 	end
