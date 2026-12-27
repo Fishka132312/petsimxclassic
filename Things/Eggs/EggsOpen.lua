@@ -526,18 +526,37 @@ local function directoryEggs()
 	if not (dir and type(dir.Eggs) == "table" and type(dir.Areas) == "table") then return nil end
 	local info = {}
 	for id, def in pairs(dir.Eggs) do
-		local area = type(def) == "table" and def.area and dir.Areas[def.area]
-		if type(area) == "table" and area.world ~= nil and def.hatchable ~= false then
-			info[id] = { world = tostring(area.world), cost = tonumber(def.cost) or math.huge }
+		if type(def) == "table" and def.hatchable ~= false then
+			-- event eggs may have no area: keep them, sorted to the end of the list
+			local area = def.area and dir.Areas[def.area]
+			local world = type(area) == "table" and area.world
+			info[id] = { world = world and tostring(world) or "~", cost = tonumber(def.cost) or math.huge }
 		end
 	end
 	return next(info) and info or nil
 end
 
+local lastListScan = 0
 function EggTools.GetEggNames()
+	-- rescan the map from time to time: the world may have changed since the last scan
+	if os.clock() - lastListScan > 15 then
+		lastListScan = os.clock()
+		task.spawn(scanEggs)
+	end
 	local names = {}
 	local info = directoryEggs()
 	if info then
+		-- eggs standing on the current map are always listed, whatever the Directory says about them
+		for id, list in pairs(eggCache) do
+			if not info[id] then
+				for _, inst in ipairs(list) do
+					if inst.Parent then
+						info[id] = { world = "~", cost = readPrice(inst) or math.huge }
+						break
+					end
+				end
+			end
+		end
 		for id in pairs(info) do names[#names + 1] = id end
 		-- by world, then by price; a Golden egg goes right after its regular version
 		local function key(id)
@@ -1062,7 +1081,7 @@ local function afkOpenOnce(eggId, amount, token)
 
 	local egg, center = nearestEgg(eggId)
 	if not (egg and center) then
-		scanEggs() -- после смены мира список старый: обновляем сразу, а не раз в 15 секунд
+		scanEggs() -- the list is outdated after a world change: refresh right away, not once per 15 seconds
 		egg, center = nearestEgg(eggId)
 	end
 	if not (egg and center) then
@@ -1318,7 +1337,7 @@ function AutoOpen.Stop()
 			task.wait(0.05)
 		end
 		if AutoOpen.Enabled then return end -- re-enabled in the meantime
-		if _G.GingerBusy and SafeTP.on() then return end -- поход за сундуком сам переместит: наверх не поднимаем
+		if _G.GingerBusy and SafeTP.on() then return end -- the chest trip moves the player itself: do not lift him up
 		local r = getRoot()
 		if not r or not rightWorld() or not SafeTP.standing(r.Position) then return end -- not under the map - touch nothing
 		SafeTP.release() -- release noclip and leave the box
