@@ -740,12 +740,69 @@ local function lbSet(paragraph, text)
 	pcall(function() paragraph:SetText(text) end)
 end
 
+-- farm speed: score samples { unixTime, score } per UserId for the last hour, saved so they survive server hops
+LB.Hist, LB.HistFile, LB.HistSaved = {}, LBStore.Dir .. "/Rates.json", 0
+if lbFiles then
+	pcall(function()
+		if not isfile(LB.HistFile) then return end
+		local d = LBHttp:JSONDecode(readfile(LB.HistFile))
+		if type(d) == "table" then LB.Hist = d end
+	end)
+end
+
+function LB.Sample(userId, value)
+	value = tonumber(value)
+	if not value then return end
+	local key, now = tostring(userId), os.time()
+	local list = LB.Hist[key] or {}
+	LB.Hist[key] = list
+	while list[1] and now - list[1][1] > 3600 do table.remove(list, 1) end
+	local n = #list
+	-- keep one point per minute, the newest point always holds the latest score
+	if n >= 2 and now - list[n - 1][1] < 60 then
+		list[n] = { now, value }
+	else
+		list[n + 1] = { now, value }
+	end
+end
+
+-- points per hour, nil if the samples cover less than minSpan seconds or are outdated
+function LB.PerHour(userId, minSpan)
+	local list = LB.Hist[tostring(userId)]
+	if not list or #list < 2 then return nil end
+	local first, last = list[1], list[#list]
+	local span = last[1] - first[1]
+	if span < (minSpan or 180) or os.time() - last[1] > 300 then return nil end
+	return math.max(last[2] - first[2], 0) / span * 3600
+end
+
+function LB.Rate(userId)
+	local perHour = LB.PerHour(userId)
+	if not perHour then return "" end
+	return "  [" .. lbNum(perHour) .. "/h, " .. lbNum(perHour / 60) .. "/min]"
+end
+
+function LB.SaveRates()
+	local now = os.time()
+	if not lbFiles or now - LB.HistSaved < 60 then return end
+	LB.HistSaved = now
+	for key, list in pairs(LB.Hist) do
+		if not list[#list] or now - list[#list][1] > 3600 then LB.Hist[key] = nil end
+	end
+	pcall(function()
+		if not isfolder(Library.Folders.Directory) then makefolder(Library.Folders.Directory) end
+		if not isfolder(LBStore.Dir) then makefolder(LBStore.Dir) end
+		writefile(LB.HistFile, LBHttp:JSONEncode(LB.Hist))
+	end)
+end
+
 -- "#rank - score" for a UserID; withGap adds how much is needed to pass the player above
 local function lbPlayerText(userId, withGap)
 	local data = lbGet(LB.Board .. "/players/" .. userId)
 	local entry = data and data.entry
 	if not entry then return "Not in the top 10,000 (or request failed)" end
-	local text = "#" .. entry.Rank .. "  -  " .. lbNum(entry.Value)
+	LB.Sample(userId, entry.Value)
+	local text = "#" .. entry.Rank .. "  -  " .. lbNum(entry.Value) .. LB.Rate(userId)
 	if withGap and entry.Rank > 1 then
 		-- pageSize 1 + page = rank-1 gives exactly the row above
 		local above = lbGet(LB.Board .. "?page=" .. (entry.Rank - 1) .. "&pageSize=1")
@@ -833,7 +890,8 @@ local function lbUpdateTop()
 	for _, e in ipairs(top.entries) do
 		local nm = e.DisplayName or e.Name or tostring(e.UserID)
 		local idle = LB.IdleMark and LB.IdleMark(e.UserID) or ""
-		lines[#lines + 1] = string.format("#%d  %s  -  %s%s%s", e.Rank, nm, lbNum(e.Value), idle, e.UserID == LocalPlayer.UserId and "  <" or "")
+		LB.Sample(e.UserID, e.Value)
+		lines[#lines + 1] = string.format("#%d  %s  -  %s%s%s%s", e.Rank, nm, lbNum(e.Value), LB.Rate(e.UserID), idle, e.UserID == LocalPlayer.UserId and "  <" or "")
 	end
 	lbSet(LBTop, table.concat(lines, "\n"))
 end
@@ -885,6 +943,7 @@ local function lbUpdatePlayers(refetch)
 			local data = lbGet(LB.Board .. "/players/" .. p.UserId)
 			local e = data and data.entry
 			local rank, value = e and tonumber(e.Rank), e and tonumber(e.Value)
+			if value then LB.Sample(p.UserId, value) end
 			if data or LB.Scores[p.UserId] == nil then
 				LB.Scores[p.UserId] = (rank and value) and { Rank = rank, Value = value } or false
 			end
@@ -906,7 +965,7 @@ local function lbUpdatePlayers(refetch)
 	for _, r in ipairs(rows) do
 		local mark = r.Player == LocalPlayer and "  <" or ""
 		if r.Score then
-			lines[#lines + 1] = string.format("#%d  %s  -  %s%s", r.Score.Rank, r.Player.Name, lbNum(r.Score.Value), mark)
+			lines[#lines + 1] = string.format("#%d  %s  -  %s%s%s", r.Score.Rank, r.Player.Name, lbNum(r.Score.Value), LB.Rate(r.Player.UserId), mark)
 		else
 			lines[#lines + 1] = r.Player.Name .. "  -  not in the top 10,000" .. mark
 		end
@@ -923,6 +982,7 @@ task.spawn(function()
 			pcall(lbUpdateTop)
 			pcall(lbUpdateMe)
 			pcall(LB.UpdateFound)
+			pcall(LB.SaveRates)
 		end
 		task.wait(1)
 		since += 1
@@ -1133,6 +1193,114 @@ local function bwTrackActivity(entries)
 	end
 end
 
+-- idle 3h+ list and my farm speed check
+do
+	local IDLE_AFTER, FORGET, MIN_SPAN = 3 * 3600, 86400, 600
+	local file = LBStore.Dir .. "/Idle.json"
+	local seen = {} -- [userId] = { V = score, T = time of the last score change, At = last check, Told = notified }
+	if lbFiles then
+		pcall(function()
+			if not isfile(file) then return end
+			local d = LBHttp:JSONDecode(readfile(file))
+			if type(d) == "table" then seen = d end
+		end)
+	end
+
+	local idleText = section:Paragraph({ Name = "Not farming 3h+ (top 100)", Text = "Collecting data..." })
+	local speedSection = NoEventPage:Section({ Name = "Gingerbread Farm Speed", Side = 1, Icon = "https://files.catbox.moe/61a2kb.png" })
+	local speedText = speedSection:Paragraph({ Name = "Verdict", Text = "Collecting data (10 min)..." })
+	local lastLevel
+
+	local function updateIdle(entries)
+		local now, list, fresh = os.time(), {}, 0
+		for _, e in ipairs(entries) do
+			local id, value = tostring(e.UserID), tonumber(e.Value) or 0
+			LB.Sample(e.UserID, value)
+			local r = seen[id]
+			-- the score only grows, so the same score after a pause means no farming during the whole pause
+			if not r or r.V ~= value then
+				r = { V = value, T = now }
+				seen[id] = r
+			end
+			r.At = now
+			if e.UserID ~= LocalPlayer.UserId and now - r.T >= IDLE_AFTER then
+				list[#list + 1] = { Rank = e.Rank, Name = e.DisplayName or e.Name or id, Value = value, Idle = now - r.T }
+				if not r.Told then r.Told, fresh = true, fresh + 1 end
+			end
+		end
+		for id, r in pairs(seen) do
+			if now - r.At > FORGET then seen[id] = nil end
+		end
+
+		local lines = {}
+		for i, p in ipairs(list) do
+			lines[i] = string.format("#%d  %s  -  %s  (idle %s)", p.Rank, p.Name, lbNum(p.Value), lbSpan(p.Idle))
+		end
+		lbSet(idleText, #lines > 0 and (#lines .. " players:\n" .. table.concat(lines, "\n")) or "Nobody")
+		if fresh > 0 then
+			Library:Notification({ Title = "Ban Watch", Description = fresh .. " top 100 player(s) not farming for 3h+", Duration = 10 })
+		end
+
+		if lbFiles then
+			pcall(function()
+				if not isfolder(Library.Folders.Directory) then makefolder(Library.Folders.Directory) end
+				if not isfolder(LBStore.Dir) then makefolder(LBStore.Dir) end
+				writefile(file, LBHttp:JSONEncode(seen))
+			end)
+		end
+	end
+
+	local function updateSpeed(entries)
+		local rates, topRate = {}, nil
+		for _, e in ipairs(entries) do
+			local r = e.UserID ~= LocalPlayer.UserId and LB.PerHour(e.UserID, MIN_SPAN)
+			if r then
+				if e.Rank == 1 then topRate = r end
+				if r > 0 then rates[#rates + 1] = r end
+			end
+		end
+		table.sort(rates)
+
+		local removed = 0
+		for _, r in ipairs(state.Removed) do
+			if os.time() - r.At < BW.Recent then removed = removed + 1 end
+		end
+
+		local mine = LB.PerHour(LocalPlayer.UserId, MIN_SPAN)
+		local level, text = "wait", "Collecting data (10 min)..."
+		if removed > 0 then
+			level, text = "stop", "STOP: " .. removed .. " player(s) removed from the top in the last hour"
+		elseif mine and #rates >= 5 then
+			local median = rates[math.ceil(#rates * 0.5)]
+			local high = rates[math.ceil(#rates * 0.9)]
+			local fastest = rates[#rates]
+			if mine == 0 then
+				level, text = "ok", "You are not farming right now"
+			elseif mine > fastest then
+				level, text = "stop", "STOP: you farm faster than everyone in the top 100"
+			elseif mine >= high then
+				level, text = "caution", "SLOW DOWN: you are among the fastest 10%"
+			else
+				level, text = "ok", "OK: you can keep farming"
+			end
+			text = text .. "\nYou: " .. lbNum(mine) .. "/h"
+				.. "\nTop 1: " .. (topRate and (lbNum(topRate) .. "/h") or "-")
+				.. "\nFastest: " .. lbNum(fastest) .. "/h"
+				.. "\nTypical (median): " .. lbNum(median) .. "/h"
+		end
+		lbSet(speedText, text)
+		if level == "stop" and lastLevel ~= "stop" then
+			Library:Notification({ Title = "Farm Speed", Description = text:match("^[^\n]+"), Duration = 15 })
+		end
+		lastLevel = level
+	end
+
+	function BW.Extra(entries)
+		pcall(updateIdle, entries)
+		pcall(updateSpeed, entries)
+	end
+end
+
 local function bwCheck()
 	local top = lbGet(LB.Board .. "?page=1&pageSize=100")
 	local entries = top and top.entries
@@ -1173,6 +1341,7 @@ local function bwCheck()
 		end
 	end
 	bwTrackActivity(entries)
+	BW.Extra(entries)
 	return true
 end
 
