@@ -1,4 +1,4 @@
--- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground) lol
+-- AutoFarm v2: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -3131,26 +3131,20 @@ do
 			end
 			Ginger.status = string.format("Breaking: %d/%d pets, HP %s", count, #pets, tostring(hp))
 
-			if not remote then
-				if not Legit.hooked then count = clicked end
-				-- never click when every pet is already there: the game would toggle them off
-				if count < #pets and now >= nextClick then
-					local group = count == 0 and #pets > 1
-					Legit.requested[id] = now
-					if group then
-						pcall(Library.Signal.Fire, "Group Select Coin", coin)
-					else
-						legitSelect(coin)
-					end
-					while alive() and (Legit.sel[id] or 0) < now and os.clock() - now < 1.5 do task.wait(0.05) end
-					if (Legit.sel[id] or 0) >= now then
-						clicked = group and #pets or clicked + 1
-						nextClick = os.clock() + legitGap()
-					else
-						nextClick = os.clock() + 3
-					end
-				end
-			elseif #missing > 0 and now - lastJoin > 2 then
+			-- legit: one group click sends every pet at once, GUI pet settings are ignored.
+			-- Never click again (the game would toggle the pets off), the remote join is the only fallback.
+			if not remote and clicked == 0 and #pets > 0 then
+				Legit.requested[id] = now
+				pcall(Library.Signal.Fire, "Group Select Coin", coin)
+				while alive() and (Legit.sel[id] or 0) < now and os.clock() - now < 1 do task.wait(0.05) end
+				clicked = #pets
+				if (Legit.sel[id] or 0) < now then remote = true end
+				lastProgress = os.clock()
+			elseif not remote and now - lastProgress > 6 then
+				remote = true
+			end
+
+			if remote and #missing > 0 and now - lastJoin > 2 then
 				lastJoin = now
 				if remotesReady() then
 					local ok, res = netJoin(id, missing)
@@ -3309,20 +3303,33 @@ do
 				local pos = getPos(chest)
 				local _, r = charParts()
 				moved = true
-				if mode == "legit" and r and (r.Position - pos).Magnitude > 80 then
-					teleportToArea(coinLocation(chest), alive)
+				local coinArea = coinLocation(chest)
+				local done, broke = false, false
+				local function attack()
+					local okB, res = pcall(breakGinger, chest, alive, mode ~= "legit")
+					broke, done = okB and res == true, true
+				end
+				local function walking()
+					return alive() and not done
 				end
 				if mode == "legit" then
-					Ginger.status = "Walking to the chest"
-					walkTo(standPoint({ Position = pos }), 4, 40, alive)
-				elseif mode == "safe" then
-					hideUnderChest(chest)
+					-- send the pets right away, the character walks at the same time
+					task.spawn(attack)
+					if r and (r.Position - pos).Magnitude > 80 then
+						teleportToArea(coinArea, walking)
+					end
+					if walking() then
+						walkTo(standPoint({ Position = pos }), 4, 40, walking)
+					end
+					while alive() and not done do task.wait(0.1) end
 				else
-					placeAt(CFrame.new(standPoint({ Position = pos })))
+					if mode == "safe" then
+						hideUnderChest(chest)
+					else
+						placeAt(CFrame.new(standPoint({ Position = pos })))
+					end
+					attack()
 				end
-				task.wait(1)
-				local coinArea = coinLocation(chest)
-				local broke = breakGinger(chest, alive, mode ~= "legit")
 				if broke and _G.GingerOnBroken then pcall(_G.GingerOnBroken, coinArea) end
 				if alive() then
 					Ginger.done[chest] = true
