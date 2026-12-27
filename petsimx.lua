@@ -1,8 +1,8 @@
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))()
 local CheatName = "Evade"
 
--- ===== RUN TOKEN =====  lol
--- Without it, re-running the GUI left old while-true loops alive privet
+-- ===== RUN TOKEN =====
+-- Without it, re-running the GUI left old while-true loops aliveda
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -639,82 +639,189 @@ do
 	end)
 end
 
--- ===== GINGERBREAD COUNTER =====
--- Saved to <config folder>/Gingerbread/<UserId>.json, so it survives rejoin. AutoFarm.lua calls _G.GingerOnBroken.
+-- ===== GINGERBREAD LEADERBOARD =====
+-- BIG Games public API: GET /v1/leaderboards/:id?page&pageSize (max 100) and /:id/players/:userId, cached for 60s.
 do
-	local Http = game:GetService("HttpService")
-	local dir = Library.Folders.Directory .. "/Gingerbread"
-	local file = dir .. "/" .. LocalPlayer.UserId .. ".json"
-	local canFile = writefile and readfile and isfile and makefolder and isfolder
-	local canSave = canFile and true or false
-	local data = { total = 0, day = "", today = 0, history = {}, points = {} }
-	local session = 0
+local LB = { Board = "PSXRebornGingerbread", Base = "https://ps99.biggamesapi.io/v1/leaderboards/", Rows = 25, Interval = 20, Ids = {}, Scores = {} }
+local LBHttp = game:GetService("HttpService")
 
-	if canFile then
-		local ok = pcall(function()
-			if not isfile(file) then return end
-			local d = Http:JSONDecode(readfile(file))
-			data.total = tonumber(d.total) or 0
-			data.day = tostring(d.day or "")
-			data.today = tonumber(d.today) or 0
-			data.history = type(d.history) == "table" and d.history or {}
-			for _, p in ipairs(type(d.points) == "table" and d.points or {}) do
-				if tonumber(p[1]) and tonumber(p[2]) then data.points[#data.points + 1] = { tonumber(p[1]), tonumber(p[2]) } end
+local LBSection = NoEventPage:Section({ Name = "Gingerbread Leaderboard", Side = 2, Icon = "https://files.catbox.moe/61a2kb.png" })
+local LBMe = LBSection:Paragraph({ Name = LocalPlayer.Name .. " (you)", Text = "-" })
+local LBTop = LBSection:Paragraph({ Name = "Top 25", Text = "-" })
+
+local function lbGet(path)
+	local ok, body = pcall(function() return game:HttpGet(LB.Base .. path) end)
+	if not ok then return nil end
+	local okJ, json = pcall(LBHttp.JSONDecode, LBHttp, body)
+	if not okJ or type(json) ~= "table" or json.status ~= "ok" then return nil end
+	return json.data
+end
+
+local function lbNum(n)
+	local s = tostring(math.floor(tonumber(n) or 0))
+	local r = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+	return (r:gsub("^,", ""))
+end
+
+local function lbSet(paragraph, text)
+	pcall(function() paragraph:SetText(text) end)
+end
+
+-- "#rank - score" for a UserID; withGap adds how much is needed to pass the player above
+local function lbPlayerText(userId, withGap)
+	local data = lbGet(LB.Board .. "/players/" .. userId)
+	local entry = data and data.entry
+	if not entry then return "Not in the top 10,000 (or request failed)" end
+	local text = "#" .. entry.Rank .. "  -  " .. lbNum(entry.Value)
+	if withGap and entry.Rank > 1 then
+		-- pageSize 1 + page = rank-1 gives exactly the row above
+		local above = lbGet(LB.Board .. "?page=" .. (entry.Rank - 1) .. "&pageSize=1")
+		local row = above and above.entries and above.entries[1]
+		if row then text = text .. "\nTo pass #" .. row.Rank .. ": " .. lbNum(row.Value - entry.Value + 1) end
+	end
+	return text, entry
+end
+
+local function lbUserIdByName(name)
+	local key = name:lower()
+	if LB.Ids[key] then return LB.Ids[key] end
+	local ok, id = pcall(function() return Players:GetUserIdFromNameAsync(name) end)
+	if ok and id then
+		LB.Ids[key] = id
+		return id
+	end
+	return nil
+end
+
+local function lbUpdateTop()
+	local top = lbGet(LB.Board .. "?page=1&pageSize=" .. LB.Rows)
+	if not (top and type(top.entries) == "table") then
+		lbSet(LBTop, "Request failed")
+		return
+	end
+	local lines = {}
+	for _, e in ipairs(top.entries) do
+		local nm = e.DisplayName or e.Name or tostring(e.UserID)
+		lines[#lines + 1] = string.format("#%d  %s  -  %s%s", e.Rank, nm, lbNum(e.Value), e.UserID == LocalPlayer.UserId and "  <" or "")
+	end
+	lbSet(LBTop, table.concat(lines, "\n"))
+end
+
+local function lbUpdateMe()
+	local text, entry = lbPlayerText(LocalPlayer.UserId, true)
+	lbSet(LBMe, text)
+end
+
+LBSection:Divider()
+
+LBSection:Textbox({
+	Flag = "GingerLbNick",
+	Placeholder = "Search nickname",
+	Finished = true,
+	Callback = function() task.spawn(function() if LB.UpdateFound then LB.UpdateFound() end end) end
+})
+local LBFound = LBSection:Paragraph({ Name = "Searched player", Text = "-" })
+
+function LB.UpdateFound()
+	local name = tostring(Library.Flags["GingerLbNick"] or ""):gsub("%s", "")
+	if name == "" then
+		lbSet(LBFound, "-")
+		return
+	end
+	local id = lbUserIdByName(name)
+	lbSet(LBFound, id and (name .. ": " .. lbPlayerText(id, false)) or "Player not found")
+end
+
+LBSection:Divider()
+
+local LBPlayers = LBSection:Paragraph({ Name = "Players on server", Text = "-" })
+LB.Scores = {}
+
+local function lbPlayerNames()
+	local names = {}
+	for _, p in ipairs(Players:GetPlayers()) do names[#names + 1] = p.Name end
+	table.sort(names)
+	return names
+end
+
+-- refetch = true asks the API for everyone, false only for players without cached score
+local function lbUpdatePlayers(refetch)
+	local list = Players:GetPlayers()
+	for _, p in ipairs(list) do
+		if not alive() then return end
+		if refetch or LB.Scores[p.UserId] == nil then
+			local data = lbGet(LB.Board .. "/players/" .. p.UserId)
+			local e = data and data.entry
+			local rank, value = e and tonumber(e.Rank), e and tonumber(e.Value)
+			if data or LB.Scores[p.UserId] == nil then
+				LB.Scores[p.UserId] = (rank and value) and { Rank = rank, Value = value } or false
 			end
-		end)
-		if not ok then canSave = false end -- unreadable file: do not overwrite the old count
-	end
-
-	local section = NoEventPage:Section({ Name = "Gingerbread Counter", Side = 2, Icon = "https://files.catbox.moe/61a2kb.png" })
-	local info = section:Paragraph({ Name = "Broken chests", Text = "-" })
-
-	-- graph of the total count; the extra "now" point draws the line up to the current moment (it is not saved)
-	local chartPoints = table.clone(data.points)
-	chartPoints[#chartPoints + 1] = { os.time(), data.total }
-	local chart = section.Chart and section:Chart({
-		Name = "Gingerbread chests",
-		Flag = "GingerChartRange",
-		Height = 120,
-		Default = "24H",
-		MaxStored = 10000,
-		Points = chartPoints
-	}) or nil
-
-	local function show()
-		local today = data.day == os.date("%Y-%m-%d") and data.today or 0
-		local lines = { "Total: " .. data.total, "Today: " .. today, "This session: " .. session }
-		if #data.history > 0 then
-			lines[#lines + 1] = "Last:"
-			for _, h in ipairs(data.history) do lines[#lines + 1] = tostring(h) end
+			task.wait(0.1)
 		end
-		if not canSave then lines[#lines + 1] = "Not saving (file error or unsupported executor)" end
-		pcall(function() info:SetText(table.concat(lines, "\n")) end)
 	end
 
-	_G.GingerOnBroken = function(area)
-		local day = os.date("%Y-%m-%d")
-		if data.day ~= day then data.day, data.today = day, 0 end
-		data.total += 1
-		data.today += 1
-		session += 1
-		table.insert(data.history, 1, os.date("%d.%m %H:%M") .. "  " .. tostring(area))
-		while #data.history > 5 do table.remove(data.history) end
-		local now = os.time()
-		data.points[#data.points + 1] = { now, data.total }
-		while #data.points > 5000 do table.remove(data.points, 1) end
-		if chart then pcall(function() chart:AddPoint(data.total, now) end) end
-		if canSave then
-			local ok = pcall(function()
-				if not isfolder(Library.Folders.Directory) then makefolder(Library.Folders.Directory) end
-				if not isfolder(dir) then makefolder(dir) end
-				writefile(file, Http:JSONEncode(data))
-			end)
-			if not ok then canSave = false end
+	local rows = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		rows[#rows + 1] = { Player = p, Score = LB.Scores[p.UserId] or nil }
+	end
+	table.sort(rows, function(a, b)
+		if a.Score and b.Score then return a.Score.Rank < b.Score.Rank end
+		if (a.Score ~= nil) ~= (b.Score ~= nil) then return a.Score ~= nil end
+		return a.Player.Name:lower() < b.Player.Name:lower()
+	end)
+
+	local lines = {}
+	for _, r in ipairs(rows) do
+		local mark = r.Player == LocalPlayer and "  <" or ""
+		if r.Score then
+			lines[#lines + 1] = string.format("#%d  %s  -  %s%s", r.Score.Rank, r.Player.Name, lbNum(r.Score.Value), mark)
+		else
+			lines[#lines + 1] = r.Player.Name .. "  -  not in the top 10,000" .. mark
 		end
-		show()
 	end
+	lbSet(LBPlayers, #lines > 0 and table.concat(lines, "\n") or "-")
+end
 
-	show()
+-- scores: refresh every LB.Interval sec
+task.spawn(function()
+	local since = LB.Interval
+	while alive() do
+		if since >= LB.Interval then
+			since = 0
+			pcall(lbUpdateTop)
+			pcall(lbUpdateMe)
+			pcall(LB.UpdateFound)
+		end
+		task.wait(1)
+		since += 1
+	end
+end)
+
+-- players on server: full refresh every LB.Interval sec, only new players when someone joins or leaves
+task.spawn(function()
+	local since = LB.Interval
+	local lastSig = ""
+	while alive() do
+		local sig = table.concat(lbPlayerNames(), "|")
+		local full = since >= LB.Interval
+		if full or sig ~= lastSig then
+			lastSig = sig
+			if full then since = 0 end
+			pcall(lbUpdatePlayers, full)
+		end
+		task.wait(1)
+		since += 1
+	end
+end)
+
+-- test: returns the number of top rows the API sends and my entry
+_G.GingerLBTest = function()
+	local top = lbGet(LB.Board .. "?page=1&pageSize=" .. LB.Rows)
+	local rows = top and top.entries and #top.entries
+	local text = lbPlayerText(LocalPlayer.UserId, false)
+	Library:Notification({ Title = "Leaderboard test", Description = (rows and ("Rows: " .. rows) or "Request failed") .. " | Me: " .. text, Duration = 8 })
+	return rows, text
+end
 end
 
 --AutoFarm--
