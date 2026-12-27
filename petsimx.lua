@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops alive
+-- Without it, re-running the GUI left old while-true loops aliveqq
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -952,6 +952,134 @@ _G.GingerLBTest = function()
 	local text = lbPlayerText(LocalPlayer.UserId, false)
 	Library:Notification({ Title = "Leaderboard test", Description = (rows and ("Rows: " .. rows) or "Request failed") .. " | Me: " .. text .. " | Chart points: " .. #LBStore.Points, Duration = 8 })
 	return rows, text
+end
+
+-- ===== GINGERBREAD BAN WATCH =====
+-- A watched top player who is missing from the top 100 while their score was above the 100th place is treated as removed
+-- (possibly banned). State is saved to a file so it survives rejoins and server hops.
+do
+local BW = { Keep = 6 * 3600, Recent = 3600, Interval = 60, Miss = {} }
+BW.File = LBStore.Dir .. "/BanWatch_" .. LocalPlayer.UserId .. ".json"
+
+local state = { SavedAt = 0, StartedAt = os.time(), Watch = {}, Removed = {} }
+if lbFiles then
+	pcall(function()
+		if not isfile(BW.File) then return end
+		local d = LBHttp:JSONDecode(readfile(BW.File))
+		if type(d) == "table" and type(d.Watch) == "table" and type(d.Removed) == "table"
+			and os.time() - (tonumber(d.SavedAt) or 0) < BW.Keep then
+			state = d
+		end
+	end)
+end
+
+local function bwSave()
+	state.SavedAt = os.time()
+	if not lbFiles then return end
+	pcall(function()
+		if not isfolder(Library.Folders.Directory) then makefolder(Library.Folders.Directory) end
+		if not isfolder(LBStore.Dir) then makefolder(LBStore.Dir) end
+		writefile(BW.File, LBHttp:JSONEncode(state))
+	end)
+end
+
+local section = NoEventPage:Section({ Name = "Gingerbread Ban Watch", Side = 1, Icon = "https://files.catbox.moe/61a2kb.png" })
+local statusText = section:Paragraph({ Name = "Status", Text = "Loading top 25..." })
+local meText = section:Paragraph({ Name = "Your place", Text = "-" })
+local removedText = section:Paragraph({ Name = "Removed from top", Text = "-" })
+
+local function bwRender(requestOk)
+	local now = os.time()
+	while state.Removed[1] and now - state.Removed[1].At > BW.Keep do table.remove(state.Removed, 1) end
+
+	local recent, lines = 0, {}
+	for i = #state.Removed, 1, -1 do
+		local r = state.Removed[i]
+		if now - r.At < BW.Recent then recent = recent + 1 end
+		if #lines < 10 then
+			lines[#lines + 1] = string.format("#%d  %s  -  %s  (%s ago)", r.Rank, r.Name, lbNum(r.Value), lbSpan(now - r.At))
+		end
+	end
+
+	local text
+	if recent > 0 then
+		text = "DANGER: " .. recent .. " removed in the last hour. Better not to farm now"
+	else
+		text = "OK: no removals in the last " .. lbSpan(math.min(now - state.StartedAt, BW.Recent))
+	end
+	if not requestOk then text = text .. "\n(last request failed, data may be old)" end
+
+	lbSet(statusText, text)
+	lbSet(removedText, #lines > 0 and table.concat(lines, "\n") or "Nobody")
+end
+
+local function bwUpdateMe()
+	local data = lbGet(LB.Board .. "/players/" .. LocalPlayer.UserId)
+	local entry = data and data.entry
+	if not entry then return end
+	state.StartRank = state.StartRank or entry.Rank
+	lbSet(meText, "At start: #" .. state.StartRank .. "\nNow: #" .. entry.Rank .. "  -  " .. lbNum(entry.Value))
+end
+
+local function bwRemoved(w)
+	state.Removed[#state.Removed + 1] = { Name = w.Name, Rank = w.Rank, Value = w.Value, At = os.time() }
+	pcall(function()
+		Library:Notification({
+			Title = "Ban Watch",
+			Description = w.Name .. " disappeared from #" .. w.Rank .. " (probably banned)",
+			Duration = 15
+		})
+	end)
+end
+
+local function bwCheck()
+	local top = lbGet(LB.Board .. "?page=1&pageSize=100")
+	local entries = top and top.entries
+	if type(entries) ~= "table" or #entries < LB.Rows then return false end
+
+	local floor = #entries >= 100 and tonumber(entries[#entries].Value) or 0
+	local present = {}
+	for _, e in ipairs(entries) do
+		local id = tostring(e.UserID)
+		present[id] = true
+		BW.Miss[id] = nil
+		if state.Watch[id] or e.Rank <= LB.Rows then
+			state.Watch[id] = { Name = e.DisplayName or e.Name or id, Rank = e.Rank, Value = tonumber(e.Value) or 0 }
+		end
+	end
+
+	local missing = {}
+	for id, w in pairs(state.Watch) do
+		if not present[id] then missing[#missing + 1] = { id, w } end
+	end
+
+	for _, m in ipairs(missing) do
+		if not alive() then return false end
+		local id, w = m[1], m[2]
+		if w.Value <= floor then
+			state.Watch[id] = nil -- could have been simply pushed out of the top 100
+		else
+			BW.Miss[id] = (BW.Miss[id] or 0) + 1
+			if BW.Miss[id] >= 2 then -- two checks in a row, so one cached or broken page does not count
+				local data = lbGet(LB.Board .. "/players/" .. id)
+				if not (data and data.entry) then bwRemoved(w) end
+				state.Watch[id] = nil
+				BW.Miss[id] = nil
+			end
+		end
+	end
+	return true
+end
+
+task.spawn(function()
+	while alive() do
+		local ok, result = pcall(bwCheck)
+		pcall(bwUpdateMe)
+		pcall(bwRender, ok and result)
+		bwSave()
+		task.wait(BW.Interval)
+	end
+end)
 end
 end
 
