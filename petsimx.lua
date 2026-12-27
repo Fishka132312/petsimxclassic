@@ -1022,6 +1022,7 @@ do
 local BW = { Keep = 6 * 3600, Recent = 3600, Interval = 60, Miss = {} }
 -- stall detection: a top player who was gaining points and then stays frozen (possibly banned but left on the board)
 BW.StallTime, BW.StallChecks, BW.WaveWindow, BW.WaveSize, BW.MaxGap = 600, 5, 600, 3, 300
+BW.ShowAfter = 3600 -- show a stopped player only after this many seconds without score changes
 BW.File = LBStore.Dir .. "/BanWatch_" .. LocalPlayer.UserId .. ".json"
 
 local state = { SavedAt = 0, StartedAt = os.time(), Watch = {}, Removed = {} }
@@ -1047,7 +1048,7 @@ end
 
 LB.IdleMark = function(userId)
 	local a = state.Activity[tostring(userId)]
-	if not (a and a.Stalled) then return "" end
+	if not (a and a.Stalled and os.time() - a.Since >= BW.ShowAfter) then return "" end
 	return "  [STOPPED " .. lbSpan(os.time() - a.Since) .. "]"
 end
 
@@ -1102,9 +1103,14 @@ local function bwRender(requestOk)
 
 	local stalled, wave = bwStalled()
 	local stalledLines = {}
-	for i = 1, math.min(#stalled, 15) do
-		local p = stalled[i]
-		stalledLines[i] = string.format("#%d  %s  -  %s  (frozen %s)", p.Rank, p.Name, lbNum(p.Value), lbSpan(now - p.Since))
+	local longStopped = 0
+	for _, p in ipairs(stalled) do
+		if now - p.Since >= BW.ShowAfter then
+			longStopped = longStopped + 1
+			if #stalledLines < 15 then
+				stalledLines[#stalledLines + 1] = string.format("#%d  %s  -  %s  (frozen %s)", p.Rank, p.Name, lbNum(p.Value), lbSpan(now - p.Since))
+			end
+		end
 	end
 
 	local text
@@ -1112,8 +1118,8 @@ local function bwRender(requestOk)
 		text = "DANGER: " .. recent .. " removed in the last hour. Better not to farm now"
 	elseif wave >= BW.WaveSize then
 		text = "DANGER: " .. wave .. " players stopped at about the same time. Possible ban wave"
-	elseif #stalled > 0 then
-		text = "CAUTION: " .. #stalled .. " stopped farming (could also be just offline)"
+	elseif longStopped > 0 then
+		text = "CAUTION: " .. longStopped .. " stopped farming (could also be just offline)"
 	else
 		text = "OK: no removals or stops detected (watching " .. lbSpan(math.min(now - state.StartedAt, BW.Recent)) .. ")"
 	end
@@ -1166,7 +1172,7 @@ local function bwTrackActivity(entries)
 			state.Activity[id] = a
 		elseif value ~= a.Value then
 			a.Active = value > a.Value or a.Active
-			a.Value, a.Since, a.Idle, a.Stalled = value, now, 0, false
+			a.Value, a.Since, a.Idle, a.Stalled, a.Told = value, now, 0, false, false
 		elseif boardMoved then
 			a.Idle = a.Idle + 1
 		end
@@ -1175,6 +1181,9 @@ local function bwTrackActivity(entries)
 		if not a.Stalled and a.Active and e.UserID ~= LocalPlayer.UserId
 			and a.Idle >= BW.StallChecks and now - a.Since >= BW.StallTime then
 			a.Stalled = true
+		end
+		if a.Stalled and not a.Told and now - a.Since >= BW.ShowAfter then
+			a.Told = true
 			pcall(function()
 				Library:Notification({
 					Title = "Ban Watch",
