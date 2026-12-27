@@ -675,7 +675,7 @@ end
 -- ===== GINGERBREAD LEADERBOARD =====
 -- BIG Games public API: GET /v1/leaderboards/:id?page&pageSize (max 100) and /:id/players/:userId, cached for 60s.
 do
-local LB = { Board = "PSXRebornGingerbread", Base = "https://ps99.biggamesapi.io/v1/leaderboards/", Rows = 25, Interval = 20, Ids = {}, Scores = {} }
+local LB = { Board = "PSXRebornGingerbread", Base = "https://ps99.biggamesapi.io/v1/leaderboards/", Rows = 50, Interval = 20, Ids = {}, Scores = {} }
 local LBHttp = game:GetService("HttpService")
 
 -- history of my own score: saved to <config folder>/Leaderboard/Gingerbread_<UserId>.json (name, rank, score), drawn by the Chart below
@@ -720,7 +720,7 @@ local LBChart = LBSection.Chart and LBSection:Chart({
 	MaxStored = 10000,
 	Points = LBStore.Points
 }) or nil
-local LBTop = LBSection:Paragraph({ Name = "Top 25", Text = "-" })
+local LBTop = LBSection:Paragraph({ Name = "Top " .. LB.Rows, Text = "-" })
 
 local function lbGet(path)
 	local ok, body = pcall(function() return game:HttpGet(LB.Base .. path) end)
@@ -832,7 +832,8 @@ local function lbUpdateTop()
 	local lines = {}
 	for _, e in ipairs(top.entries) do
 		local nm = e.DisplayName or e.Name or tostring(e.UserID)
-		lines[#lines + 1] = string.format("#%d  %s  -  %s%s", e.Rank, nm, lbNum(e.Value), e.UserID == LocalPlayer.UserId and "  <" or "")
+		local idle = LB.IdleMark and LB.IdleMark(e.UserID) or ""
+		lines[#lines + 1] = string.format("#%d  %s  -  %s%s%s", e.Rank, nm, lbNum(e.Value), idle, e.UserID == LocalPlayer.UserId and "  <" or "")
 	end
 	lbSet(LBTop, table.concat(lines, "\n"))
 end
@@ -959,6 +960,8 @@ end
 -- (possibly banned). State is saved to a file so it survives rejoins and server hops.
 do
 local BW = { Keep = 6 * 3600, Recent = 3600, Interval = 60, Miss = {} }
+-- stall detection: a top player who was gaining points and then stays frozen (possibly banned but left on the board)
+BW.StallTime, BW.StallChecks, BW.WaveWindow, BW.WaveSize, BW.MaxGap = 600, 5, 600, 3, 300
 BW.File = LBStore.Dir .. "/BanWatch_" .. LocalPlayer.UserId .. ".json"
 
 local state = { SavedAt = 0, StartedAt = os.time(), Watch = {}, Removed = {} }
@@ -973,6 +976,21 @@ if lbFiles then
 	end)
 end
 
+-- after a long pause nothing is known about the players, so unconfirmed idle timers start over
+local bwGap = os.time() - (tonumber(state.SavedAt) or 0) > BW.MaxGap
+state.Activity = type(state.Activity) == "table" and state.Activity or {}
+if bwGap then
+	for _, a in pairs(state.Activity) do
+		if not a.Stalled then a.Since, a.Idle = os.time(), 0 end
+	end
+end
+
+LB.IdleMark = function(userId)
+	local a = state.Activity[tostring(userId)]
+	if not (a and a.Stalled) then return "" end
+	return "  [STOPPED " .. lbSpan(os.time() - a.Since) .. "]"
+end
+
 local function bwSave()
 	state.SavedAt = os.time()
 	if not lbFiles then return end
@@ -984,9 +1002,30 @@ local function bwSave()
 end
 
 local section = NoEventPage:Section({ Name = "Gingerbread Ban Watch", Side = 1, Icon = "https://files.catbox.moe/61a2kb.png" })
-local statusText = section:Paragraph({ Name = "Status", Text = "Loading top 25..." })
+local statusText = section:Paragraph({ Name = "Status", Text = "Loading top..." })
 local meText = section:Paragraph({ Name = "Your place", Text = "-" })
+local stalledText = section:Paragraph({ Name = "Stopped farming", Text = "-" })
 local removedText = section:Paragraph({ Name = "Removed from top", Text = "-" })
+
+-- returns the stalled players (newest first) and the biggest group that stopped at about the same time
+local function bwStalled()
+	local now, list = os.time(), {}
+	for _, a in pairs(state.Activity) do
+		if a.Stalled then list[#list + 1] = a end
+	end
+	table.sort(list, function(a, b) return a.Since > b.Since end)
+
+	local wave = 0
+	for i, first in ipairs(list) do
+		if now - first.Since > BW.Recent then break end
+		local n = 0
+		for j = i, #list do
+			if first.Since - list[j].Since <= BW.WaveWindow then n = n + 1 end
+		end
+		wave = math.max(wave, n)
+	end
+	return list, wave
+end
 
 local function bwRender(requestOk)
 	local now = os.time()
@@ -1001,15 +1040,27 @@ local function bwRender(requestOk)
 		end
 	end
 
+	local stalled, wave = bwStalled()
+	local stalledLines = {}
+	for i = 1, math.min(#stalled, 15) do
+		local p = stalled[i]
+		stalledLines[i] = string.format("#%d  %s  -  %s  (frozen %s)", p.Rank, p.Name, lbNum(p.Value), lbSpan(now - p.Since))
+	end
+
 	local text
 	if recent > 0 then
 		text = "DANGER: " .. recent .. " removed in the last hour. Better not to farm now"
+	elseif wave >= BW.WaveSize then
+		text = "DANGER: " .. wave .. " players stopped at about the same time. Possible ban wave"
+	elseif #stalled > 0 then
+		text = "CAUTION: " .. #stalled .. " stopped farming (could also be just offline)"
 	else
-		text = "OK: no removals in the last " .. lbSpan(math.min(now - state.StartedAt, BW.Recent))
+		text = "OK: no removals or stops detected (watching " .. lbSpan(math.min(now - state.StartedAt, BW.Recent)) .. ")"
 	end
 	if not requestOk then text = text .. "\n(last request failed, data may be old)" end
 
 	lbSet(statusText, text)
+	lbSet(stalledText, #stalledLines > 0 and table.concat(stalledLines, "\n") or "Nobody")
 	lbSet(removedText, #lines > 0 and table.concat(lines, "\n") or "Nobody")
 end
 
@@ -1030,6 +1081,56 @@ local function bwRemoved(w)
 			Duration = 15
 		})
 	end)
+end
+
+local function bwTrackActivity(entries)
+	local now = os.time()
+
+	-- if nobody's score changed, the API page is cached or frozen: do not count this check
+	local boardMoved = false
+	for _, e in ipairs(entries) do
+		local a = state.Activity[tostring(e.UserID)]
+		if a and a.Value ~= tonumber(e.Value) then
+			boardMoved = true
+			break
+		end
+	end
+
+	local present = {}
+	for _, e in ipairs(entries) do
+		local id, value = tostring(e.UserID), tonumber(e.Value) or 0
+		present[id] = true
+		local a = state.Activity[id]
+		if not a then
+			a = { Value = value, Since = now, Idle = 0, Active = false }
+			state.Activity[id] = a
+		elseif value ~= a.Value then
+			a.Active = value > a.Value or a.Active
+			a.Value, a.Since, a.Idle, a.Stalled = value, now, 0, false
+		elseif boardMoved then
+			a.Idle = a.Idle + 1
+		end
+		a.Name, a.Rank = e.DisplayName or e.Name or id, e.Rank
+
+		if not a.Stalled and a.Active and e.UserID ~= LocalPlayer.UserId
+			and a.Idle >= BW.StallChecks and now - a.Since >= BW.StallTime then
+			a.Stalled = true
+			pcall(function()
+				Library:Notification({
+					Title = "Ban Watch",
+					Description = a.Name .. " (#" .. a.Rank .. ") stopped farming",
+					Duration = 10
+				})
+			end)
+		end
+	end
+
+	-- players outside the top are kept only while marked as stopped
+	for id, a in pairs(state.Activity) do
+		if not present[id] and (not a.Stalled or now - a.Since > BW.Keep) then
+			state.Activity[id] = nil
+		end
+	end
 end
 
 local function bwCheck()
@@ -1062,12 +1163,16 @@ local function bwCheck()
 			BW.Miss[id] = (BW.Miss[id] or 0) + 1
 			if BW.Miss[id] >= 2 then -- two checks in a row, so one cached or broken page does not count
 				local data = lbGet(LB.Board .. "/players/" .. id)
-				if not (data and data.entry) then bwRemoved(w) end
+				if not (data and data.entry) then
+					bwRemoved(w)
+					state.Activity[id] = nil
+				end
 				state.Watch[id] = nil
 				BW.Miss[id] = nil
 			end
 		end
 	end
+	bwTrackActivity(entries)
 	return true
 end
 
