@@ -3962,7 +3962,6 @@ do
 					local okB, res = pcall(breakGinger, chest, alive, mode == "legit")
 					broke, done = okB and res == true, true
 					_G.GingerError = not okB and tostring(res) or nil
-					if broke and _G.GingerOnBroken then pcall(_G.GingerOnBroken, coinArea) end
 					-- one chest per server: the GUI hops as soon as this flag is set, without finishing the walk
 					if broke and alive() and _G.GingerHopOn and _G.GingerHopOn() then
 						local extra = hopFast() and tonumber(_G.GingerHopLootWait) or 0
@@ -3975,9 +3974,18 @@ do
 					return alive() and not done
 				end
 				if mode == "legit" then
-					-- send the pets right away, the character walks at the same time
+					local far = not roamed and r ~= nil and (r.Position - pos).Magnitude > 80
+					local hopping = _G.GingerHopOn and _G.GingerHopOn()
+					-- without Server Hop a far chest: teleport first, then send the pets
+					-- (pets sent from far away stay behind and only the remote hits work)
+					if far and not hopping then
+						Ginger.status = "Teleporting to " .. tostring(coinArea)
+						teleportToArea(coinArea, walking)
+						task.wait(0.5)
+					end
+					-- send the pets, the character walks at the same time
 					task.spawn(attack)
-					if not roamed and r and (r.Position - pos).Magnitude > 80 then
+					if far and hopping then
 						teleportToArea(coinArea, walking)
 					end
 					local radius = ROAM.chestRadius(chest)
@@ -4291,7 +4299,7 @@ do
 		Ginger.token += 1
 		for _, c in ipairs(Ginger.conns) do c:Disconnect() end
 		table.clear(Ginger.conns)
-		Ginger.pending = nil
+		Ginger.pending, Ginger.reactAt, Ginger.seen = nil, nil, nil
 		if not on then
 			Ginger.status = "Off"
 			Instant.restore()
@@ -4317,10 +4325,29 @@ do
 			while Ginger.on and Ginger.token == tok do
 				if not Ginger.busy and not Ginger.sweeping and _G.GingerConfigReady ~= false then
 					Ginger.status = "Waiting for a Gingerbread Chest"
-					if Ginger.pending or findGinger() then
-						local area = Ginger.pending
-						Ginger.pending = nil
-						gingerTrip(area, tok)
+					local chest = findGinger()
+					if Ginger.pending or chest then
+						-- reaction delay (GUI slider) + up to 20% random, so the trip does not start the same instant every time.
+						-- Not used with Server Hop.
+						local delay = not (_G.GingerHopOn and _G.GingerHopOn())
+							and tonumber(_G.GingerReactDelay and _G.GingerReactDelay()) or 0
+						if delay > 0 and not Ginger.reactAt then
+							Ginger.reactAt = os.clock() + delay * (1 + math.random() * 0.2)
+						end
+						if chest then Ginger.seen, Ginger.seenWorld = chest, Library.WorldCmds.Get() end
+						local left = delay > 0 and Ginger.reactAt - os.clock() or 0
+						if left > 0 then
+							Ginger.status = string.format("Chest spawned, going in %d s", math.ceil(left))
+						else
+							-- someone else broke the chest while we were waiting (same world only: elsewhere it can't be seen)
+							local broken = Ginger.seen and not chest and not Ginger.seen.Parent
+								and Ginger.seenWorld == Library.WorldCmds.Get()
+							local area = Ginger.pending
+							Ginger.pending, Ginger.reactAt, Ginger.seen = nil, nil, nil
+							if not broken then gingerTrip(area, tok) end
+						end
+					else
+						Ginger.reactAt, Ginger.seen = nil, nil
 					end
 				end
 				task.wait(_G.GingerNoDelay ~= false and 0.05 or 0.3)
