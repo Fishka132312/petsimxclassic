@@ -1,8 +1,49 @@
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))()
 local CheatName = "Evade"
 
+-- ===== SCRIPT CACHE =====
+-- Downloaded code is kept on disk for CACHE_TTL sec, so rejoins and server hops skip HTTP.da
+-- After updating GitHub call _G.ClearScriptCache() (or set _G.NoScriptCache = true before running).
+local CACHE_TTL = 600
+local cacheDir = CheatName .. "/Cache"
+local cacheHits, cacheFiles = 0, {}
+
+local function fetch(url)
+	local file = cacheDir .. "/" .. url:match("[^/]+$")
+	cacheFiles[file] = true
+	local saved, savedAt
+	pcall(function()
+		local text = readfile(file)
+		local at, body = text:match("^%-%-cached:(%d+)\n(.*)$")
+		saved, savedAt = body, tonumber(at)
+	end)
+	if saved and not _G.NoScriptCache and os.time() - savedAt < CACHE_TTL then
+		cacheHits += 1
+		return saved
+	end
+	local ok, code = pcall(function() return game:HttpGet(url) end)
+	if ok and type(code) == "string" and loadstring(code) then
+		pcall(function()
+			if not isfolder(CheatName) then makefolder(CheatName) end
+			if not isfolder(cacheDir) then makefolder(cacheDir) end
+			writefile(file, "--cached:" .. os.time() .. "\n" .. code)
+		end)
+		return code
+	end
+	-- GitHub did not answer: an old copy is better than nothing
+	if saved then return saved end
+	error("download failed: " .. url)
+end
+
+_G.ClearScriptCache = function()
+	for file in pairs(cacheFiles) do
+		pcall(delfile, file)
+	end
+end
+
+local Library = loadstring(fetch("https://raw.githubusercontent.com/Fishka132312/MeowlGui/refs/heads/main/source/library.lua"))()
+
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops aliveвф
+-- Without it, re-running the GUI left old while-true loops alive
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -116,35 +157,43 @@ function Loader.Off(name)
 	return table.find(Loader.Disabled, name) ~= nil
 end
 
--- ===== SCRIPT LOADING (parallel) =====
--- If something breaks because of __namecall hooks, go back to sequential loading
--- (task.wait(0.1) between scripts instead of parallel).
+-- ===== SCRIPT LOADING =====
+-- Downloads run in parallel, then the scripts start in list order without pauses.
 -- load timings in seconds, shown by _G.LoadTest()
 local loadStart = os.clock()
 _G.LoadStats = { Scripts = 0, Preload = 0, Total = 0, PerScript = {} }
 
 do
-	local pending = #scripts
-	for _, scriptName in ipairs(scripts) do
+	local codes, pending = {}, #scripts
+	for i, scriptName in ipairs(scripts) do
+		task.spawn(function()
+			local ok, code = pcall(fetch, baseUrl .. scriptName)
+			codes[i] = ok and code or false
+			pending -= 1
+		end)
+	end
+	local t0 = os.clock()
+	while pending > 0 and os.clock() - t0 < 30 do
+		task.wait()
+	end
+
+	local running = #scripts
+	for i, scriptName in ipairs(scripts) do
 		task.spawn(function()
 			local started = os.clock()
-			local ok, err = pcall(function()
-				local code = game:HttpGet(baseUrl .. scriptName)
-				if not code then error("empty response") end
-				loadstring(code)()
+			local ok = pcall(function()
+				loadstring(codes[i])()
 			end)
 			if not ok then
 				table.insert(failedScripts, scriptName)
 			end
 			_G.LoadStats.PerScript[scriptName] = os.clock() - started
-			pending -= 1
+			running -= 1
 		end)
-		task.wait(0.05) -- small offset to keep the launch order
 	end
-	local waited = 0
-	while pending > 0 and waited < 30 do
-		task.wait(0.1)
-		waited += 0.1
+	t0 = os.clock()
+	while running > 0 and os.clock() - t0 < 30 do
+		task.wait()
 	end
 end
 _G.LoadStats.Scripts = os.clock() - loadStart
@@ -160,6 +209,15 @@ do
 		end
 	end
 
+	local checks = 0
+	local function parallel(fn)
+		checks += 1
+		task.spawn(function()
+			pcall(fn)
+			checks -= 1
+		end)
+	end
+
 	-- no waiting for scripts that are switched off
 	if not Loader.Off("AutoFarm") then
 		waitUntil(function() return _G.PetTools end, 4)
@@ -173,7 +231,7 @@ do
 			local types = cm.GetCoinTypes and cm.GetCoinTypes() or {}
 			return #loc, table.concat(loc, "|") .. "##" .. table.concat(types, "|")
 		end
-		do
+		parallel(function()
 			local waited, stable, last = 0, 0, ""
 			while waited < 20 do
 				local n, sig = snapshot()
@@ -186,11 +244,11 @@ do
 				task.wait(0.25)
 				waited += 0.25
 			end
-		end
+		end)
 
 		-- equipped pets: present and unchanged for 1 sec (10 sec max)
 		-- (waiting only for n > 0 built the window with part of the pets loaded, so the slider got a lower max)
-		do
+		parallel(function()
 			local waited, stable, last = 0, 0, -1
 			while waited < 10 do
 				local T = _G.PetTools
@@ -208,10 +266,10 @@ do
 				task.wait(0.25)
 				waited += 0.25
 			end
-		end
+		end)
 	end
 
-	if not Loader.Off("EggsOpen") then
+	if not Loader.Off("EggsOpen") then parallel(function()
 		waitUntil(function() return _G.EggTools end, 4)
 
 		-- eggs on the map (up to 10 sec)
@@ -219,6 +277,10 @@ do
 			local E = _G.EggTools
 			return E and #E.GetEggNames() > 0
 		end, 10)
+	end) end
+
+	while checks > 0 do
+		task.wait(0.05)
 	end
 end
 _G.LoadStats.Total = os.clock() - loadStart
@@ -4604,7 +4666,7 @@ _G.LoadTest = function()
 	end
 	Library:Notification({
 		Title = "Load test",
-		Description = string.format("Total %.1f s | scripts %.1f s | waiting %.1f s | slowest %s %.1f s", stats.Total, stats.Scripts, stats.Preload, slowName, slowTime),
+		Description = string.format("Total %.1f s | scripts %.1f s | waiting %.1f s | from cache %d | slowest %s %.1f s", stats.Total, stats.Scripts, stats.Preload, cacheHits, slowName, slowTime),
 		Duration = 10
 	})
 	return stats
