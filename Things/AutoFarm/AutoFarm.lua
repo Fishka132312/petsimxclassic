@@ -1,4 +1,4 @@
--- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)цц
+-- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)вф
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -2028,11 +2028,13 @@ do
 		return ok and res and true or false
 	end
 
-	-- Server Hop without legit options = no artificial delays (_G.GingerNoDelay = false restores them)
+	-- Server Hop = no artificial delays in any teleport mode (_G.GingerNoDelay = false restores them)
 	local function hopFast()
-		if _G.GingerNoDelay == false then return false end
-		if _G.GingerLocationCheck and _G.GingerLocationCheck() then return false end
-		return not (_G.GingerMode and _G.GingerMode() == "legit")
+		return _G.GingerNoDelay ~= false
+	end
+
+	local function hopQuick()
+		return hopFast() and (_G.GingerSweeping or (_G.GingerHopOn and _G.GingerHopOn())) and true or false
 	end
 
 	local function changeWorld(area, world)
@@ -2094,7 +2096,7 @@ do
 		if not remote then return false, "Performed Teleport remote not found" end
 		pcall(Library.Signal.Fire, "Teleporting")
 		-- right after a world change there is no pause at the first area
-		local quick = _G.GingerSweeping and hopFast()
+		local quick = hopQuick()
 		if not (loaded or quick) then task.wait(0.25) end
 		local cf = pad.CFrame
 		root.Parent:PivotTo(cf + cf.UpVector * (hum.HipHeight + root.Size.Y / 2))
@@ -2116,7 +2118,7 @@ do
 				local okCall, ok, err = pcall(doTeleport, area)
 				Library.Variables.Teleporting = false
 				if okCall and ok then
-					task.wait(_G.GingerSweeping and (hopFast() and 0 or 0.05) or 0.5)
+					task.wait(hopQuick() and 0 or (_G.GingerSweeping and 0.05 or 0.5))
 					return true
 				end
 				lastErr = tostring(okCall and err or ok)
@@ -3467,6 +3469,66 @@ do
 	-- While a trip runs _G.GingerBusy and _G.RankTripBusy are true (other automation waits).
 	local Ginger = { on = false, token = 0, busy = false, status = "Off", pending = nil, conns = {}, done = setmetatable({}, { __mode = "k" }) }
 
+	-- The game's Coins script draws coins with a random delay of up to 10 sec unless Directory.Coins[name].instantSpawn
+	local Instant = { saved = {}, all = false, env = nil }
+
+	function Instant.apply(all)
+		pcall(function()
+			for name, def in pairs(Library.Directory.Coins) do
+				local want = _G.InstantCoins ~= false and (all or _G.InstantCoins == true
+					or tostring(name):lower():find("gingerbread chest", 1, true) ~= nil)
+				local old = Instant.saved[def]
+				if want and old == nil then
+					Instant.saved[def] = { value = def.instantSpawn }
+					def.instantSpawn = true
+				elseif not want and old then
+					def.instantSpawn = old.value
+					Instant.saved[def] = nil
+				end
+			end
+		end)
+	end
+
+	function Instant.restore()
+		for def, old in pairs(Instant.saved) do
+			pcall(function() def.instantSpawn = old.value end)
+		end
+		table.clear(Instant.saved)
+	end
+
+	function Instant.script()
+		if Instant.env then return Instant.env end
+		if not getsenv then return nil end
+		for _, d in ipairs(LocalPlayer.PlayerScripts:GetDescendants()) do
+			if d.Name == "Coins" and d:IsA("LocalScript") then
+				local ok, senv = pcall(getsenv, d)
+				if ok and type(senv) == "table" and type(senv.AddCoin) == "function" then
+					Instant.env = senv
+					return senv
+				end
+			end
+		end
+		return nil
+	end
+
+	-- draws a coin the server already has but the game has not shown yet
+	function Instant.draw(id, data)
+		local senv = Instant.script()
+		if not (senv and id and data) or CoinsFolder:FindFirstChild(id) then return end
+		if type(senv.AddCoinInstant) == "function" then pcall(senv.AddCoinInstant, id, data) end
+		if not CoinsFolder:FindFirstChild(id) then pcall(senv.AddCoin, id) end
+	end
+
+	-- test: how many coin types spawn instantly and whether the game's coin script was found
+	_G.InstantCoinsTest = function()
+		Instant.apply(Instant.all)
+		local n = 0
+		for _ in pairs(Instant.saved) do n += 1 end
+		local info = string.format("instant coin types: %d, coin script: %s", n, tostring(Instant.script() ~= nil))
+		notify(info)
+		return info
+	end
+
 	local function findGinger()
 		for coin in pairs(CoinManager.AllCoins) do
 			local hp = coin:GetAttribute("Health")
@@ -3504,8 +3566,19 @@ do
 		local lastHp, lastProgress = coin:GetAttribute("Health"), startAt
 		local remote = not legit
 		Ginger.target, Ginger.joined = id, joined
+		-- a removed coin fades out before it is destroyed: the fade already means "broken"
+		local model, alpha, faded = nil, 0, false
 
 		while alive() and coin.Parent do
+			local m = coin:FindFirstChild("Coin")
+			if m and m:IsA("BasePart") then
+				if m ~= model then
+					model, alpha = m, m.Transparency
+				elseif m.Transparency > alpha + 0.01 then
+					faded = true
+					break
+				end
+			end
 			local now = os.clock()
 			local hp = coin:GetAttribute("Health")
 			if hp and hp <= 0 then break end
@@ -3574,7 +3647,7 @@ do
 		end
 
 		local hp = coin:GetAttribute("Health")
-		local gone = not coin.Parent or (hp ~= nil and hp <= 0)
+		local gone = faded or not coin.Parent or (hp ~= nil and hp <= 0)
 		Ginger.target = nil
 		return gone and (next(joined) ~= nil or clicks > 0) and Library.WorldCmds.Get() == startWorld
 	end
@@ -3725,7 +3798,7 @@ do
 							end
 							task.wait(0.1)
 						else
-							task.wait(0.5)
+							task.wait(hopQuick() and 0.05 or 0.5)
 						end
 					end
 				end
@@ -3741,6 +3814,14 @@ do
 					local okB, res = pcall(breakGinger, chest, alive, mode == "legit")
 					broke, done = okB and res == true, true
 					_G.GingerError = not okB and tostring(res) or nil
+					if broke and _G.GingerOnBroken then pcall(_G.GingerOnBroken, coinArea) end
+					-- one chest per server: the GUI hops as soon as this flag is set, without finishing the walk
+					if broke and alive() and _G.GingerHopOn and _G.GingerHopOn() then
+						local extra = hopFast() and tonumber(_G.GingerHopLootWait) or 0
+						if extra > 0 then task.wait(extra) end
+						_G.GingerBrokenAt = os.clock()
+						_G.GingerBrokenHere = true
+					end
 				end
 				local function walking()
 					return alive() and not done
@@ -3772,16 +3853,10 @@ do
 					end
 					attack()
 				end
-				if broke and _G.GingerOnBroken then pcall(_G.GingerOnBroken, coinArea) end
 				if alive() then
 					Ginger.done[chest] = true
-					-- one chest per server: the GUI hops right away when this flag is set
-					local hopping = broke and _G.GingerHopOn and _G.GingerHopOn()
-					if hopping then _G.GingerBrokenHere = true end
-					local lootWait = tonumber(CONFIG.GingerLootWait) or 1.5
-					if hopping then
-						lootWait = hopFast() and (tonumber(_G.GingerHopLootWait) or 0) or 0
-					end
+					local hopping = _G.GingerHopOn and _G.GingerHopOn()
+					local lootWait = not hopping and (tonumber(CONFIG.GingerLootWait) or 1.5) or 0
 					if lootWait > 0 then task.wait(lootWait) end
 				end
 			end
@@ -3857,6 +3932,8 @@ do
 
 		Ginger.sweeping = true
 		_G.GingerSweeping = true
+		Instant.all = true
+		Instant.apply(true)
 		_G.GingerBusy, _G.RankTripBusy = true, true
 		local prevPause = _G.EggPlainPause
 		_G.EggPlainPause = true
@@ -3926,6 +4003,7 @@ do
 			local request = instant and findRemote(Library.Network.Invoke, "_remoteFunction", "RemoteFunction", "Get Coins")
 			local warned = false
 
+			local chestId, chestData
 			-- true = chest in this world, false = no chest, nil = no usable answer
 			local function askServer(old)
 				if not request then return nil end
@@ -3942,6 +4020,7 @@ do
 							if type(data) == "table" and type(data.n) == "string" and (tonumber(data.h) or 1) > 0
 								and data.n:lower():find("gingerbread chest", 1, true) then
 								chest = true
+								chestId, chestData = tostring(id), data
 							end
 						end
 						if not stale then return chest end
@@ -4002,7 +4081,7 @@ do
 							Ginger.status = "Checking location " .. area
 							if teleport(area) then
 								local w0 = os.clock()
-								while alive() and not found() and os.clock() - w0 < 0.3 do task.wait(0.05) end
+								while alive() and not found() and os.clock() - w0 < (hopFast() and 0.1 or 0.3) do task.wait() end
 							end
 						end
 					end
@@ -4013,7 +4092,10 @@ do
 						-- the chest is on the server: wait until the game draws it
 						Ginger.status = "Chest found, waiting for it to appear"
 						local w0 = os.clock()
-						while alive() and not found() and os.clock() - w0 < 15 do task.wait(0.05) end
+						while alive() and not found() and os.clock() - w0 < 15 do
+							if os.clock() - w0 > 0.3 then Instant.draw(chestId, chestData) end
+							task.wait(0.05)
+						end
 					end
 				end
 			end
@@ -4030,6 +4112,8 @@ do
 		_G.GingerBusy, _G.RankTripBusy = false, false
 		Ginger.sweeping = false
 		_G.GingerSweeping = false
+		Instant.all = false
+		if Ginger.on then Instant.apply(false) end
 
 		if Ginger.on and Ginger.token == tok and found() then return "found" end
 		if not ok or not alive() then return "stopped" end
@@ -4061,6 +4145,7 @@ do
 		Ginger.pending = nil
 		if not on then
 			Ginger.status = "Off"
+			Instant.restore()
 			return
 		end
 
@@ -4077,6 +4162,7 @@ do
 			table.insert(Ginger.conns, game:GetService("TextChatService").MessageReceived:Connect(function(m) onAnnounce(m.Text) end))
 		end)
 
+		Instant.apply(false)
 		local tok = Ginger.token
 		task.spawn(function()
 			while Ginger.on and Ginger.token == tok do
@@ -4088,7 +4174,7 @@ do
 						gingerTrip(area, tok)
 					end
 				end
-				task.wait(0.3)
+				task.wait(_G.GingerNoDelay ~= false and 0.05 or 0.3)
 			end
 		end)
 	end
