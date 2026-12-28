@@ -3405,7 +3405,7 @@ do
 				if not alive() then return end
 			end
 
-			local openTime = CONFIG.LegitEggUntilBroke and math.huge or tonumber(CONFIG.LegitEggOpenTime) or 300
+			local openTime = (CONFIG.LegitEggUntilBroke or LegitEgg.untilBroke) and math.huge or tonumber(CONFIG.LegitEggOpenTime) or 300
 			local r = openEggs(egg, want, center, alive, os.clock() + openTime)
 			result = (r == "broke" or r == "timeout" or r == "stopped") and "ok" or "failed"
 
@@ -3480,12 +3480,29 @@ do
 					LegitEgg.status = "Game library not ready"
 					return
 				end
-				if AutoFarm.WalkAborted(walk.epoch) then
+				-- "Go to egg now" button: skips the farm timer, potion hold and retry pause
+				local forced = LegitEgg.now
+				if forced and not pickAmount(egg, LegitEgg.amount) then
+					LegitEgg.now = false
+					LegitEgg.status = "Not enough coins for the egg"
+					task.wait(3)
+					return
+				end
+				-- Open Eggs While Farm was just turned on (or the script started): go at once if there are enough coins
+				local soon = false
+				if LegitEgg.soon and not forced then
+					if pickAmount(egg, LegitEgg.amount) then
+						soon = true
+					else
+						LegitEgg.soon = false
+					end
+				end
+				if not forced and AutoFarm.WalkAborted(walk.epoch) then
 					farmSince, homed = os.clock(), true
 					LegitEgg.status = "Paused: you took control"
 					return
 				end
-				if not homed then
+				if not homed and not forced and not soon then
 					if os.clock() < homeRetryAt then return end
 					LegitEgg.status = "Teleporting to the farm location"
 					local e = walk.epoch
@@ -3495,22 +3512,26 @@ do
 					return
 				end
 				local waitLeft = (tonumber(CONFIG.LegitEggFarmTime) or 300) - (os.clock() - farmSince)
-				if waitLeft > 0 then
+				if waitLeft > 0 and not forced and not soon then
 					LegitEgg.status = string.format("Farming, next trip in %d:%02d", math.floor(waitLeft / 60), math.ceil(waitLeft) % 60)
 					return
 				end
 				local hold = AutoFarm.GetFarmBoostHold()
-				if hold > 0 then
+				if hold > 0 and not forced and not soon then
 					LegitEgg.status = string.format("Farming, potion ends in %d:%02d", math.floor(hold / 60), math.ceil(hold) % 60)
 					return
 				end
 				local retry = LegitEgg.retryAt[egg]
-				if retry and os.clock() < retry then
+				if retry and os.clock() < retry and not forced then
 					LegitEgg.status = string.format("Trip failed, retry in %ds", math.ceil(retry - os.clock()))
 					return
 				end
 				local e = walk.epoch
-				local res, returned = runTrip(tok)
+				LegitEgg.now, LegitEgg.soon = false, false
+				LegitEgg.untilBroke, LegitEgg.tripping = forced, true
+				local okTrip, res, returned = pcall(runTrip, tok)
+				LegitEgg.untilBroke, LegitEgg.tripping = false, false
+				if not okTrip then error(res) end
 				farmSince = os.clock()
 				if walk.epoch ~= e then
 					homed = true
@@ -3530,6 +3551,18 @@ do
 		end
 	end
 
+	function AutoFarm.LegitEggNow()
+		if not (LegitEgg.on and AutoFarm.Enabled and Legit.on) then return false, "Legit AutoFarm is not running yet" end
+		if LegitEgg.tripping then return false, "Already on an egg trip" end
+		AutoFarm.NewCommand() -- a new command: cancels the "you took control" pause
+		LegitEgg.now = true
+		return true
+	end
+
+	function AutoFarm.LegitEggSoon()
+		LegitEgg.soon = true
+	end
+
 	function AutoFarm.SetLegitEgg(on, egg, amount)
 		if type(egg) == "string" and egg ~= "" then LegitEgg.egg = egg end
 		local a = tonumber(amount)
@@ -3538,6 +3571,7 @@ do
 		if on == LegitEgg.on then return end
 		LegitEgg.on = on
 		LegitEgg.token += 1
+		LegitEgg.now, LegitEgg.soon, LegitEgg.tripping, LegitEgg.untilBroke = false, false, false, false
 		if on then
 			LegitEgg.opened = 0
 			LegitEgg.status = "Starting"
