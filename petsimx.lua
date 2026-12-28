@@ -495,6 +495,8 @@ do
 		return Library.Flags["GingerHop"] and true or false
 	end
 	_G.GingerBrokenHere = nil
+	-- AutoFarm.lua waits for this: teleport mode flags are applied later than GingerFarm
+	_G.GingerConfigReady = false
 
 	-- speed pause: saved to a file so it survives rejoins and server hops (expires after 1 hour)
 	local pauseDir = Library.Folders.Directory .. "/Gingerbread"
@@ -4342,6 +4344,7 @@ task.defer(function()
 	revealGui()
 	task.wait(2)
 	farmGuiReady = true
+	_G.GingerConfigReady = true
 end)
 
 task.defer(function()
