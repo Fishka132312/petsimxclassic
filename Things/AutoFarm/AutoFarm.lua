@@ -3725,7 +3725,7 @@ do
 					-- one chest per server: the GUI hops right away when this flag is set
 					local hopping = broke and _G.GingerHopOn and _G.GingerHopOn()
 					if hopping then _G.GingerBrokenHere = true end
-					task.wait(hopping and 1.5 or tonumber(CONFIG.GingerLootWait) or 1.5)
+					task.wait(hopping and 4.5 or tonumber(CONFIG.GingerLootWait) or 1.5)
 				end
 			end
 		end)
