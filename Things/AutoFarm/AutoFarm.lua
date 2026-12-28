@@ -1,4 +1,4 @@
--- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)ыф
+-- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -2741,26 +2741,8 @@ do
 		local origin = getRootPos() or center
 		local away = (origin - center) * Vector3.new(1, 0, 1)
 		away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
-		local p = center + away * (radius + 8)
+		local p = center + away * (radius + 14)
 		return ROAM.ground(p) or Vector3.new(p.X, origin.Y, p.Z)
-	end
-
-	-- one step around the chest on the board, with jumps
-	function ROAM.circle(center, radius, wanted, onFoot)
-		if userIsMoving() then task.wait(1) return end
-		local hum, root = charParts()
-		if not hum then return end
-		if not onFoot then ROAM.board() end
-		ROAM.turn = ROAM.turn or 1
-		if math.random() < 0.15 then ROAM.turn = -ROAM.turn end
-		local from = root.Position - center
-		local angle = math.atan2(from.Z, from.X) + ROAM.turn * (0.5 + math.random() * 0.4)
-		local goal = ROAM.ground(center + Vector3.new(math.cos(angle), 0, math.sin(angle)) * (radius + 10))
-		if not goal or not ROAM.go(goal, wanted) then ROAM.turn = -ROAM.turn end
-		if wanted() and math.random() < 0.6 then
-			if onHover() then pressSpace() else jump(hum) end
-		end
-		task.wait(0.1)
 	end
 
 	-- ride to a random far point of the location; false = not possible (no board, no points)
@@ -2790,12 +2772,9 @@ do
 
 	-- Legit chest styles: what the character does near the chest while pets break it (weight = relative chance)
 	ROAM.styles = {
-		{ name = "circle", weight = 28, board = true }, -- ride around the chest
-		{ name = "stand", weight = 18, board = true }, -- stand on the board facing the chest
-		{ name = "foot", weight = 14, board = false }, -- get off the board and wait
-		{ name = "shuffle", weight = 16, board = true }, -- back and forth with jumps
-		{ name = "swing", weight = 14, board = true }, -- left and right in front of the chest
-		{ name = "walk", weight = 10, board = false }, -- walk around on foot
+		{ name = "stand", weight = 40, board = true }, -- stand on the board facing the chest
+		{ name = "foot", weight = 40, board = false }, -- get off the board and wait
+		{ name = "shuffle", weight = 20, board = true }, -- back and forth with jumps
 	}
 
 	function ROAM.findStyle(name)
@@ -2872,19 +2851,14 @@ do
 				if not r then return end
 				local away = (r.Position - center) * Vector3.new(1, 0, 1)
 				state.base = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
-				state.side = math.random() < 0.5 and 1 or -1
+				state.side = 1
 				if style.name == "stand" or style.name == "foot" then
 					ROAM.face(center, radius, wanted)
 				end
 			end
 		end
 
-		if style.name == "circle" then
-			ROAM.circle(center, radius, wanted)
-		elseif style.name == "walk" then
-			ROAM.circle(center, radius, wanted, true)
-			ROAM.pause(math.random() * 1.2, wanted)
-		elseif style.name == "stand" then
+		if style.name == "stand" then
 			ROAM.pause(1.5 + math.random() * 2, wanted)
 			if wanted() and math.random() < 0.12 then ROAM.hop() end
 		elseif style.name == "foot" then
@@ -2892,18 +2866,13 @@ do
 			if wanted() and math.random() < 0.25 then ROAM.hop() end
 		elseif style.name == "shuffle" then
 			state.side = -state.side
-			ROAM.moveAround(center, state.base, 0, radius + (state.side > 0 and 5 or 14), wanted)
+			ROAM.moveAround(center, state.base, 0, radius + (state.side > 0 and 10 or 18), wanted)
 			if wanted() and math.random() < 0.7 then ROAM.hop() end
 			ROAM.pause(0.1 + math.random() * 0.3, wanted)
-		elseif style.name == "swing" then
-			state.side = -state.side
-			ROAM.moveAround(center, state.base, state.side * (0.4 + math.random() * 0.3), radius + 9, wanted)
-			if wanted() and math.random() < 0.25 then ROAM.hop() end
-			ROAM.pause(0.2 + math.random() * 0.6, wanted)
 		end
 	end
 
-	-- test: _G.GingerStyleTest("stand") forces a style, _G.GingerStyleTest() returns to random
+	-- test: _G.GingerStyleTest("foot") forces a style, _G.GingerStyleTest() returns to random
 	_G.GingerStyleTest = function(name)
 		_G.GingerStyle = ROAM.findStyle(name) and name or nil
 		local info = string.format("style: %s, now: %s", _G.GingerStyle or "random", tostring(_G.GingerStyleNow))
