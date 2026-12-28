@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops aliveqqda
+-- Without it, re-running the GUI left old while-true loops alive
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -119,10 +119,15 @@ end
 -- ===== SCRIPT LOADING (parallel) =====
 -- If something breaks because of __namecall hooks, go back to sequential loading
 -- (task.wait(0.1) between scripts instead of parallel).
+-- load timings in seconds, shown by _G.LoadTest()
+local loadStart = os.clock()
+_G.LoadStats = { Scripts = 0, Preload = 0, Total = 0, PerScript = {} }
+
 do
 	local pending = #scripts
 	for _, scriptName in ipairs(scripts) do
 		task.spawn(function()
+			local started = os.clock()
 			local ok, err = pcall(function()
 				local code = game:HttpGet(baseUrl .. scriptName)
 				if not code then error("empty response") end
@@ -131,6 +136,7 @@ do
 			if not ok then
 				table.insert(failedScripts, scriptName)
 			end
+			_G.LoadStats.PerScript[scriptName] = os.clock() - started
 			pending -= 1
 		end)
 		task.wait(0.05) -- small offset to keep the launch order
@@ -141,6 +147,7 @@ do
 		waited += 0.1
 	end
 end
+_G.LoadStats.Scripts = os.clock() - loadStart
 
 -- ===== PRELOAD: all waits happen BEFORE the window is created =====
 -- The window appears complete and with the right colors instead of building up on screen.
@@ -148,8 +155,8 @@ do
 	local function waitUntil(cond, max)
 		local t = 0
 		while not cond() and t < max do
-			task.wait(0.25)
-			t += 0.25
+			task.wait(0.1)
+			t += 0.1
 		end
 	end
 
@@ -157,7 +164,7 @@ do
 	if not Loader.Off("AutoFarm") then
 		waitUntil(function() return _G.PetTools end, 4)
 
-		-- locations and coin types: present and unchanged for 2 sec (20 sec max)
+		-- locations and coin types: present and unchanged for 1 sec (20 sec max)
 		local function snapshot()
 			local T = _G.PetTools
 			local cm = T and T.CoinManager
@@ -171,17 +178,17 @@ do
 			while waited < 20 do
 				local n, sig = snapshot()
 				if n > 0 and sig == last then
-					stable += 0.5
-					if stable >= 2 then break end
+					stable += 0.25
+					if stable >= 1 then break end
 				else
 					stable, last = 0, sig
 				end
-				task.wait(0.5)
-				waited += 0.5
+				task.wait(0.25)
+				waited += 0.25
 			end
 		end
 
-		-- equipped pets: present and unchanged for 1.5 sec (10 sec max)
+		-- equipped pets: present and unchanged for 1 sec (10 sec max)
 		-- (waiting only for n > 0 built the window with part of the pets loaded, so the slider got a lower max)
 		do
 			local waited, stable, last = 0, 0, -1
@@ -193,13 +200,13 @@ do
 					if ok and type(v) == "number" then n = v end
 				end
 				if n > 0 and n == last then
-					stable += 0.5
-					if stable >= 1.5 then break end
+					stable += 0.25
+					if stable >= 1 then break end
 				else
 					stable, last = 0, n
 				end
-				task.wait(0.5)
-				waited += 0.5
+				task.wait(0.25)
+				waited += 0.25
 			end
 		end
 	end
@@ -214,6 +221,8 @@ do
 		end, 10)
 	end
 end
+_G.LoadStats.Total = os.clock() - loadStart
+_G.LoadStats.Preload = _G.LoadStats.Total - _G.LoadStats.Scripts
 
 Library.Folders = {
     Directory = CheatName,
@@ -4553,6 +4562,21 @@ task.defer(function()
 	task.wait(2)
 	farmGuiReady = true
 end)
+
+-- test: shows total load time and the slowest script
+_G.LoadTest = function()
+	local stats = _G.LoadStats
+	local slowName, slowTime = "-", 0
+	for name, t in pairs(stats.PerScript) do
+		if t > slowTime then slowName, slowTime = name, t end
+	end
+	Library:Notification({
+		Title = "Load test",
+		Description = string.format("Total %.1f s | scripts %.1f s | waiting %.1f s | slowest %s %.1f s", stats.Total, stats.Scripts, stats.Preload, slowName, slowTime),
+		Duration = 10
+	})
+	return stats
+end
 
 task.defer(function()
 	local desc = "All modules loaded"
