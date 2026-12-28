@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops aliveqqйй
+-- Without it, re-running the GUI left old while-true loops aliveqq
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -951,6 +951,125 @@ do
 	end
 end
 
+-- ===== LOCAL GINGERBREAD COUNTER =====
+-- Counts balance gains on the client and compares them with the leaderboard score. Survives server hops.
+do
+	local section = NoEventPage:Section({ Name = "Gingerbread Counter", Side = 1, Icon = "https://files.catbox.moe/omancx.png" })
+	local text = section:Paragraph({ Name = "Local count", Text = "Waiting for balance..." })
+	local Http = game:GetService("HttpService")
+	local dir = Library.Folders.Directory .. "/Gingerbread"
+	local file = dir .. "/counter_" .. LocalPlayer.UserId .. ".json"
+	local RESET_AFTER = 3600 -- a counter older than this starts from zero
+	_G.GingerBoardScore = nil
+
+	local data
+	local function fresh()
+		return { Gained = 0, Chests = 0, LastChest = 0, Balance = nil, BoardStart = nil, At = os.time() }
+	end
+	pcall(function()
+		local d = Http:JSONDecode(readfile(file))
+		if os.time() - d.At < RESET_AFTER then data = d end
+	end)
+	data = data or fresh()
+
+	local function save()
+		data.At = os.time()
+		pcall(function()
+			if not isfolder(Library.Folders.Directory) then makefolder(Library.Folders.Directory) end
+			if not isfolder(dir) then makefolder(dir) end
+			writefile(file, Http:JSONEncode(data))
+		end)
+	end
+
+	local gameLibrary, currency
+	local function balance()
+		local ok, value = pcall(function()
+			if not gameLibrary then
+				gameLibrary = require(game:GetService("ReplicatedStorage").Framework.Library)
+			end
+			local L = gameLibrary
+			if not currency then
+				for name in pairs(L.Directory.Currency) do
+					if name:lower():find("ginger", 1, true) then currency = name end
+				end
+			end
+			local stats = L.Save.Get()
+			local def = L.Directory.Currency[currency]
+			if L.Shared.IsHardcore and def.HardcoreSeparate then
+				return stats.HardcoreCurrency[currency] or 0
+			end
+			return stats[currency] or 0
+		end)
+		return ok and tonumber(value) or nil
+	end
+
+	local function sample()
+		local now = balance()
+		if not now then return false end
+		-- only gains are counted, spending does not lower the total
+		if data.Balance and now > data.Balance then
+			data.Gained += now - data.Balance
+			data.LastChest += now - data.Balance
+		end
+		local changed = now ~= data.Balance
+		data.Balance = now
+		return changed
+	end
+
+	-- called by AutoFarm.lua when a chest is broken
+	_G.GingerOnBroken = function()
+		sample()
+		data.Chests += 1
+		data.LastChest = 0
+		save()
+	end
+
+	local function num(n)
+		return (tostring(math.floor(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^(%-?),", "%1"))
+	end
+
+	section:Button({
+		Name = "Reset counter",
+		Callback = function()
+			data = fresh()
+			sample()
+			data.BoardStart = _G.GingerBoardScore
+			save()
+		end
+	})
+
+	task.spawn(function()
+		local savedAt = 0
+		while alive() do
+			task.wait(0.25)
+			pcall(function()
+				if sample() or os.time() - savedAt >= 30 then
+					savedAt = os.time()
+					save()
+				end
+				local board = _G.GingerBoardScore
+				if board and not data.BoardStart then
+					data.BoardStart = board
+					save()
+				end
+				local lines = {
+					"Balance: " .. (data.Balance and num(data.Balance) or "not found"),
+					"Gained: +" .. num(data.Gained),
+					"Chests broken: " .. data.Chests .. "  |  since last: +" .. num(data.LastChest),
+				}
+				if board and data.BoardStart then
+					local counted = board - data.BoardStart
+					lines[#lines + 1] = "Leaderboard: +" .. num(counted)
+					lines[#lines + 1] = "Difference: " .. num(data.Gained - counted)
+				else
+					lines[#lines + 1] = "Leaderboard: collecting data..."
+				end
+				text:SetText(table.concat(lines, "\n"))
+			end)
+		end
+	end)
+end
+
 -- ===== GINGERBREAD LEADERBOARD =====
 -- BIG Games public API: GET /v1/leaderboards/:id?page&pageSize (max 100) and /:id/players/:userId, cached for 60s.
 do
@@ -1144,6 +1263,7 @@ end
 local function lbTrack(entry)
 	local value, rank = tonumber(entry.Value), tonumber(entry.Rank)
 	if not (value and rank) then return end
+	_G.GingerBoardScore = value -- read by the local counter
 	lbRecord(rank, value)
 	lbSet(LBProgress, lbProgressText(rank, value))
 end
