@@ -1,4 +1,4 @@
--- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)вф
+-- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -3554,7 +3554,7 @@ do
 	end
 
 	-- Safe / no teleport: remote join + remote hits, same as fast AutoFarm.
-	-- Legit: one "Select Coin" per pet without pauses until every pet is sent; remotes as last fallback.
+	-- Legit: one "Group Select Coin" sends every pet at once (_G.GingerGroupSend = false: one by one); remotes as last fallback.
 	-- Game logic: a single select takes a free pet (or one from another coin), and if all pets
 	-- are already on this coin it recalls them, so never click more times than there are pets.
 	local function breakGinger(coin, alive, legit)
@@ -3601,12 +3601,17 @@ do
 				elseif clicks < #pets and now >= clickAt then
 					local t0 = os.clock()
 					Legit.requested[id] = t0
-					legitSelect(coin)
+					local group = _G.GingerGroupSend ~= false
+					if group then
+						pcall(Library.Signal.Fire, "Group Select Coin", coin)
+					else
+						legitSelect(coin)
+					end
 					while alive() and coin.Parent and (Legit.sel[id] or 0) < t0 and os.clock() - t0 < 1.5 do
 						task.wait(0.03)
 					end
 					if (Legit.sel[id] or 0) >= t0 then
-						clicks += 1
+						clicks = group and #pets or clicks + 1
 						lastProgress = os.clock()
 					end
 					clickAt = os.clock() + 0.03
