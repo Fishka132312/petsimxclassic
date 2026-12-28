@@ -716,8 +716,10 @@ do
 						end)
 						if not ok then failed = true end
 						local t = os.clock()
-						while not failed and os.clock() - t < 10 do task.wait(0.5) end
-						task.wait(1)
+						while not failed and os.clock() - t < 10 do task.wait(0.1) end
+						local quick = _G.GingerNoDelay ~= false and not Library.Flags["GingerLocations"]
+							and not Library.Flags["LegitTeleport"]
+						task.wait(quick and 0.1 or 1)
 					end
 					cursor = list.nextPageCursor
 					if not cursor then return end
