@@ -1,4 +1,4 @@
--- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)цццц
+-- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -3492,7 +3492,8 @@ do
 	end
 
 	-- Safe / no teleport: remote join + remote hits, same as fast AutoFarm.
-	-- Legit: one "Select Coin" per pet, same as Legit AutoFarm; remotes only if the chest HP stays still.
+	-- Legit: one "Group Select Coin" (all pets), single selects if HP does not move, remotes as last fallback.
+	-- Never repeat the group select: a second one recalls the pets.
 	local function breakGinger(coin, alive, legit)
 		local id = coinId(coin)
 		local startWorld = Library.WorldCmds.Get()
@@ -3500,6 +3501,7 @@ do
 		local clicks, clickAt, joinedByRemote = 0, 0, 0
 		local startAt = os.clock()
 		local lastHp, lastProgress = coin:GetAttribute("Health"), startAt
+		local startHp, groupAt = lastHp, nil
 		local remote = not legit
 		Ginger.target, Ginger.joined = id, joined
 
@@ -3523,7 +3525,11 @@ do
 				local ready = near and (coinUsable(coin) or now - startAt > 4) and not Library.Variables.Teleporting
 				if not ready then
 					lastProgress = now
-				elseif clicks < #pets and now >= clickAt then
+				elseif not groupAt then
+					groupAt, lastProgress = now, now
+					Legit.requested[id] = now
+					pcall(Library.Signal.Fire, "Group Select Coin", coin)
+				elseif hp == startHp and now - groupAt > 3 and clicks < #pets and now >= clickAt then
 					local t0 = os.clock()
 					Legit.requested[id] = t0
 					legitSelect(coin)
@@ -3538,7 +3544,7 @@ do
 				end
 				local fallback = tonumber(CONFIG.LegitFallback) or 0
 				if fallback <= 0 then fallback = 8 end
-				remote = os.clock() - lastProgress > fallback or (clicks == 0 and ready and now - startAt > 15)
+				remote = os.clock() - lastProgress > fallback or (groupAt ~= nil and hp == startHp and now - groupAt > 15)
 			end
 
 			if remote and remotesReady() then
@@ -3566,15 +3572,15 @@ do
 				end
 			end
 
-			_G.GingerPetsInfo = string.format("mode %s, clicks %d, joined by remote %d, remotes %s, HP %s",
-				legit and "legit" or "fast", clicks, joinedByRemote, tostring(remote), tostring(coin:GetAttribute("Health")))
+			_G.GingerPetsInfo = string.format("mode %s, group %s, single clicks %d, joined by remote %d, remotes %s, HP %s",
+				legit and "legit" or "fast", tostring(groupAt ~= nil), clicks, joinedByRemote, tostring(remote), tostring(coin:GetAttribute("Health")))
 			task.wait(math.max(0.01, tonumber(CONFIG.HitInterval) or 0.1))
 		end
 
 		local hp = coin:GetAttribute("Health")
 		local gone = not coin.Parent or (hp ~= nil and hp <= 0)
 		Ginger.target = nil
-		return gone and (next(joined) ~= nil or clicks > 0) and Library.WorldCmds.Get() == startWorld
+		return gone and (next(joined) ~= nil or clicks > 0 or groupAt ~= nil) and Library.WorldCmds.Get() == startWorld
 	end
 
 	-- test: how the pets were sent to the last chest + last error
