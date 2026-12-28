@@ -2099,7 +2099,7 @@ do
 				local okCall, ok, err = pcall(doTeleport, area)
 				Library.Variables.Teleporting = false
 				if okCall and ok then
-					task.wait(0.5)
+					task.wait(_G.GingerSweeping and 0.05 or 0.5)
 					return true
 				end
 				lastErr = tostring(okCall and err or ok)
@@ -3725,7 +3725,7 @@ do
 					-- one chest per server: the GUI hops right away when this flag is set
 					local hopping = broke and _G.GingerHopOn and _G.GingerHopOn()
 					if hopping then _G.GingerBrokenHere = true end
-					task.wait(hopping and 3 or tonumber(CONFIG.GingerLootWait) or 1.5)
+					task.wait(hopping and 1.5 or tonumber(CONFIG.GingerLootWait) or 1.5)
 				end
 			end
 		end)
@@ -3788,6 +3788,7 @@ do
 		if _G.RankTripBusy then return "busy" end
 
 		Ginger.sweeping = true
+		_G.GingerSweeping = true
 		_G.GingerBusy, _G.RankTripBusy = true, true
 		local prevPause = _G.EggPlainPause
 		_G.EggPlainPause = true
@@ -3801,63 +3802,96 @@ do
 			local c0 = os.clock()
 			while alive() and not charParts() and os.clock() - c0 < 20 do task.wait(0.5) end
 
+			local legitCheck = _G.GingerLocationCheck and _G.GingerLocationCheck()
 			local current = Library.WorldCmds.Get()
+
+			-- locations of a world that have a teleport, in the order of the game teleporter
+			local function areasOf(world)
+				local gui = Library.GUI and Library.GUI.Teleport
+				local holder = gui and gui.Holder
+				local list = {}
+				for name, def in pairs(Library.Directory.Areas) do
+					if def.world == world and areaUsable(name) then
+						local button = holder and holder:FindFirstChild(name)
+						list[#list + 1] = { name = name, order = button and button.LayoutOrder or math.huge }
+					end
+				end
+				table.sort(list, function(x, y)
+					if x.order ~= y.order then return x.order < y.order end
+					return x.name < y.name
+				end)
+				return list
+			end
+
+			local function teleport(area)
+				for _ = 1, 2 do
+					pcall(AutoFarm.SafeStop, mode == "safe")
+					AutoFarm.NewCommand()
+					local conn = mode == "safe" and sinkOnArrival(area, function(pad) hideUnder(pad.Position, area) end)
+					local okT, res = pcall(teleportToArea, area, alive)
+					if conn then conn:Disconnect() end
+					if okT and res == true then return true end
+					if not alive() or found() then break end
+					task.wait(0.5)
+				end
+				return false
+			end
+
+			-- waits only until the coins stop appearing, so nothing is skipped
+			local function settle(old)
+				local SETTLE, MAX_WAIT = 0.3, 15
+				local w0 = os.clock()
+				local peak, grewAt = 0, w0
+				while alive() and not found() and os.clock() - w0 < MAX_WAIT do
+					local count = 0
+					for coin in pairs(CoinManager.AllCoins) do
+						if not old[coin] then count += 1 end
+					end
+					if count > peak then peak, grewAt = count, os.clock() end
+					if peak > 0 and os.clock() - grewAt >= SETTLE then break end
+					task.wait(0.05)
+				end
+			end
+
 			local worlds, seen = {}, {}
-			for name, def in pairs(Library.Directory.Areas) do
+			for _, def in pairs(Library.Directory.Areas) do
 				local world = def.world
 				if world and world ~= current and not seen[world] then
-					local area = firstArea(world) or (areaUsable(name) and name) or nil
-					if area then
-						seen[world] = true
-						worlds[#worlds + 1] = { world = world, area = area }
+					seen[world] = true
+					local areas = areasOf(world)
+					if #areas > 0 then
+						worlds[#worlds + 1] = { world = world, areas = areas }
 					end
 				end
 			end
 			table.sort(worlds, function(x, y) return tostring(x.world) < tostring(y.world) end)
-			_G.GingerSweepWorlds = { tostring(current) }
+			-- the current world goes first: its locations are visited only with the location check
+			table.insert(worlds, 1, { world = current, areas = legitCheck and areasOf(current) or {}, here = true })
+			_G.GingerSweepWorlds = {}
 
 			for i, w in ipairs(worlds) do
 				if not alive() or found() then return end
 				Ginger.status = string.format("Checking world %s (%d/%d)", tostring(w.world), i, #worlds)
 				-- coins that existed before the teleport belong to the previous world
 				local old = {}
-				for coin in pairs(CoinManager.AllCoins) do old[coin] = true end
-
-				local arrived = false
-				for _ = 1, 2 do
-					pcall(AutoFarm.SafeStop, mode == "safe")
-					AutoFarm.NewCommand()
-					local conn = mode == "safe" and sinkOnArrival(w.area, function(pad) hideUnder(pad.Position, w.area) end)
-					local okT, res = pcall(teleportToArea, w.area, alive)
-					if conn then conn:Disconnect() end
-					arrived = okT and res == true
-					if arrived or not alive() then break end
-					task.wait(1)
+				if not w.here then
+					for coin in pairs(CoinManager.AllCoins) do old[coin] = true end
 				end
 
+				local arrived = w.here or teleport(w.areas[1].name)
 				if arrived then
 					table.insert(_G.GingerSweepWorlds, tostring(w.world))
-					-- loaded = new coins appeared and their peak count did not grow for SETTLE seconds
-					local SETTLE, MAX_WAIT = 1.5, 15
-					local w0 = os.clock()
-					local peak, grewAt, firstAt = 0, w0, nil
-					-- fast check: 1 sec after the first coins of the new world (an empty world is never skipped early)
-					local fast = _G.GingerFastCheck and _G.GingerFastCheck()
-					while alive() and not found() and os.clock() - w0 < MAX_WAIT do
-						local count = 0
-						for coin in pairs(CoinManager.AllCoins) do
-							if not old[coin] then count += 1 end
-						end
-						if count > peak then peak, grewAt = count, os.clock() end
-						if peak > 0 then
-							firstAt = firstAt or os.clock()
-							if fast then
-								if os.clock() - firstAt >= 1 and os.clock() - grewAt >= 0.4 then break end
-							elseif os.clock() - grewAt >= SETTLE then
-								break
+					settle(old)
+					if legitCheck then
+						for j = w.here and 1 or 2, #w.areas do
+							if not alive() or found() then return end
+							local area = w.areas[j].name
+							Ginger.status = "Checking location " .. area
+							if teleport(area) then
+								local w0 = os.clock()
+								while alive() and not found() and os.clock() - w0 < 0.3 do task.wait(0.05) end
 							end
 						end
-						task.wait(fast and 0.05 or 0.2)
 					end
 				end
 			end
@@ -3869,6 +3903,7 @@ do
 		_G.EggPlainPause = prevPause
 		_G.GingerBusy, _G.RankTripBusy = false, false
 		Ginger.sweeping = false
+		_G.GingerSweeping = false
 
 		if Ginger.on and Ginger.token == tok and found() then return "found" end
 		if not ok or not alive() then return "stopped" end
