@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops aliveqq
+-- Without it, re-running the GUI left old while-true loops aliveqqda
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -94,6 +94,28 @@ local scripts = {
 local baseUrl = 'https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/'
 local failedScripts = {}
 
+-- scripts switched off in Misc -> Script Loader. Kept in an own file because it is needed
+-- before the window (and therefore the GUI config) exists
+local Loader = { File = CheatName .. "/DisabledScripts.json", Names = {}, Disabled = {} }
+do
+	for _, path in ipairs(scripts) do
+		Loader.Names[#Loader.Names + 1] = path:match("([^/]+)%.lua$")
+	end
+	pcall(function()
+		for _, name in ipairs(game:GetService("HttpService"):JSONDecode(readfile(Loader.File))) do
+			if table.find(Loader.Names, name) then Loader.Disabled[#Loader.Disabled + 1] = name end
+		end
+	end)
+	for i = #scripts, 1, -1 do
+		if table.find(Loader.Disabled, scripts[i]:match("([^/]+)%.lua$")) then
+			table.remove(scripts, i)
+		end
+	end
+end
+function Loader.Off(name)
+	return table.find(Loader.Disabled, name) ~= nil
+end
+
 -- ===== SCRIPT LOADING (parallel) =====
 -- If something breaks because of __namecall hooks, go back to sequential loading
 -- (task.wait(0.1) between scripts instead of parallel).
@@ -131,60 +153,66 @@ do
 		end
 	end
 
-	waitUntil(function() return _G.PetTools end, 4)
-	waitUntil(function() return _G.EggTools end, 4)
+	-- no waiting for scripts that are switched off
+	if not Loader.Off("AutoFarm") then
+		waitUntil(function() return _G.PetTools end, 4)
 
-	-- locations and coin types: present and unchanged for 2 sec (20 sec max)
-	local function snapshot()
-		local T = _G.PetTools
-		local cm = T and T.CoinManager
-		if not cm then return 0, "" end
-		local loc = cm.GetLocationNames()
-		local types = cm.GetCoinTypes and cm.GetCoinTypes() or {}
-		return #loc, table.concat(loc, "|") .. "##" .. table.concat(types, "|")
-	end
-	do
-		local waited, stable, last = 0, 0, ""
-		while waited < 20 do
-			local n, sig = snapshot()
-			if n > 0 and sig == last then
-				stable += 0.5
-				if stable >= 2 then break end
-			else
-				stable, last = 0, sig
-			end
-			task.wait(0.5)
-			waited += 0.5
-		end
-	end
-
-	-- equipped pets: present and unchanged for 1.5 sec (10 sec max)
-	-- (waiting only for n > 0 built the window with part of the pets loaded, so the slider got a lower max)
-	do
-		local waited, stable, last = 0, 0, -1
-		while waited < 10 do
+		-- locations and coin types: present and unchanged for 2 sec (20 sec max)
+		local function snapshot()
 			local T = _G.PetTools
-			local n = 0
-			if T and T.GetPetCount then
-				local ok, v = pcall(T.GetPetCount)
-				if ok and type(v) == "number" then n = v end
+			local cm = T and T.CoinManager
+			if not cm then return 0, "" end
+			local loc = cm.GetLocationNames()
+			local types = cm.GetCoinTypes and cm.GetCoinTypes() or {}
+			return #loc, table.concat(loc, "|") .. "##" .. table.concat(types, "|")
+		end
+		do
+			local waited, stable, last = 0, 0, ""
+			while waited < 20 do
+				local n, sig = snapshot()
+				if n > 0 and sig == last then
+					stable += 0.5
+					if stable >= 2 then break end
+				else
+					stable, last = 0, sig
+				end
+				task.wait(0.5)
+				waited += 0.5
 			end
-			if n > 0 and n == last then
-				stable += 0.5
-				if stable >= 1.5 then break end
-			else
-				stable, last = 0, n
+		end
+
+		-- equipped pets: present and unchanged for 1.5 sec (10 sec max)
+		-- (waiting only for n > 0 built the window with part of the pets loaded, so the slider got a lower max)
+		do
+			local waited, stable, last = 0, 0, -1
+			while waited < 10 do
+				local T = _G.PetTools
+				local n = 0
+				if T and T.GetPetCount then
+					local ok, v = pcall(T.GetPetCount)
+					if ok and type(v) == "number" then n = v end
+				end
+				if n > 0 and n == last then
+					stable += 0.5
+					if stable >= 1.5 then break end
+				else
+					stable, last = 0, n
+				end
+				task.wait(0.5)
+				waited += 0.5
 			end
-			task.wait(0.5)
-			waited += 0.5
 		end
 	end
 
-	-- eggs on the map (up to 10 sec)
-	waitUntil(function()
-		local E = _G.EggTools
-		return E and #E.GetEggNames() > 0
-	end, 10)
+	if not Loader.Off("EggsOpen") then
+		waitUntil(function() return _G.EggTools end, 4)
+
+		-- eggs on the map (up to 10 sec)
+		waitUntil(function()
+			local E = _G.EggTools
+			return E and #E.GetEggNames() > 0
+		end, 10)
+	end
 end
 
 Library.Folders = {
@@ -1846,7 +1874,7 @@ locStable.add(getLocationItems())
 -- Nothing selected = break all groups.
 do
 	local tools = _G.PetTools
-	if not (tools and tools.CoinManager and tools.CoinManager.GetCoinTypes) then
+	if not Loader.Off("AutoFarm") and not (tools and tools.CoinManager and tools.CoinManager.GetCoinTypes) then
 		Library:Notification({
 			Title = "Pets Farm",
 			Description = "AutoFarm.lua is outdated (no coin types). Update it on GitHub",
@@ -4376,6 +4404,38 @@ UtilSection:Button({
 		loadstring(game:HttpGet('https://raw.githubusercontent.com/Fishka132312/Evade/refs/heads/main/Things/Misc/RemoteSpy.lua'))()
 	end
 })
+
+--Script Loader--
+do
+	local section = MiscPage:Section({ Name = "Script Loader", Side = 1, Icon = "https://files.catbox.moe/f8remu.png" })
+	section:Paragraph({
+		Name = "Disabled scripts",
+		Text = "Selected scripts are not loaded at the next start. Their GUI functions will not work."
+	})
+	local dropdown = section:Dropdown({
+		Name = "Do not load",
+		Flag = "DisabledScripts",
+		Items = Loader.Names,
+		Multi = true,
+		Callback = function(Value)
+			-- an old value from the GUI config must not overwrite the file
+			if Library.LoadingConfig then return end
+			local list = {}
+			for _, name in ipairs(type(Value) == "table" and Value or {}) do list[#list + 1] = name end
+			Loader.Disabled = list
+			pcall(function()
+				if not isfolder(CheatName) then makefolder(CheatName) end
+				writefile(Loader.File, game:GetService("HttpService"):JSONEncode(list))
+			end)
+		end
+	})
+	local saved = table.clone(Loader.Disabled)
+	-- runs after the config is applied: show what is really stored in the file
+	task.defer(function()
+		task.wait(0.3)
+		pcall(function() dropdown:Set(saved) end)
+	end)
+end
 
 -------------------------Custom-----------------------
 
