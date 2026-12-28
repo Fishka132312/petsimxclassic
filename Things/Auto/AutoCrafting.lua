@@ -318,6 +318,25 @@ local function areaUsable(an)
 	return ok and res and true or false
 end
 
+-- a world without teleports (Christmas Event): returns its area, AutoFarm.lua gets back there by the cannon
+local function cannonHome()
+	local af = _G.PetTools and _G.PetTools.AutoFarm
+	local world = curWorld()
+	if not (af and af.LegitTeleport) or not world or world == "Spawn" then return nil end
+	local ok, pick = pcall(function()
+		if not (Dir.Worlds[world] and WC.HasAccess(world)) then return nil end
+		local found
+		for name, a in pairs(Dir.Areas) do
+			if a.world == world then
+				if WC.HasTeleport(name) then return nil end
+				if WC.HasArea(name) then found = name end
+			end
+		end
+		return found
+	end)
+	return ok and pick or nil
+end
+
 local function townArea()
 	if areaUsable("Town") then return "Town" end
 	local firstWorld, order
@@ -1572,7 +1591,8 @@ do
 		if not root then return nil end
 		local cf = root.CFrame
 		if SafeTP.standing(root.Position) then cf = cf + Vector3.new(0, SafeTP.DEPTH, 0) end
-		return { world = curWorld(), cf = cf, area = nearestArea() }
+		local cannon = cannonHome()
+		return { world = curWorld(), cf = cf, area = cannon or nearestArea(), cannon = cannon }
 	end
 
 	-- legit: game teleport to own area (if other world or far) -> walk to the old position
@@ -1590,7 +1610,7 @@ do
 			local sameWorld = origin.world == nil or curWorld() == origin.world
 			if not (sameWorld and (root.Position - target).Magnitude <= LEGIT_NEAR) then
 				local area = origin.area
-				if not (area and areaUsable(area) and Dir.Areas[area] and (origin.world == nil or Dir.Areas[area].world == origin.world)) then
+				if not (area and (area == origin.cannon or areaUsable(area)) and Dir.Areas[area] and (origin.world == nil or Dir.Areas[area].world == origin.world)) then
 					area = origin.world and worldFallbackArea(origin.world) or nil
 				end
 				if not area then return false, "no area to return to the world '" .. tostring(origin.world) .. "'" end
@@ -1610,6 +1630,12 @@ do
 	local function returnToPlaceRaw(origin)
 		if not origin then return true end
 		if legitTools() then return legitReturn(origin) end
+		if origin.cannon and curWorld() ~= origin.world then
+			local af = _G.PetTools and _G.PetTools.AutoFarm
+			if not (af and af.LegitTeleport) then return false, "AutoFarm.lua is needed to use the cannon" end
+			local okCall, ok, why = pcall(af.LegitTeleport, origin.cannon, alive)
+			if not (okCall and ok) then return false, "cannon: " .. tostring(okCall and why or ok) end
+		end
 		if origin.world ~= nil and curWorld() ~= origin.world then
 			local area = origin.area
 			if not (area and areaUsable(area) and Dir.Areas[area] and Dir.Areas[area].world == origin.world) then
@@ -1648,6 +1674,7 @@ do
 
 		local aborted = walkGuard(alive)
 		if aborted() then return false, "stopped by the user" end
+		if origin.cannon then holdFarm(true) end
 		setStatus("Dark Matter: going to the machine...")
 		waitCanAct(20, alive)
 		local okM, errM = goToMachine()
@@ -1663,6 +1690,7 @@ do
 		setStatus("Dark Matter: returning...")
 		local okR, errR = false, "stopped by the user"
 		if not aborted() then okR, errR = returnToPlace(origin) end
+		if origin.cannon then holdFarm(false) end
 
 		if collected then
 			setStatus("Dark Matter: collected" .. (okR and "" or " (could not return: " .. tostring(errR) .. ")"))
@@ -1978,6 +2006,7 @@ do
 		local summary = {}
 		local aborted = walkGuard(alive)
 		if aborted() then return false, "stopped by the user" end
+		if origin.cannon then holdFarm(true) end
 		waitCanAct(20, alive)
 
 		local function crafter(label, st)
@@ -2022,6 +2051,7 @@ do
 		orch.status = "Auto Craft: returning..."
 		local okR, errR = false, "stopped by the user"
 		if not aborted() then okR, errR = returnToPlace(origin) end
+		if origin.cannon then holdFarm(false) end
 		return true, table.concat(summary, ", ") .. (okR and "" or (" | could not return: " .. tostring(errR)))
 	end
 
