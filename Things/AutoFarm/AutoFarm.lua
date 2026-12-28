@@ -2066,10 +2066,18 @@ do
 	local function doTeleport(area)
 		local WC = Library.WorldCmds
 		local a = Library.Directory.Areas[area]
+		local loaded = false
 		if WC.Get() ~= a.world then
-			if changeWorld(area, a.world) then return true end
+			if changeWorld(area, a.world) then
+				-- the game may leave the player at the first area of the world: then move to the target at once
+				local target, _, root = padOf(area), charParts()
+				if target and root and (root.Position - target.Position).Magnitude < 60 then return true end
+			else
+				Library.Variables.Teleporting = true
+				if not loadWorld(a.world) then return false, "world failed to load" end
+			end
 			Library.Variables.Teleporting = true
-			if not loadWorld(a.world) then return false, "world failed to load" end
+			loaded = true
 		end
 		local pad = padOf(area)
 		if not pad then return false, "no teleport pad for the area" end
@@ -2078,7 +2086,8 @@ do
 		local remote = findRemote(Library.Network.Fire, "_remoteEvent", "RemoteEvent", "Performed Teleport")
 		if not remote then return false, "Performed Teleport remote not found" end
 		pcall(Library.Signal.Fire, "Teleporting")
-		task.wait(0.25)
+		-- right after a world change there is no pause at the first area
+		if not loaded then task.wait(0.25) end
 		local cf = pad.CFrame
 		root.Parent:PivotTo(cf + cf.UpVector * (hum.HipHeight + root.Size.Y / 2))
 		remote:FireServer(area)
@@ -3268,7 +3277,7 @@ do
 			local first
 			if not near then
 				local a = eggArea and Library.Directory.Areas[eggArea]
-				first = a and (firstArea(a.world) or eggArea)
+				first = a and eggArea -- straight to the egg area, no stop at the first area of the world
 				if first then
 					LegitEgg.status = "Teleporting to " .. first
 					if not teleportToArea(first, alive) then return end
