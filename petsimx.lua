@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops aliveqq
+-- Without it, re-running the GUI left old while-true loops aliveqqйй
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -495,6 +495,9 @@ do
 		return Library.Flags["GingerHop"] and true or false
 	end
 	_G.GingerBrokenHere = nil
+	_G.GingerInstantCheck = function()
+		return Library.Flags["GingerInstant"] and true or false
+	end
 	_G.GingerLocationCheck = function()
 		return Library.Flags["GingerLocations"] and true or false
 	end
@@ -577,12 +580,30 @@ do
 		end
 	})
 
-	section:Toggle({
+	local locationsToggle, instantToggle
+	locationsToggle = section:Toggle({
 		Name = "Legit Location Check",
 		Tooltip = "Server Hop: uses the teleporter to visit every location of every world. A spawned chest interrupts the check",
 		Flag = "GingerLocations",
 		Default = false,
 		Callback = function(Value)
+			if Value and instantToggle and Library.Flags["GingerInstant"] then
+				pcall(function() instantToggle:Set(false) end)
+			end
+			if Value and not Library.Flags["GingerHop"] then
+				pcall(function() hopToggle:Set(true) end)
+			end
+		end
+	})
+	instantToggle = section:Toggle({
+		Name = "Instant Coin Check",
+		Tooltip = "Server Hop: asks the server for the coin list right after entering a world. No chest = next world at once",
+		Flag = "GingerInstant",
+		Default = false,
+		Callback = function(Value)
+			if Value and Library.Flags["GingerLocations"] then
+				pcall(function() locationsToggle:Set(false) end)
+			end
 			if Value and not Library.Flags["GingerHop"] then
 				pcall(function() hopToggle:Set(true) end)
 			end
