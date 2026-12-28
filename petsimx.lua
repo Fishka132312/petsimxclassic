@@ -1896,7 +1896,7 @@ end)
 -- no world argument: the list has every world, so the selection is kept when the world changes
 startListSync(LocationDropdown, locStable, function() return selectedLocations end, getLocationItems)
 
-local CollectSection = EventPage:Section({ Name = "Collect & Stats", Side = 1, Icon = "https://files.catbox.moe/qtltd4.png" })
+local CollectSection = EventPage:Section({ Name = "Collect & Stats", Side = 2, Icon = "https://files.catbox.moe/qtltd4.png" })
 
 CollectSection:Paragraph({
 	Name = "Collect",
@@ -1960,8 +1960,8 @@ end
 local PetCountAtStart = math.max(getPetCount(), math.floor(tonumber(cfgDefault("PetsPerCoin", 1)) or 1), 2)
 
 local FarmSettings = EventPage:Section({
-	Name = "Fast Farm: Pets",
-	Description = "How pets are spread (applies instantly)",
+	Name = "Farm Settings (Fast)",
+	Description = "Pets count and speed (applies instantly)",
 	Side = 2,
 	Icon = "https://files.catbox.moe/3giadu.png"
 })
@@ -2055,7 +2055,7 @@ task.spawn(function()
 end)
 
 -- Speed
-local SpeedSettings = EventPage:Section({ Name = "Fast Farm: Speed", Side = 2, Icon = "https://files.catbox.moe/3giadu.png" })
+FarmSettings:Divider()
 local HitSlider, LoopSlider, DelaySlider, MaxHitsSlider, HitsPerPetSlider
 
 local SPEED_PRESETS = {
@@ -2065,7 +2065,7 @@ local SPEED_PRESETS = {
 	Turbo  = { HitInterval = 0.05, LoopInterval = 0.05, SendDelay = 0,    MaxHitsPerTick = 300, HitsPerPet = 3 },
 }
 
-SpeedSettings:Dropdown({
+FarmSettings:Dropdown({
 	Name = "Speed preset",
 	Tooltip = "Quick speed profile. You can fine-tune below. Turbo may get you rate limited",
 	Flag = "FarmSpeedPreset",
@@ -2085,7 +2085,7 @@ SpeedSettings:Dropdown({
 	end
 })
 
-HitSlider = SpeedSettings:Slider({
+HitSlider = FarmSettings:Slider({
 	Name = "Hit interval",
 	Tooltip = "Pause between pet hits. Lower = faster breaking",
 	Flag = "FarmHitInterval",
@@ -2099,7 +2099,7 @@ HitSlider = SpeedSettings:Slider({
 	end
 })
 
-LoopSlider = SpeedSettings:Slider({
+LoopSlider = FarmSettings:Slider({
 	Name = "Assign interval",
 	Tooltip = "How often pets are re-assigned to coins. Lower = pets switch to new coins faster",
 	Flag = "FarmLoopInterval",
@@ -2113,7 +2113,7 @@ LoopSlider = SpeedSettings:Slider({
 	end
 })
 
-DelaySlider = SpeedSettings:Slider({
+DelaySlider = FarmSettings:Slider({
 	Name = "Send delay",
 	Tooltip = "Delay between sending pets to different coins. 0 = all at once",
 	Flag = "FarmSendDelay",
@@ -2127,7 +2127,7 @@ DelaySlider = SpeedSettings:Slider({
 	end
 })
 
-MaxHitsSlider = SpeedSettings:Slider({
+MaxHitsSlider = FarmSettings:Slider({
 	Name = "Max hits per tick",
 	Tooltip = "Cap on hit requests per tick. Lower it if the game lags or kicks you",
 	Flag = "FarmMaxHitsPerTick",
@@ -2140,7 +2140,7 @@ MaxHitsSlider = SpeedSettings:Slider({
 	end
 })
 
-HitsPerPetSlider = SpeedSettings:Slider({
+HitsPerPetSlider = FarmSettings:Slider({
 	Name = "Hits per pet",
 	Tooltip = "Hit requests per pet each tick. Higher = coins break faster, but Turbo-level values may get you rate limited",
 	Flag = "FarmHitsPerPet",
@@ -2160,7 +2160,7 @@ local FARM_MODES = {
 	["Hop (test)"] = "Hop",
 }
 
-SpeedSettings:Dropdown({
+FarmSettings:Dropdown({
 	Name = "Farm mode",
 	Tooltip = "Nearest = closest coins. Biggest/Smallest first = by coin health. Hop = ALL pets jump together to the next coin every Hop time (pool = equipped pets / Pets per coin coins)",
 	Flag = "FarmMode",
@@ -2173,7 +2173,7 @@ SpeedSettings:Dropdown({
 	end
 })
 
-SpeedSettings:Slider({
+FarmSettings:Slider({
 	Name = "Hop time",
 	Tooltip = "Hop mode: seconds between jumps. Every pet moves to the next coin at the same moment (Assign interval is not used in Hop)",
 	Flag = "FarmHopTime",
@@ -2190,7 +2190,7 @@ SpeedSettings:Slider({
 -- ===== FARM SETTINGS (LEGIT) =====
 -- Written into _G.PetTools.Config (Legit* keys), read by AutoFarm.lua only while Legit Auto Farm is on.
 local LegitSettings = EventPage:Section({
-	Name = "Legit Farm",
+	Name = "Farm Settings (Legit)",
 	Description = "Settings for Legit Auto Farm (applies instantly)",
 	Side = 2,
 	Icon = "https://files.catbox.moe/3giadu.png"
@@ -2267,11 +2267,33 @@ LegitSettings:Slider({
 	end
 })
 
-local TripSettings = EventPage:Section({ Name = "Legit: Egg Trips", Side = 2, Icon = "https://files.catbox.moe/5ew30s.png" })
+LegitSettings:Divider()
 
-local LegitEggInfo = TripSettings:Paragraph({
+local LegitEggInfo = LegitSettings:Paragraph({
 	Name = "Trip status",
 	Text = "Off"
+})
+
+LegitSettings:Button({
+	Name = "Go to egg now",
+	Tooltip = "Starts an egg trip right away: opens the egg selected in the Eggs tab until the coins run out, then returns to the farm location and farms again. Needs AutoFarm on and Legit Teleport",
+	Callback = function()
+		local function say(text)
+			Library:Notification({ Title = "Egg trip", Description = text, Duration = 4 })
+		end
+		local af = _G.PetTools and _G.PetTools.AutoFarm
+		local et = _G.EggTools
+		if not (af and af.LegitEggNow) then return say("AutoFarm.lua is not loaded or outdated") end
+		if not (Library.Flags["PetsAutoFarm"] and Library.Flags["LegitTeleport"]) then
+			return say("Turn on AutoFarm and Legit Teleport first")
+		end
+		if not (normalize(Library.Flags["EggSelected"])[1] or (et and et.GetLearnedEgg and et.GetLearnedEgg())) then
+			return say("Select an egg in the Eggs tab")
+		end
+		pcall(syncLegitEgg)
+		local ok, why = af.LegitEggNow()
+		say(ok and "Going to the egg" or tostring(why))
+	end
 })
 
 -- sliders are in minutes, CONFIG keeps seconds
@@ -2279,7 +2301,7 @@ local function minutesDefault(key, maxMinutes)
 	return math.clamp(math.floor(cfgDefault(key, 300) / 30 + 0.5) / 2, 1, maxMinutes)
 end
 
-TripSettings:Slider({
+LegitSettings:Slider({
 	Name = "Trip: farm time",
 	Tooltip = "How long to farm coins in the first selected location between trips (1 to 60 minutes)",
 	Flag = "LegitEggFarmMin",
@@ -2293,7 +2315,7 @@ TripSettings:Slider({
 	end
 })
 
-TripSettings:Slider({
+LegitSettings:Slider({
 	Name = "Trip: open time",
 	Tooltip = "How long to open eggs per trip (1 minute to 10 hours). The trip ends earlier if the coins run out",
 	Flag = "LegitEggOpenMin",
@@ -2307,7 +2329,7 @@ TripSettings:Slider({
 	end
 })
 
-TripSettings:Toggle({
+LegitSettings:Toggle({
 	Name = "Open until coins run out",
 	Tooltip = "Ignore the open time: stay at the egg until there are not enough coins, then farm for the farm time and come back",
 	Flag = "LegitEggUntilBroke",
@@ -2319,7 +2341,7 @@ TripSettings:Toggle({
 
 -- Potions: the logic (use on cooldown) is in AutoFarm.lua, works only in Legit Auto Farm
 do
-	local PotionSettings = EventPage:Section({ Name = "Legit: Potions", Side = 2, Icon = "https://files.catbox.moe/3giadu.png" })
+	LegitSettings:Divider()
 
 	-- Game modules (Library.Save.Get) lower the identity of the calling thread, after that it cannot create GUI
 	-- ("lacking capability Plugin"). So they are only called from a separate thread.
@@ -2334,7 +2356,7 @@ do
 
 	local function boostDropdown(name, tooltip, flag, items)
 		local selected = {}
-		PotionSettings:Dropdown({
+		LegitSettings:Dropdown({
 			Name = name,
 			Tooltip = tooltip,
 			Flag = flag,
@@ -2355,7 +2377,7 @@ do
 	local getFarmBoosts = boostDropdown("Farm potions", "Used on cooldown while farming coins", "LegitFarmBoosts", { "Triple Coins", "Triple Damage" })
 	local getEggBoosts = boostDropdown("Egg potions", "Used on cooldown while opening eggs on a trip", "LegitEggBoosts", { "Super Lucky", "Ultra Lucky" })
 
-	local info = PotionSettings:Paragraph({
+	local info = LegitSettings:Paragraph({
 		Name = "Potions",
 		Text = "Nothing selected"
 	})
@@ -2382,6 +2404,7 @@ do
 	end)
 end
 
+local legitTripsWereOn = false
 syncLegitEgg = function()
 	local tools = _G.PetTools
 	local af = tools and tools.AutoFarm
@@ -2402,6 +2425,9 @@ syncLegitEgg = function()
 		end
 	end
 	af.SetLegitEgg(legit, egg, amount)
+	-- trips just became active (script start or a toggle): the first one does not wait for the farm timer
+	if eggsOn and not legitTripsWereOn and af.LegitEggSoon then af.LegitEggSoon() end
+	legitTripsWereOn = eggsOn
 end
 
 task.spawn(function()
@@ -2593,7 +2619,7 @@ AutoEggToggle = OpenSection:Toggle({
 
 LegitEggToggle = OpenSection:Toggle({
 	Name = "Legit Open",
-	Tooltip = "Buys like a player, as fast as the server allows: one purchase, wait for the reply and the animation, then the next. No teleports: stand next to the egg. With the Skip Egg Open gamepass the animation is the short one",
+	Tooltip = "Sends one purchase request, waits for the delay below, then sends the next. No teleports: stand next to the egg",
 	Flag = "LegitOpenEggs",
 	Default = false,
 	Callback = function(Value)
@@ -2623,6 +2649,21 @@ LegitEggToggle = OpenSection:Toggle({
 		auto.Afk = false
 		auto.Legit = true
 		auto.Start(egg, selectedAmount)
+	end
+})
+
+OpenSection:Slider({
+	Name = "Legit Open delay",
+	Tooltip = "Seconds between two purchase requests in Legit Open",
+	Flag = "LegitOpenDelay",
+	Min = 0.5,
+	Max = 5,
+	Default = 1,
+	Decimals = 0.1,
+	Suffix = " s",
+	Callback = function(Value)
+		local tools = _G.EggTools
+		if tools and tools.Config then tools.Config.LegitDelay = Value end
 	end
 })
 
