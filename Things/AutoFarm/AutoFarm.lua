@@ -1,4 +1,4 @@
--- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)
+-- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)DA
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -2028,14 +2028,11 @@ do
 		return ok and res and true or false
 	end
 
-	-- Server Hop = no artificial delays, legit included (_G.GingerNoDelay = false restores them)
+	-- Server Hop without legit options = no artificial delays (_G.GingerNoDelay = false restores them)
 	local function hopFast()
-		return _G.GingerNoDelay ~= false
-	end
-
-	-- true while sweeping worlds or going to a chest with Server Hop on
-	local function hopQuick()
-		return (_G.GingerSweeping or (_G.GingerHopOn and _G.GingerHopOn())) and hopFast() and true or false
+		if _G.GingerNoDelay == false then return false end
+		if _G.GingerLocationCheck and _G.GingerLocationCheck() then return false end
+		return not (_G.GingerMode and _G.GingerMode() == "legit")
 	end
 
 	local function changeWorld(area, world)
@@ -2045,7 +2042,7 @@ do
 		end
 		local function waitThere(sec)
 			local t0 = os.clock()
-			while not there() and os.clock() - t0 < sec do task.wait(hopQuick() and 0 or 0.2) end
+			while not there() and os.clock() - t0 < sec do task.wait(_G.GingerSweeping and hopFast() and 0 or 0.2) end
 			return there()
 		end
 		Library.Variables.Teleporting = false
@@ -2097,7 +2094,7 @@ do
 		if not remote then return false, "Performed Teleport remote not found" end
 		pcall(Library.Signal.Fire, "Teleporting")
 		-- right after a world change there is no pause at the first area
-		local quick = hopQuick()
+		local quick = _G.GingerSweeping and hopFast()
 		if not (loaded or quick) then task.wait(0.25) end
 		local cf = pad.CFrame
 		root.Parent:PivotTo(cf + cf.UpVector * (hum.HipHeight + root.Size.Y / 2))
@@ -2119,7 +2116,7 @@ do
 				local okCall, ok, err = pcall(doTeleport, area)
 				Library.Variables.Teleporting = false
 				if okCall and ok then
-					task.wait(hopQuick() and 0 or _G.GingerSweeping and 0.05 or 0.5)
+					task.wait(_G.GingerSweeping and (hopFast() and 0 or 0.05) or 0.5)
 					return true
 				end
 				lastErr = tostring(okCall and err or ok)
@@ -2221,13 +2218,13 @@ do
 				root.Parent:PivotTo(cannon.CFrame + Vector3.new(0, cannon.Size.Y / 2 + 3, 0))
 				root.AssemblyLinearVelocity = Vector3.zero
 			end
-			task.wait(hopQuick() and 0 or 0.7)
+			task.wait(0.7)
 
 			if not Library.Variables.UsingCannon then
 				local res = timed(10, request.InvokeServer, request, world)
 				if res[1] and res[2] then
 					pcall(fire.FireServer, fire, WC.Get(), world)
-					task.wait(hopQuick() and 0 or 1.3)
+					task.wait(1.3)
 					loadWorld(world, cannon:GetAttribute("FinalPosition"))
 				else
 					lastErr = "server refused: " .. tostring(res[3] or res[2])
@@ -3791,7 +3788,7 @@ do
 					if hopping then _G.GingerBrokenHere = true end
 					local lootWait = tonumber(CONFIG.GingerLootWait) or 1.5
 					if hopping then
-						lootWait = hopFast() and (tonumber(_G.GingerHopLootWait) or 0) or 4.5
+						lootWait = tonumber(_G.GingerHopLootWait) or 0
 					end
 					if lootWait > 0 then task.wait(lootWait) end
 				end
@@ -3989,7 +3986,7 @@ do
 					for coin in pairs(CoinManager.AllCoins) do old[coin] = true end
 				end
 
-				-- 1 sec between worlds (only with _G.GingerNoDelay = false)
+				-- 1 sec between worlds (legit options only)
 				if not w.here and not hopFast() then
 					local d0 = os.clock()
 					while alive() and not found() and os.clock() - d0 < 1 do task.wait(0.05) end
