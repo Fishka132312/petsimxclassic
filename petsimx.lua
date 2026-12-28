@@ -495,8 +495,8 @@ do
 		return Library.Flags["GingerHop"] and true or false
 	end
 	_G.GingerBrokenHere = nil
-	_G.GingerFastCheck = function()
-		return Library.Flags["GingerFast"] and true or false
+	_G.GingerLocationCheck = function()
+		return Library.Flags["GingerLocations"] and true or false
 	end
 	-- AutoFarm.lua waits for this: teleport mode flags are applied later than GingerFarm
 	_G.GingerConfigReady = false
@@ -578,9 +578,9 @@ do
 	})
 
 	section:Toggle({
-		Name = "Fast World Check",
-		Tooltip = "Server Hop: teleports through the worlds with about 1 sec in each one and stops as soon as a chest is found",
-		Flag = "GingerFast",
+		Name = "Legit Location Check",
+		Tooltip = "Server Hop: uses the teleporter to visit every location of every world. A spawned chest interrupts the check",
+		Flag = "GingerLocations",
 		Default = false,
 		Callback = function(Value)
 			if Value and not Library.Flags["GingerHop"] then
@@ -592,7 +592,6 @@ do
 	do
 		local Http = game:GetService("HttpService")
 		local TS = game:GetService("TeleportService")
-		local NO_CHEST_WAIT = 3 -- seconds without a chest before checking the other worlds
 		local REJOIN_BLOCK = 15 * 60 -- do not rejoin the same server for this many seconds
 		local dir = Library.Folders.Directory .. "/Gingerbread"
 		local file = dir .. "/visited.json"
@@ -680,42 +679,33 @@ do
 
 		task.spawn(function()
 			if not game:IsLoaded() then game.Loaded:Wait() end
-			local since, loadingSince
+			local loadingSince
 			while alive() do
-				task.wait(0.5)
+				task.wait(0.1)
 				local ok, err = pcall(function()
-					if not wanted() then since, loadingSince = nil, nil return end
+					if not wanted() then loadingSince = nil return end
 					if _G.GingerBrokenHere then
 						note("Chest broken, hopping")
 						hop()
-						since, loadingSince = nil, nil
+						loadingSince = nil
 						if wanted() then task.wait(10) end -- no server found: pause and retry
 						return
 					end
 					if _G.PetTools.AutoFarm.GingerState() == "loading" then
-						since = nil
 						loadingSince = loadingSince or os.clock()
 						if os.clock() - loadingSince < 60 then return end
 					else
 						loadingSince = nil
 					end
-					local delay = _G.GingerFastCheck() and 1 or NO_CHEST_WAIT
-					if not since then
-						since = os.clock()
-						note("No chest here, checking all worlds in " .. delay .. " sec")
-					end
-					if os.clock() - since < delay then return end
 					local af = _G.PetTools.AutoFarm
 					if not af.GingerSweep then
 						note("AutoFarm.lua is outdated, update it on GitHub")
-						since = nil
 						task.wait(20)
 						return
 					end
 					local result = af.GingerSweep(function()
 						return alive() and Library.Flags["GingerHop"] and Library.Flags["GingerFarm"] and not _G.GingerPaused
 					end)
-					since = nil
 					if result ~= "empty" then return end
 					note("No chest in any world, hopping")
 					hop()
