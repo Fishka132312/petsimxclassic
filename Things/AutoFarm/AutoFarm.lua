@@ -2190,7 +2190,14 @@ do
 				walked = legitWalk(cannon.Position, function() return alive() and not Library.Variables.UsingCannon end)
 					or Library.Variables.UsingCannon
 			end
-			if not walked and not arrived() then
+			-- legit mode never pivots: retry the walk on the next attempt
+			if not walked and not arrived() and _G.GingerMode and _G.GingerMode() == "legit"
+				and (root.Position - cannon.Position).Magnitude > 25 then
+				lastErr = "could not walk to the cannon"
+				task.wait(1)
+				continue
+			end
+			if not walked and not arrived() and not (_G.GingerMode and _G.GingerMode() == "legit") then
 				root.Parent:PivotTo(cannon.CFrame + Vector3.new(0, cannon.Size.Y / 2 + 3, 0))
 				root.AssemblyLinearVelocity = Vector3.zero
 			end
@@ -2457,7 +2464,7 @@ do
 		local hum, root = charParts()
 		if not hum then return end
 		stop = math.max(stop, 6)
-		local far = CONFIG.LegitHoverboard and (keep or onHover() or flat(root.Position, target) > 60)
+		local far = CONFIG.LegitHoverboard and (keep or onHover() or flat(root.Position, target) > 15)
 		if far then
 			local okS, board = pcall(function() return Library.Save.Get().EquippedHoverboard end)
 			far = okS and board ~= nil and board ~= "" and setHover(true)
@@ -2484,16 +2491,16 @@ do
 					local goal = i < #points and points[i].Position or target
 					local delta = (goal - r.Position) * Vector3.new(1, 0, 1)
 					local left = flat(r.Position, target)
-					local slow = keep and 1 or math.clamp(left / 70, 0.15, 1) -- brake before the target
+					local slow = keep == true and 1 or math.clamp(left / 70, 0.15, 1) -- brake before the target
 					-- smooth weaving so the path is not a ruler line, none near the target
 					local turn = left > 40 and math.noise(os.clock() * 0.6, seed) * 0.45 or 0
 					dir = delta.Magnitude > 0.1 and CFrame.Angles(0, turn, 0):VectorToWorldSpace(delta.Unit) * slow or Vector3.zero
 					-- let go early: the board coasts the rest of the way (speed * dt * 27 studs)
 					local toTarget = (target - r.Position) * Vector3.new(1, 0, 1)
 					local closing = toTarget.Magnitude > 0.1 and r.AssemblyLinearVelocity:Dot(toTarget.Unit) or 0
-					if not keep and left <= math.max(0, closing) * dt * 27 + stop * 0.5 then dir = Vector3.zero end
+					if keep ~= true and left <= math.max(0, closing) * dt * 27 + stop * 0.5 then dir = Vector3.zero end
 					-- jump = hoverboard dash, at random moments and never right before the target
-					if os.clock() >= nextJump and (keep or left > 80) then
+					if os.clock() >= nextJump and (keep == true or left > (keep == "tour" and 25 or 80)) then
 						pressSpace()
 						jumpUntil = os.clock() + 0.15
 						nextJump = os.clock() + 1.3 + math.random() * 2.5
@@ -2687,6 +2694,79 @@ do
 			task.wait(0.2)
 		end
 		return spot
+	end
+
+	function ROAM.board()
+		if not CONFIG.LegitHoverboard then return false end
+		local ok, board = pcall(function() return Library.Save.Get().EquippedHoverboard end)
+		return ok and board ~= nil and board ~= "" and setHover(true)
+	end
+
+	function ROAM.ground(pos)
+		local hit = Workspace:Raycast(pos + Vector3.new(0, 10, 0), Vector3.new(0, -40, 0), rayParams())
+		return hit and hit.Position + Vector3.new(0, safeFootOffset(), 0)
+	end
+
+	-- horizontal radius of the chest model, so the character never walks into it
+	function ROAM.chestRadius(coin)
+		local center, radius = getPos(coin), 4
+		for _, part in ipairs(coin:GetDescendants()) do
+			if part:IsA("BasePart") then
+				radius = math.max(radius, flat(part.Position, center) + math.max(part.Size.X, part.Size.Z) / 2)
+			end
+		end
+		return math.min(radius, 30)
+	end
+
+	function ROAM.chestSpot(center, radius)
+		local origin = getRootPos() or center
+		local away = (origin - center) * Vector3.new(1, 0, 1)
+		away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
+		local p = center + away * (radius + 8)
+		return ROAM.ground(p) or Vector3.new(p.X, origin.Y, p.Z)
+	end
+
+	-- one step around the chest on the board, with jumps
+	function ROAM.circle(center, radius, wanted)
+		if userIsMoving() then task.wait(1) return end
+		local hum, root = charParts()
+		if not hum then return end
+		ROAM.board()
+		ROAM.turn = ROAM.turn or 1
+		if math.random() < 0.15 then ROAM.turn = -ROAM.turn end
+		local from = root.Position - center
+		local angle = math.atan2(from.Z, from.X) + ROAM.turn * (0.5 + math.random() * 0.4)
+		local goal = ROAM.ground(center + Vector3.new(math.cos(angle), 0, math.sin(angle)) * (radius + 10))
+		if not goal or not ROAM.go(goal, wanted) then ROAM.turn = -ROAM.turn end
+		if wanted() and math.random() < 0.6 then
+			if onHover() then pressSpace() else jump(hum) end
+		end
+		task.wait(0.1)
+	end
+
+	-- ride to a random far point of the location; false = not possible (no board, no points)
+	function ROAM.tour(area, wanted)
+		if userIsMoving() then task.wait(1) return true end
+		if not ROAM.board() then return false end
+		local _, root = charParts()
+		if not root then return false end
+		local list = {}
+		for coin in pairs(CoinManager.AllCoins) do
+			local pos = coin.Parent and coinLocation(coin) == area and getPos(coin)
+			if pos and flat(root.Position, pos) > 30 and math.abs(root.Position.Y - pos.Y) < 20 then
+				list[#list + 1] = pos
+			end
+		end
+		for _ = 1, math.min(5, #list) do
+			local pos = table.remove(list, math.random(#list))
+			local back = (root.Position - pos) * Vector3.new(1, 0, 1)
+			local goal = ROAM.ground(pos + back.Unit * 10)
+			if goal and computePath(root.Position, goal, 1) then
+				rideTo(goal, 8, 8, function() return wanted() and not userIsMoving() end, "tour")
+				return true
+			end
+		end
+		return false
 	end
 
 	local function walkTo(target, stop, timeout, alive)
@@ -3585,7 +3665,12 @@ do
 					if not chest then
 						if mode == "legit" then
 							roamed = true
-							spot = roam(spot, function() return alive() and not findGinger() and os.clock() - w0 < 20 end)
+							local function waiting()
+								return alive() and not findGinger() and os.clock() - w0 < 20
+							end
+							if not ROAM.tour(area, waiting) then
+								spot = roam(spot, waiting)
+							end
 							task.wait(0.1)
 						else
 							task.wait(0.5)
@@ -3613,12 +3698,18 @@ do
 					if not roamed and r and (r.Position - pos).Magnitude > 80 then
 						teleportToArea(coinArea, walking)
 					end
+					local radius = ROAM.chestRadius(chest)
 					if walking() then
-						walkTo(standPoint({ Position = pos }), 4, 40, walking)
+						walkTo(ROAM.chestSpot(pos, radius), 6, 40, walking)
 					end
 					while alive() and not done do
-						fidget()
-						task.wait(0.2)
+						local _, cur = charParts()
+						if cur and flat(cur.Position, pos) < radius + 30 then
+							ROAM.circle(pos, radius, walking)
+						else
+							fidget()
+						end
+						task.wait(0.1)
 					end
 				else
 					if mode == "safe" then
@@ -3680,7 +3771,7 @@ do
 	-- Returns "found", "empty", "busy" or "stopped". wanted() = false cancels it.
 	function AutoFarm.GingerSweep(wanted)
 		if not Ginger.on then return "stopped" end
-		if Ginger.busy or Ginger.sweeping then return "busy" end
+		if Ginger.busy or Ginger.sweeping or _G.GingerConfigReady == false then return "busy" end
 		if Ginger.pending or findGinger() then return "found" end
 
 		local tok = Ginger.token
@@ -3819,7 +3910,7 @@ do
 		local tok = Ginger.token
 		task.spawn(function()
 			while Ginger.on and Ginger.token == tok do
-				if not Ginger.busy and not Ginger.sweeping then
+				if not Ginger.busy and not Ginger.sweeping and _G.GingerConfigReady ~= false then
 					Ginger.status = "Waiting for a Gingerbread Chest"
 					if Ginger.pending or findGinger() then
 						local area = Ginger.pending
