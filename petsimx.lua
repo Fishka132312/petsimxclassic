@@ -328,7 +328,7 @@ local function revealGui()
 	if guiRevealed then return end
 	guiRevealed = true
 	if Holder then Holder.Enabled = true end
-	if Window and not Window.IsOpen then
+	if Window and not Window.IsOpen and not Library.StartHidden then
 		pcall(Window.RawSetOpen, Window, true)
 	end
 end
