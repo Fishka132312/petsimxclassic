@@ -10,7 +10,7 @@ local CONFIG = {
 	PipeCdWindow     = 2,    -- plain auto-open: a refusal within this many sec after a success = server cooldown, not an error (not counted)
 	NotifyEvery      = 5,    -- plain auto-open: min seconds between error notifications
 	LegitRange       = 30,  -- Legit Open: buys only while you are this close to the egg (studs)
-	LegitRetry       = 0.1, -- Legit Open: pause after a server refusal (cooldown not over)
+	LegitDelay       = 1,   -- Legit Open: seconds between two purchase requests (GUI slider)
 	RescanInterval   = 15, -- how often to rescan eggs on the map
 	AfkAttempts      = 8,    -- AFK+TP: how many purchase attempts at the egg before giving up and going back
 	AfkRetryWait     = 0.05, -- AFK+TP: pause between attempts at the egg
@@ -1173,17 +1173,9 @@ local function waitForMoney(eggId, amount, token, afk)
 	AutoOpen.WaitingMoney = false
 end
 
--- Legit Open: the pace of a real player who opens without pauses. One request, wait for the server reply,
--- wait until the hatch animation ends, buy again. No teleports, you have to stand at the egg.
+-- Legit Open: one purchase request, then a fixed pause (CONFIG.LegitDelay). No teleports, you have to stand at the egg.
 local function legitOpenOnce(id, token, state)
 	local function alive() return AutoOpen.Enabled and AutoOpen.Token == token and AutoOpen.Legit end
-	local function waitEnd()
-		local t = os.clock()
-		while animActive() and alive() and os.clock() - t < 30 do RunService.Heartbeat:Wait() end
-	end
-
-	waitEnd()
-	if not alive() then return end
 	if tripBusy() or (Lib and Lib.Variables and Lib.Variables.Teleporting) then task.wait(0.5) return end
 
 	local _, center, dist = nearestEgg(id)
@@ -1201,31 +1193,24 @@ local function legitOpenOnce(id, token, state)
 		return
 	end
 
-	-- with the Skip Egg Open gamepass the game plays the short animation only while its own auto hatch flag is set
-	local vars = Lib and Lib.Variables
-	local hatchWas = vars and vars.AutoHatchEnabled
-	if vars then vars.AutoHatchEnabled = true end
-	local startBefore = startCount
+	local sentAt = os.clock()
 	local okCall, ok, msg = pcall(EggTools.OpenOnce, id, amount)
 	if not okCall then ok, msg = false, tostring(ok) end
-	if ok then
-		local t = os.clock()
-		while startCount <= startBefore and not isOpening() and os.clock() - t < 1 and alive() do
-			RunService.Heartbeat:Wait()
-		end
-	end
-	if vars then vars.AutoHatchEnabled = hatchWas end
+	if not alive() then return end
 
 	if ok then
 		state.fails = 0
 		AutoOpen.Opened = AutoOpen.Opened + amount
-		waitEnd()
 	elseif isMoneyRefusal(msg, id, amount) then
 		waitForMoney(id, amount, token, false)
+		return
 	else
 		state.fails = state.fails + 1
-		if state.fails % 50 == 0 then notify("Legit Open: server refuses (still retrying): " .. tostring(msg)) end
-		task.wait(CONFIG.LegitRetry)
+		if state.fails % 10 == 0 then notify("Legit Open: server refuses (still retrying): " .. tostring(msg)) end
+	end
+
+	while alive() and os.clock() - sentAt < CONFIG.LegitDelay do
+		task.wait(0.05)
 	end
 end
 
