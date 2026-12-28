@@ -495,6 +495,9 @@ do
 		return Library.Flags["GingerHop"] and true or false
 	end
 	_G.GingerBrokenHere = nil
+	_G.GingerFastCheck = function()
+		return Library.Flags["GingerFast"] and true or false
+	end
 	-- AutoFarm.lua waits for this: teleport mode flags are applied later than GingerFarm
 	_G.GingerConfigReady = false
 
@@ -562,7 +565,7 @@ do
 	})
 
 	-- ===== SERVER HOP: no chest -> another server =====
-	section:Toggle({
+	local hopToggle = section:Toggle({
 		Name = "Server Hop (no chest)",
 		Tooltip = "Checks every world for a Gingerbread Chest, then joins a small server if there is none. Needs AutoExecute and an autoload config",
 		Flag = "GingerHop",
@@ -570,6 +573,18 @@ do
 		Callback = function(Value)
 			if Value and not Library.Flags["GingerFarm"] then
 				pcall(function() gingerToggle:Set(true) end)
+			end
+		end
+	})
+
+	section:Toggle({
+		Name = "Fast World Check",
+		Tooltip = "Server Hop: teleports through the worlds with about 1 sec in each one and stops as soon as a chest is found",
+		Flag = "GingerFast",
+		Default = false,
+		Callback = function(Value)
+			if Value and not Library.Flags["GingerHop"] then
+				pcall(function() hopToggle:Set(true) end)
 			end
 		end
 	})
@@ -684,11 +699,12 @@ do
 					else
 						loadingSince = nil
 					end
+					local delay = _G.GingerFastCheck() and 1 or NO_CHEST_WAIT
 					if not since then
 						since = os.clock()
-						note("No chest here, checking all worlds in " .. NO_CHEST_WAIT .. " sec")
+						note("No chest here, checking all worlds in " .. delay .. " sec")
 					end
-					if os.clock() - since < NO_CHEST_WAIT then return end
+					if os.clock() - since < delay then return end
 					local af = _G.PetTools.AutoFarm
 					if not af.GingerSweep then
 						note("AutoFarm.lua is outdated, update it on GitHub")
@@ -4341,10 +4357,10 @@ Window:Init()
 -- config is already applied (CreateSettingsPage): let the window finish drawing and show it
 task.defer(function()
 	task.wait(0.3)
+	_G.GingerConfigReady = true
 	revealGui()
 	task.wait(2)
 	farmGuiReady = true
-	_G.GingerConfigReady = true
 end)
 
 task.defer(function()
