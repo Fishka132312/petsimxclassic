@@ -538,7 +538,7 @@ do
 	local pauseEggsToggle, pauseFarmToggle
 	pauseEggsToggle = section:Toggle({
 		Name = "While paused: open eggs",
-		Tooltip = "Teleports to the egg selected in the Eggs tab. Keep Auto Open Eggs on",
+		Tooltip = "Teleports to the egg selected in the Eggs tab and turns on Auto Open Eggs by itself",
 		Flag = "GingerPauseEggs",
 		Default = true,
 		Callback = function(Value)
@@ -746,6 +746,28 @@ do
 			return gameLibrary
 		end
 
+		-- eggsOwned: the pause turned Auto Open Eggs on; farmWasOn: the pause turned AutoFarm off
+		local eggsOwned, farmWasOn, eggsRetryAt = false, false, 0
+
+		local function openEggs()
+			if Library.Flags["AutoOpenEggs"] or os.clock() < eggsRetryAt or not _G.SetAutoOpenEggs then return end
+			eggsRetryAt = os.clock() + 15
+			_G.SetAutoOpenEggs(true)
+			eggsOwned = Library.Flags["AutoOpenEggs"] and true or false
+		end
+
+		local function stopPauseEggs()
+			eggsRetryAt = 0
+			if eggsOwned and _G.SetAutoOpenEggs then
+				eggsOwned = false
+				_G.SetAutoOpenEggs(false)
+			end
+			if farmWasOn and _G.SetPetsAutoFarm then
+				farmWasOn = false
+				_G.SetPetsAutoFarm(true)
+			end
+		end
+
 		-- teleports to the world of the selected egg (pad or cannon) and stands next to it
 		local function goToEgg(af)
 			local eggs, L = _G.EggTools, lib()
@@ -760,8 +782,16 @@ do
 				end
 				return
 			end
+			-- AutoFarm would pull the player back to the farm location
+			if Library.Flags["PetsAutoFarm"] and _G.SetPetsAutoFarm then
+				farmWasOn = true
+				_G.SetPetsAutoFarm(false)
+			end
 			-- already there with the same egg
-			if atEggWorld == egg and L.WorldCmds.Get() == area.world then return end
+			if atEggWorld == egg and L.WorldCmds.Get() == area.world then
+				openEggs()
+				return
+			end
 			if os.clock() < retryAt or _G.GingerBusy or _G.RankTripBusy then return end
 			retryAt = os.clock() + 15
 
@@ -784,9 +814,7 @@ do
 			end)
 			_G.GingerBusy, _G.RankTripBusy = false, false
 
-			if atEggWorld == egg and not Library.Flags["AutoOpenEggs"] then
-				note("Turn on Auto Open Eggs in the Eggs tab")
-			end
+			if atEggWorld == egg and _G.GingerPaused then openEggs() end
 		end
 
 		local farmReady, farmOwned, warnedFarm = false, false, false
@@ -846,6 +874,7 @@ do
 					if not (af and af.SetGinger) then return end
 					local mode = (Library.Flags["GingerPauseFarm"] and "farm") or (Library.Flags["GingerPauseEggs"] and "eggs") or nil
 					if not (_G.GingerPaused and mode == "farm") then stopPauseFarm() end
+					if not (_G.GingerPaused and mode == "eggs") then stopPauseEggs() end
 					if mode ~= "eggs" then atEggWorld = nil end
 					local farmOn = Library.Flags["GingerFarm"]
 					local limit = tonumber(Library.Flags["GingerPauseLimit"]) or 10
