@@ -3840,15 +3840,24 @@ do
 					-- loaded = new coins appeared and their peak count did not grow for SETTLE seconds
 					local SETTLE, MAX_WAIT = 1.5, 15
 					local w0 = os.clock()
-					local peak, grewAt = 0, w0
+					local peak, grewAt, firstAt = 0, w0, nil
+					-- fast check: 1 sec after the first coins of the new world (an empty world is never skipped early)
+					local fast = _G.GingerFastCheck and _G.GingerFastCheck()
 					while alive() and not found() and os.clock() - w0 < MAX_WAIT do
 						local count = 0
 						for coin in pairs(CoinManager.AllCoins) do
 							if not old[coin] then count += 1 end
 						end
 						if count > peak then peak, grewAt = count, os.clock() end
-						if peak > 0 and os.clock() - grewAt >= SETTLE then break end
-						task.wait(0.2)
+						if peak > 0 then
+							firstAt = firstAt or os.clock()
+							if fast then
+								if os.clock() - firstAt >= 1 and os.clock() - grewAt >= 0.4 then break end
+							elseif os.clock() - grewAt >= SETTLE then
+								break
+							end
+						end
+						task.wait(fast and 0.05 or 0.2)
 					end
 				end
 			end
