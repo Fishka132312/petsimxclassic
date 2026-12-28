@@ -1,4 +1,4 @@
--- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)DA
+-- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -3788,7 +3788,7 @@ do
 					if hopping then _G.GingerBrokenHere = true end
 					local lootWait = tonumber(CONFIG.GingerLootWait) or 1.5
 					if hopping then
-						lootWait = tonumber(_G.GingerHopLootWait) or 0
+						lootWait = hopFast() and (tonumber(_G.GingerHopLootWait) or 0) or 4.5
 					end
 					if lootWait > 0 then task.wait(lootWait) end
 				end
