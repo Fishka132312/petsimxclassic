@@ -1,4 +1,4 @@
--- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)вф
+-- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -3878,10 +3878,17 @@ do
 					for coin in pairs(CoinManager.AllCoins) do old[coin] = true end
 				end
 
+				-- 1 sec between worlds
+				if not w.here then
+					local d0 = os.clock()
+					while alive() and not found() and os.clock() - d0 < 1 do task.wait(0.05) end
+					if not alive() or found() then return end
+				end
+
 				local arrived = w.here or teleport(w.areas[1].name)
 				if arrived then
 					table.insert(_G.GingerSweepWorlds, tostring(w.world))
-					settle(old)
+					-- the location check runs right away, while the coins are still loading
 					if legitCheck then
 						for j = w.here and 1 or 2, #w.areas do
 							if not alive() or found() then return end
@@ -3893,6 +3900,8 @@ do
 							end
 						end
 					end
+					-- coins that are still loading are not skipped
+					settle(old)
 				end
 			end
 		end)
