@@ -75,6 +75,7 @@ local CONFIG = {
 	GingerDepth = 30, -- Safe Teleport: depth under the location while waiting for the chest
 	GingerFightDepth = 12, -- Safe Teleport: depth under the floor while breaking (smaller = higher)
 	GingerLootWait = 1.5, -- seconds to wait for loot before returning
+	GingerRemoteAfter = 30, -- Legit: sec without any pet sent by the game before a remote join (0 = never)
 	SafeDepth  = 30, -- how many studs below the coins to hide (no farming at this depth -> lower it, e.g. 8)
 	SafeSize   = 16, -- inner box size (X and Z)
 	SafeHeight = 12, -- box height
@@ -3645,6 +3646,25 @@ do
 		return best
 	end
 
+	-- our pets that the server has on this coin; nil = no answer
+	local function serverPets(request, id, pets)
+		if not request then return nil end
+		local res = timed(3, request.InvokeServer, request)
+		local list = res[1] and res[2]
+		if type(list) ~= "table" then return nil end
+		local data = list[id] or list[tonumber(id)]
+		local there = {}
+		for k, v in pairs(type(data) == "table" and type(data.pets) == "table" and data.pets or {}) do
+			there[tostring(v)] = true
+			if type(k) == "string" then there[k] = true end
+		end
+		local on = {}
+		for _, p in ipairs(pets) do
+			if there[p.id] then on[#on + 1] = p.id end
+		end
+		return on
+	end
+
 	-- Safe / no teleport: remote join + remote hits, same as fast AutoFarm.
 	-- Legit: one "Group Select Coin" sends every pet at once (_G.GingerGroupSend = false: one by one); remotes as last fallback.
 	-- Game logic: a single select takes a free pet (or one from another coin), and if all pets
@@ -3657,6 +3677,13 @@ do
 		local startAt = os.clock()
 		local lastHp, lastProgress = coin:GetAttribute("Health"), startAt
 		local remote = not legit
+		-- Legit: a remote "Join Coin" is invisible to the game (pets stay behind the player and cannot be sent by hand),
+		-- so pets are sent through the game and the server list is only used to check the result
+		local getCoins, leave, onServer, readyAt = nil, nil, 0, nil
+		if legit then
+			getCoins = findRemote(Library.Network.Invoke, "_remoteFunction", "RemoteFunction", "Get Coins")
+			leave = findRemote(Library.Network.Invoke, "_remoteFunction", "RemoteFunction", "Leave Coin")
+		end
 		Ginger.target, Ginger.joined = id, joined
 		-- a removed coin fades out before it is destroyed: the fade already means "broken"
 		local model, alpha, faded = nil, 0, false
@@ -3682,7 +3709,7 @@ do
 			for _, p in ipairs(pets) do
 				if not joined[p.id] then missing[#missing + 1] = p.id end
 			end
-			Ginger.status = string.format("Breaking: %d/%d pets, HP %s", #pets - #missing, #pets, tostring(hp))
+			Ginger.status = string.format("Breaking: %d/%d pets, HP %s", legit and not remote and onServer or #pets - #missing, #pets, tostring(hp))
 
 			if legit and not remote then
 				local pos, origin = getPos(coin), getRootPos()
@@ -3690,27 +3717,49 @@ do
 				local ready = near and (coinUsable(coin) or now - startAt > 4) and not Library.Variables.Teleporting
 				if not ready then
 					lastProgress = now
-				elseif clicks < #pets and now >= clickAt then
-					local t0 = os.clock()
-					Legit.requested[id] = t0
-					local group = _G.GingerGroupSend ~= false
-					if group then
-						pcall(Library.Signal.Fire, "Group Select Coin", coin)
+				elseif now >= clickAt then
+					readyAt = readyAt or now
+					if _G.GingerDesyncTest and remotesReady() then
+						_G.GingerDesyncTest = false
+						netJoin(id, missing)
+					end
+					local on = serverPets(getCoins, id, pets)
+					local confirmed = (Legit.sel[id] or 0) >= startAt
+					onServer = on and #on or (confirmed and #pets or 0)
+					if confirmed and onServer >= #pets then
+						clicks = #pets
+						clickAt = os.clock() + 2
 					else
-						legitSelect(coin)
+						-- the server has the pets but the game never showed them: take them off and send again
+						if not confirmed and on and #on > 0 and leave then
+							timed(3, leave.InvokeServer, leave, id, on)
+							task.wait(0.2)
+						end
+						local t0 = os.clock()
+						Legit.requested[id] = t0
+						if _G.GingerGroupSend ~= false then
+							pcall(Library.Signal.Fire, "Group Select Coin", coin)
+						else
+							legitSelect(coin)
+						end
+						while alive() and coin.Parent and (Legit.sel[id] or 0) < t0 and os.clock() - t0 < 1.5 do
+							task.wait(0.03)
+						end
+						local sent = (Legit.sel[id] or 0) >= t0
+						if sent then
+							clicks = math.max(clicks, 1)
+							lastProgress = os.clock()
+						end
+						clickAt = os.clock() + ((sent and _G.GingerGroupSend == false) and 0.05 or 1)
 					end
-					while alive() and coin.Parent and (Legit.sel[id] or 0) < t0 and os.clock() - t0 < 1.5 do
-						task.wait(0.03)
-					end
-					if (Legit.sel[id] or 0) >= t0 then
-						clicks = group and #pets or clicks + 1
-						lastProgress = os.clock()
-					end
-					clickAt = os.clock() + 0.03
 				end
-				local fallback = tonumber(CONFIG.LegitFallback) or 0
-				if fallback <= 0 then fallback = 8 end
-				remote = os.clock() - lastProgress > fallback or (clicks == 0 and ready and now - startAt > 15)
+				local stalled = os.clock() - lastProgress > math.max(3, tonumber(CONFIG.LegitFallback) or 0)
+				if stalled and clicks > 0 and remotesReady() then
+					for _, p in ipairs(pets) do netHit(id, p.id) end
+				end
+				-- last resort for AFK: the game did not send a single pet for a long time
+				local after = tonumber(CONFIG.GingerRemoteAfter) or 0
+				remote = after > 0 and clicks == 0 and onServer == 0 and readyAt ~= nil and os.clock() - readyAt > after
 			end
 
 			if remote and remotesReady() then
@@ -3738,18 +3787,20 @@ do
 				end
 			end
 
-			_G.GingerPetsInfo = string.format("mode %s, pets sent %d/%d, joined by remote %d, remotes %s, HP %s",
-				legit and "legit" or "fast", clicks, #pets, joinedByRemote, tostring(remote), tostring(coin:GetAttribute("Health")))
+			_G.GingerPetsInfo = string.format("mode %s, pets on server %d/%d, shown by game %s, joined by remote %d, HP %s",
+				legit and "legit" or "fast", onServer, #pets, tostring((Legit.sel[id] or 0) >= startAt), joinedByRemote,
+				tostring(coin:GetAttribute("Health")))
 			task.wait(math.max(0.01, tonumber(CONFIG.HitInterval) or 0.1))
 		end
 
 		local hp = coin:GetAttribute("Health")
 		local gone = faded or not coin.Parent or (hp ~= nil and hp <= 0)
 		Ginger.target = nil
-		return gone and (next(joined) ~= nil or clicks > 0) and Library.WorldCmds.Get() == startWorld
+		return gone and (next(joined) ~= nil or clicks > 0 or onServer > 0) and Library.WorldCmds.Get() == startWorld
 	end
 
 	-- test: how the pets were sent to the last chest + last error
+	-- test of the stuck pets fix: _G.GingerDesyncTest = true (the next legit chest gets a remote join first)
 	_G.GingerPetsTest = function()
 		local info = _G.GingerPetsInfo or "no chest yet"
 		if _G.GingerError then info = info .. " | error: " .. _G.GingerError end
