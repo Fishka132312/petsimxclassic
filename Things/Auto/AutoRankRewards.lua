@@ -347,6 +347,37 @@ local function nearestArea()
 	return best
 end
 
+-- a world without teleports (Christmas Event): returns its area, AutoFarm.lua gets back there by the cannon
+local function cannonHome()
+	local af = _G.PetTools and _G.PetTools.AutoFarm
+	local world = curWorld()
+	if not (af and af.LegitTeleport) or not world or world == "Spawn" then return nil end
+	local ok, pick = pcall(function()
+		if not (Library.Directory.Worlds[world] and Library.WorldCmds.HasAccess(world)) then return nil end
+		local found
+		for name, a in pairs(Library.Directory.Areas) do
+			if a.world == world then
+				if Library.WorldCmds.HasTeleport(name) then return nil end
+				if Library.WorldCmds.HasArea(name) then found = name end
+			end
+		end
+		return found
+	end)
+	return ok and pick or nil
+end
+
+-- teleport back home: by the cannon for a world without teleports, otherwise the usual way
+local function goHome(area, alive)
+	local a = Library.Directory.Areas[area]
+	if not a then return false end
+	if areaUsable(area) then return teleport(area) end
+	local af = _G.PetTools and _G.PetTools.AutoFarm
+	if not (af and af.LegitTeleport) then return false end
+	releaseSafe()
+	local okCall, ok = pcall(af.LegitTeleport, area, alive or function() return state.active end)
+	return okCall and ok and true or false
+end
+
 local savedSpot = nil
 pcall(function()
 	if isfile and isfile(SPOT_FILE) then savedSpot = Http:JSONDecode(readfile(SPOT_FILE)) end
@@ -451,7 +482,7 @@ local function legitTrip(action)
 		if not root then return end
 		local S = safeTP()
 		local pos = S and S.real(root.Position) or root.Position
-		local homeArea = nearestArea()
+		local homeArea = cannonHome() or nearestArea()
 		if not homeArea then return end
 		releaseSafe()
 
@@ -474,7 +505,7 @@ local function legitTrip(action)
 		task.wait(1)
 
 		if aborted() then return end
-		if teleport(homeArea) then
+		if goHome(homeArea, alive) then
 			af.LegitWalk(pos, 3, 120, alive)
 		end
 	end)
@@ -513,18 +544,21 @@ local function trip(action)
 		local S = safeTP()
 		local hidden = S and S.standing(root.Position) or false
 		home = {
-			world = curWorld(), area = nearestArea(), hidden = hidden,
+			world = curWorld(), area = cannonHome() or nearestArea(), hidden = hidden,
 			cf = hidden and root.CFrame + Vector3.new(0, S.DEPTH, 0) or root.CFrame, -- always the real (above ground) point
 		}
 	end
 	local result = false
 	if home and home.world and home.area then
+		-- in a cannon world the farm must not move the player during the trip
+		local hold, wasBusy = not areaUsable(home.area), _G.RankTripBusy
+		if hold then _G.RankTripBusy = true end
 		local ok, res = pcall(function() return goToRankSpot() and action() end)
 		result = ok and res
 
 		local back = false
 		for _ = 1, 2 do
-			local okB, r = pcall(teleport, home.area)
+			local okB, r = pcall(goHome, home.area)
 			if okB and r then back = true break end
 			task.wait(1)
 		end
@@ -533,6 +567,7 @@ local function trip(action)
 			task.wait(0.3)
 			moveTo(home.cf, home.hidden) -- repeat in case the game corrected the position after loading
 		end
+		if hold then _G.RankTripBusy = wasBusy end
 	end
 
 	if wasIndex then _G.AutoIndexFarm = true end
