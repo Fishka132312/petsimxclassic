@@ -1,4 +1,4 @@
--- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)вф
+-- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -2028,13 +2028,11 @@ do
 		return ok and res and true or false
 	end
 
-	-- Server Hop = no artificial delays, legit included (_G.GingerNoDelay = false restores them)
+	-- Server Hop without legit options = no artificial delays (_G.GingerNoDelay = false restores them)
 	local function hopFast()
-		return _G.GingerNoDelay ~= false
-	end
-
-	local function hopQuick()
-		return (_G.GingerSweeping or (_G.GingerHopOn and _G.GingerHopOn())) and hopFast() and true or false
+		if _G.GingerNoDelay == false then return false end
+		if _G.GingerLocationCheck and _G.GingerLocationCheck() then return false end
+		return not (_G.GingerMode and _G.GingerMode() == "legit")
 	end
 
 	local function changeWorld(area, world)
@@ -2044,7 +2042,7 @@ do
 		end
 		local function waitThere(sec)
 			local t0 = os.clock()
-			while not there() and os.clock() - t0 < sec do task.wait(hopQuick() and 0 or 0.2) end
+			while not there() and os.clock() - t0 < sec do task.wait(_G.GingerSweeping and hopFast() and 0 or 0.2) end
 			return there()
 		end
 		Library.Variables.Teleporting = false
@@ -2096,7 +2094,7 @@ do
 		if not remote then return false, "Performed Teleport remote not found" end
 		pcall(Library.Signal.Fire, "Teleporting")
 		-- right after a world change there is no pause at the first area
-		local quick = hopQuick()
+		local quick = _G.GingerSweeping and hopFast()
 		if not (loaded or quick) then task.wait(0.25) end
 		local cf = pad.CFrame
 		root.Parent:PivotTo(cf + cf.UpVector * (hum.HipHeight + root.Size.Y / 2))
@@ -2118,7 +2116,7 @@ do
 				local okCall, ok, err = pcall(doTeleport, area)
 				Library.Variables.Teleporting = false
 				if okCall and ok then
-					task.wait(hopQuick() and 0 or _G.GingerSweeping and 0.05 or 0.5)
+					task.wait(_G.GingerSweeping and (hopFast() and 0 or 0.05) or 0.5)
 					return true
 				end
 				lastErr = tostring(okCall and err or ok)
@@ -2220,13 +2218,13 @@ do
 				root.Parent:PivotTo(cannon.CFrame + Vector3.new(0, cannon.Size.Y / 2 + 3, 0))
 				root.AssemblyLinearVelocity = Vector3.zero
 			end
-			task.wait(hopQuick() and 0 or 0.7)
+			task.wait(0.7)
 
 			if not Library.Variables.UsingCannon then
 				local res = timed(10, request.InvokeServer, request, world)
 				if res[1] and res[2] then
 					pcall(fire.FireServer, fire, WC.Get(), world)
-					task.wait(hopQuick() and 0 or 1.3)
+					task.wait(1.3)
 					loadWorld(world, cannon:GetAttribute("FinalPosition"))
 				else
 					lastErr = "server refused: " .. tostring(res[3] or res[2])
@@ -3503,7 +3501,6 @@ do
 		local joined, lastJoin = {}, 0
 		local clicks, clickedAt, joinedByRemote = 0, 0, 0
 		local singles, singleAt = 0, 0
-		local answer = "not asked"
 		local useClick = legit or _G.GingerClickAll ~= false
 		local remote = not useClick
 		local startAt = os.clock()
@@ -3551,7 +3548,7 @@ do
 			-- a single select adds one free pet, so it is used only while some pets are not on the chest
 			local partial = next(joined) ~= nil and now - clickedAt > 2
 			local singleLimit = #pets + 3
-			local needSingle = useClick and not remote and #missing > 0 and singleOnly
+			local needSingle = useClick and not remote and #missing > 0 and (singleOnly or (partial and Legit.hooked))
 			if needSingle and ready and singles < singleLimit and now - singleAt > 0.5 then
 				singles += 1
 				singleAt = now
@@ -3560,18 +3557,10 @@ do
 			end
 
 			local singlesFailed = singles >= singleLimit and now - singleAt > 1.5
-			-- forced send: 0.3 sec after the start the remote adds every pet the game has not sent
-			local force = remote or singlesFailed or now - startAt > 0.3
-			if force and #missing > 0 and now - lastJoin > 1 then
+			if (remote or singlesFailed) and #missing > 0 and now - lastJoin > 2 then
 				lastJoin = now
 				if remotesReady() then
 					local ok, res = netJoin(id, missing)
-					answer = "call failed"
-					if ok and type(res) == "table" then
-						local parts = {}
-						for _, v in pairs(res) do parts[#parts + 1] = tostring(v) end
-						answer = table.concat(parts, ",")
-					end
 					if ok and type(res) == "table" then
 						for _, petId in ipairs(missing) do
 							if res[petId] == true then
@@ -3580,20 +3569,17 @@ do
 							end
 						end
 					end
-				else
-					answer = "remotes not found"
 				end
 			end
 
-			-- hit with all pets: the server ignores the ones that are not on the chest
-			if force then
-				for _, p in ipairs(pets) do netHit(id, p.id) end
+			if remote or not legit then
+				for petId in pairs(joined) do netHit(id, petId) end
 			end
 
 			local total = 0
 			for _ in pairs(joined) do total += 1 end
-			_G.GingerPetsInfo = string.format("clicks %d, singles %d, selected %s, pets by game %d, by remote %d, server: %s",
-				clicks, singles, tostring(selected), total - joinedByRemote, joinedByRemote, answer)
+			_G.GingerPetsInfo = string.format("clicks %d, singles %d, selected %s, pets by game %d, by remote %d",
+				clicks, singles, tostring(selected), total - joinedByRemote, joinedByRemote)
 			task.wait(math.max(0.1, tonumber(CONFIG.HitInterval) or 0.1))
 		end
 
@@ -3802,7 +3788,7 @@ do
 					if hopping then _G.GingerBrokenHere = true end
 					local lootWait = tonumber(CONFIG.GingerLootWait) or 1.5
 					if hopping then
-						lootWait = hopFast() and (tonumber(_G.GingerHopLootWait) or 0) or 4.5
+						lootWait = hopFast() and (tonumber(_G.GingerHopLootWait) or 0) or 0
 					end
 					if lootWait > 0 then task.wait(lootWait) end
 				end
