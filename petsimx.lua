@@ -577,8 +577,9 @@ local NoEventPage = Window:Page({
 	Category = EventCat
 })
 
+local speedText -- "Speed Pause" section, filled by the farm speed block below
 do
-	local section = NoEventPage:Section({ Name = "Gingerbread Chest", Side = 1, Icon = "https://files.catbox.moe/omancx.png" })
+	local section = NoEventPage:Section({ Name = "Gingerbread Farm", Side = 1, Icon = "https://files.catbox.moe/omancx.png" })
 	local info = section:Paragraph({
 		Name = "Gingerbread Chest",
 		Text = "Legit teleport to the chest, pets break it, then you go back."
@@ -631,6 +632,22 @@ do
 		end
 	})
 	section:Slider({
+		Name = "Reaction delay",
+		Tooltip = "How many seconds to wait after a chest spawns before going to it (plus up to 20% random). 0 = go at once. Not used with Server Hop",
+		Flag = "GingerReactDelay",
+		Min = 0,
+		Max = 60,
+		Default = 0,
+		Decimals = 1,
+		Suffix = " s"
+	})
+	_G.GingerReactDelay = function()
+		return Library.Flags["GingerReactDelay"]
+	end
+	local hopSection = NoEventPage:Section({ Name = "Server Hop", Side = 1, Icon = "https://files.catbox.moe/omancx.png" })
+	local pauseSection = NoEventPage:Section({ Name = "Speed Pause", Side = 1, Icon = "https://files.catbox.moe/61a2kb.png" })
+	speedText = pauseSection:Paragraph({ Name = "Farm speed", Text = "Collecting data (10 min)..." })
+	pauseSection:Slider({
 		Name = "Pause when faster by",
 		Tooltip = "If you farm this much faster than everyone in the top 100: stops chests and server hop, does what is checked below (eggs or AutoFarm). Resumes when your speed drops to the fastest player. 0 = never pause",
 		Flag = "GingerPauseLimit",
@@ -643,9 +660,9 @@ do
 
 	-- what to do while paused: only one of the two can be checked
 	local pauseEggsToggle, pauseFarmToggle
-	pauseEggsToggle = section:Toggle({
+	pauseEggsToggle = pauseSection:Toggle({
 		Name = "While paused: open eggs",
-		Tooltip = "Teleports to the egg selected in the Eggs tab and turns on Auto Open Eggs by itself",
+		Tooltip = "Teleports to the egg selected in the Eggs tab and turns on Fast Open by itself",
 		Flag = "GingerPauseEggs",
 		Default = true,
 		Callback = function(Value)
@@ -654,7 +671,7 @@ do
 			end
 		end
 	})
-	pauseFarmToggle = section:Toggle({
+	pauseFarmToggle = pauseSection:Toggle({
 		Name = "While paused: AutoFarm",
 		Tooltip = "Teleports to the location and turns on AutoFarm with the settings from the Auto Farm tab (locations, coin types)",
 		Flag = "GingerPauseFarm",
@@ -667,7 +684,7 @@ do
 	})
 
 	-- ===== SERVER HOP: no chest -> another server =====
-	local hopToggle = section:Toggle({
+	local hopToggle = hopSection:Toggle({
 		Name = "Server Hop (no chest)",
 		Tooltip = "Checks every world for a Gingerbread Chest, then joins a small server if there is none. Needs AutoExecute and an autoload config",
 		Flag = "GingerHop",
@@ -680,7 +697,7 @@ do
 	})
 
 	local locationsToggle, instantToggle
-	locationsToggle = section:Toggle({
+	locationsToggle = hopSection:Toggle({
 		Name = "Legit Location Check",
 		Tooltip = "Server Hop: uses the teleporter to visit every location of every world. A spawned chest interrupts the check",
 		Flag = "GingerLocations",
@@ -694,7 +711,7 @@ do
 			end
 		end
 	})
-	instantToggle = section:Toggle({
+	instantToggle = hopSection:Toggle({
 		Name = "Instant Coin Check",
 		Tooltip = "Server Hop: asks the server for the coin list right after entering a world. No chest = next world at once",
 		Flag = "GingerInstant",
@@ -906,11 +923,11 @@ do
 			return gameLibrary
 		end
 
-		-- eggsOwned: the pause turned Auto Open Eggs on; farmWasOn: the pause turned AutoFarm off
+		-- eggsOwned: the pause turned Fast Open on; farmWasOn: the pause turned AutoFarm off
 		local eggsOwned, farmWasOn, eggsRetryAt = false, false, 0
 
 		local function openEggs()
-			if Library.Flags["AutoOpenEggs"] or os.clock() < eggsRetryAt or not _G.SetAutoOpenEggs then return end
+			if Library.Flags["AutoOpenEggs"] or Library.Flags["LegitOpenEggs"] or os.clock() < eggsRetryAt or not _G.SetAutoOpenEggs then return end
 			eggsRetryAt = os.clock() + 15
 			_G.SetAutoOpenEggs(true)
 			eggsOwned = Library.Flags["AutoOpenEggs"] and true or false
@@ -1080,125 +1097,6 @@ do
 			end
 		end)
 	end
-end
-
--- ===== LOCAL GINGERBREAD COUNTER =====
--- Counts balance gains on the client and compares them with the leaderboard score. Survives server hops.
-do
-	local section = NoEventPage:Section({ Name = "Gingerbread Counter", Side = 1, Icon = "https://files.catbox.moe/omancx.png" })
-	local text = section:Paragraph({ Name = "Local count", Text = "Waiting for balance..." })
-	local Http = game:GetService("HttpService")
-	local dir = Library.Folders.Directory .. "/Gingerbread"
-	local file = dir .. "/counter_" .. LocalPlayer.UserId .. ".json"
-	local RESET_AFTER = 3600 -- a counter older than this starts from zero
-	_G.GingerBoardScore = nil
-
-	local data
-	local function fresh()
-		return { Gained = 0, Chests = 0, LastChest = 0, Balance = nil, BoardStart = nil, At = os.time() }
-	end
-	pcall(function()
-		local d = Http:JSONDecode(readfile(file))
-		if os.time() - d.At < RESET_AFTER then data = d end
-	end)
-	data = data or fresh()
-
-	local function save()
-		data.At = os.time()
-		pcall(function()
-			if not isfolder(Library.Folders.Directory) then makefolder(Library.Folders.Directory) end
-			if not isfolder(dir) then makefolder(dir) end
-			writefile(file, Http:JSONEncode(data))
-		end)
-	end
-
-	local gameLibrary, currency
-	local function balance()
-		local ok, value = pcall(function()
-			if not gameLibrary then
-				gameLibrary = require(game:GetService("ReplicatedStorage").Framework.Library)
-			end
-			local L = gameLibrary
-			if not currency then
-				for name in pairs(L.Directory.Currency) do
-					if name:lower():find("ginger", 1, true) then currency = name end
-				end
-			end
-			local stats = L.Save.Get()
-			local def = L.Directory.Currency[currency]
-			if L.Shared.IsHardcore and def.HardcoreSeparate then
-				return stats.HardcoreCurrency[currency] or 0
-			end
-			return stats[currency] or 0
-		end)
-		return ok and tonumber(value) or nil
-	end
-
-	local function sample()
-		local now = balance()
-		if not now then return false end
-		-- only gains are counted, spending does not lower the total
-		if data.Balance and now > data.Balance then
-			data.Gained += now - data.Balance
-			data.LastChest += now - data.Balance
-		end
-		local changed = now ~= data.Balance
-		data.Balance = now
-		return changed
-	end
-
-	-- called by AutoFarm.lua when a chest is broken
-	_G.GingerOnBroken = function()
-		sample()
-		data.Chests += 1
-		data.LastChest = 0
-		save()
-	end
-
-	local function num(n)
-		return (tostring(math.floor(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^(%-?),", "%1"))
-	end
-
-	section:Button({
-		Name = "Reset counter",
-		Callback = function()
-			data = fresh()
-			sample()
-			data.BoardStart = _G.GingerBoardScore
-			save()
-		end
-	})
-
-	task.spawn(function()
-		local savedAt = 0
-		while alive() do
-			task.wait(0.25)
-			pcall(function()
-				if sample() or os.time() - savedAt >= 30 then
-					savedAt = os.time()
-					save()
-				end
-				local board = _G.GingerBoardScore
-				if board and not data.BoardStart then
-					data.BoardStart = board
-					save()
-				end
-				local lines = {
-					"Balance: " .. (data.Balance and num(data.Balance) or "not found"),
-					"Gained: +" .. num(data.Gained),
-					"Chests broken: " .. data.Chests .. "  |  since last: +" .. num(data.LastChest),
-				}
-				if board and data.BoardStart then
-					local counted = board - data.BoardStart
-					lines[#lines + 1] = "Leaderboard: +" .. num(counted)
-					lines[#lines + 1] = "Difference: " .. num(data.Gained - counted)
-				else
-					lines[#lines + 1] = "Leaderboard: collecting data..."
-				end
-				text:SetText(table.concat(lines, "\n"))
-			end)
-		end
-	end)
 end
 
 -- ===== GINGERBREAD LEADERBOARD =====
@@ -1394,7 +1292,6 @@ end
 local function lbTrack(entry)
 	local value, rank = tonumber(entry.Value), tonumber(entry.Rank)
 	if not (value and rank) then return end
-	_G.GingerBoardScore = value -- read by the local counter
 	lbRecord(rank, value)
 	lbSet(LBProgress, lbProgressText(rank, value))
 end
@@ -1419,9 +1316,8 @@ local function lbUpdateTop()
 	local lines = {}
 	for _, e in ipairs(top.entries) do
 		local nm = e.DisplayName or e.Name or tostring(e.UserID)
-		local idle = LB.IdleMark and LB.IdleMark(e.UserID) or ""
 		LB.Sample(e.UserID, e.Value)
-		lines[#lines + 1] = string.format("#%d  %s  -  %s%s%s%s", e.Rank, nm, lbNum(e.Value), LB.Rate(e.UserID), idle, e.UserID == LocalPlayer.UserId and "  <" or "")
+		lines[#lines + 1] = string.format("#%d  %s  -  %s%s%s", e.Rank, nm, lbNum(e.Value), LB.Rate(e.UserID), e.UserID == LocalPlayer.UserId and "  <" or "")
 	end
 	lbSet(LBTop, table.concat(lines, "\n"))
 end
@@ -1545,356 +1441,64 @@ _G.GingerLBTest = function()
 	return rows, text
 end
 
--- ===== GINGERBREAD BAN WATCH =====
--- A watched top player who is missing from the top 100 while their score was above the 100th place is treated as removed
--- (possibly banned). State is saved to a file so it survives rejoins and server hops.
+-- ===== GINGERBREAD FARM SPEED =====
+-- Compares my points per hour with the top 100. The result (_G.GingerSpeed) is used by the speed pause.
 do
-local BW = { Keep = 6 * 3600, Recent = 3600, Interval = 60, Miss = {} }
--- stall detection: a top player who was gaining points and then stays frozen (possibly banned but left on the board)
-BW.StallTime, BW.StallChecks, BW.WaveWindow, BW.WaveSize, BW.MaxGap = 600, 5, 600, 3, 300
-BW.ShowAfter = 3600 -- show a stopped player only after this many seconds without score changes
-BW.File = LBStore.Dir .. "/BanWatch_" .. LocalPlayer.UserId .. ".json"
+local MIN_SPAN, INTERVAL = 600, 60
+local lastLevel
 
-local state = { SavedAt = 0, StartedAt = os.time(), Watch = {}, Removed = {} }
-if lbFiles then
-	pcall(function()
-		if not isfile(BW.File) then return end
-		local d = LBHttp:JSONDecode(readfile(BW.File))
-		if type(d) == "table" and type(d.Watch) == "table" and type(d.Removed) == "table"
-			and os.time() - (tonumber(d.SavedAt) or 0) < BW.Keep then
-			state = d
-		end
-	end)
-end
-
--- after a long pause nothing is known about the players, so unconfirmed idle timers start over
-local bwGap = os.time() - (tonumber(state.SavedAt) or 0) > BW.MaxGap
-state.Activity = type(state.Activity) == "table" and state.Activity or {}
-if bwGap then
-	for _, a in pairs(state.Activity) do
-		if not a.Stalled then a.Since, a.Idle = os.time(), 0 end
-	end
-end
-
-LB.IdleMark = function(userId)
-	local a = state.Activity[tostring(userId)]
-	if not (a and a.Stalled and os.time() - a.Since >= BW.ShowAfter) then return "" end
-	return "  [STOPPED " .. lbSpan(os.time() - a.Since) .. "]"
-end
-
-local function bwSave()
-	state.SavedAt = os.time()
-	if not lbFiles then return end
-	pcall(function()
-		if not isfolder(Library.Folders.Directory) then makefolder(Library.Folders.Directory) end
-		if not isfolder(LBStore.Dir) then makefolder(LBStore.Dir) end
-		writefile(BW.File, LBHttp:JSONEncode(state))
-	end)
-end
-
-local section = NoEventPage:Section({ Name = "Gingerbread Ban Watch", Side = 1, Icon = "https://files.catbox.moe/61a2kb.png" })
-local statusText = section:Paragraph({ Name = "Status", Text = "Loading top..." })
-local meText = section:Paragraph({ Name = "Your place", Text = "-" })
-local stalledText = section:Paragraph({ Name = "Stopped farming", Text = "-" })
-local removedText = section:Paragraph({ Name = "Removed from top", Text = "-" })
-
--- returns the stalled players (newest first) and the biggest group that stopped at about the same time
-local function bwStalled()
-	local now, list = os.time(), {}
-	for _, a in pairs(state.Activity) do
-		if a.Stalled then list[#list + 1] = a end
-	end
-	table.sort(list, function(a, b) return a.Since > b.Since end)
-
-	local wave = 0
-	for i, first in ipairs(list) do
-		if now - first.Since > BW.Recent then break end
-		local n = 0
-		for j = i, #list do
-			if first.Since - list[j].Since <= BW.WaveWindow then n = n + 1 end
-		end
-		wave = math.max(wave, n)
-	end
-	return list, wave
-end
-
-local function bwRender(requestOk)
-	local now = os.time()
-	while state.Removed[1] and now - state.Removed[1].At > BW.Keep do table.remove(state.Removed, 1) end
-
-	local recent, lines = 0, {}
-	for i = #state.Removed, 1, -1 do
-		local r = state.Removed[i]
-		if now - r.At < BW.Recent then recent = recent + 1 end
-		if #lines < 10 then
-			lines[#lines + 1] = string.format("#%d  %s  -  %s  (%s ago)", r.Rank, r.Name, lbNum(r.Value), lbSpan(now - r.At))
-		end
-	end
-
-	local stalled, wave = bwStalled()
-	local stalledLines = {}
-	local longStopped = 0
-	for _, p in ipairs(stalled) do
-		if now - p.Since >= BW.ShowAfter then
-			longStopped = longStopped + 1
-			if #stalledLines < 15 then
-				stalledLines[#stalledLines + 1] = string.format("#%d  %s  -  %s  (frozen %s)", p.Rank, p.Name, lbNum(p.Value), lbSpan(now - p.Since))
-			end
-		end
-	end
-
-	local text
-	if recent > 0 then
-		text = "DANGER: " .. recent .. " removed in the last hour. Better not to farm now"
-	elseif wave >= BW.WaveSize then
-		text = "DANGER: " .. wave .. " players stopped at about the same time. Possible ban wave"
-	elseif longStopped > 0 then
-		text = "CAUTION: " .. longStopped .. " stopped farming (could also be just offline)"
-	else
-		text = "OK: no removals or stops detected (watching " .. lbSpan(math.min(now - state.StartedAt, BW.Recent)) .. ")"
-	end
-	if not requestOk then text = text .. "\n(last request failed, data may be old)" end
-
-	lbSet(statusText, text)
-	lbSet(stalledText, #stalledLines > 0 and table.concat(stalledLines, "\n") or "Nobody")
-	lbSet(removedText, #lines > 0 and table.concat(lines, "\n") or "Nobody")
-end
-
-local function bwUpdateMe()
-	local data = lbGet(LB.Board .. "/players/" .. LocalPlayer.UserId)
-	local entry = data and data.entry
-	if not entry then return end
-	state.StartRank = state.StartRank or entry.Rank
-	lbSet(meText, "At start: #" .. state.StartRank .. "\nNow: #" .. entry.Rank .. "  -  " .. lbNum(entry.Value))
-end
-
-local function bwRemoved(w)
-	state.Removed[#state.Removed + 1] = { Name = w.Name, Rank = w.Rank, Value = w.Value, At = os.time() }
-	pcall(function()
-		Library:Notification({
-			Title = "Ban Watch",
-			Description = w.Name .. " disappeared from #" .. w.Rank .. " (probably banned)",
-			Duration = 15
-		})
-	end)
-end
-
-local function bwTrackActivity(entries)
-	local now = os.time()
-
-	-- if nobody's score changed, the API page is cached or frozen: do not count this check
-	local boardMoved = false
+local function updateSpeed(entries)
+	local rates, topRate = {}, nil
 	for _, e in ipairs(entries) do
-		local a = state.Activity[tostring(e.UserID)]
-		if a and a.Value ~= tonumber(e.Value) then
-			boardMoved = true
-			break
+		local r = e.UserID ~= LocalPlayer.UserId and LB.PerHour(e.UserID, MIN_SPAN)
+		if r then
+			if e.Rank == 1 then topRate = r end
+			if r > 0 then rates[#rates + 1] = r end
 		end
 	end
+	table.sort(rates)
 
-	local present = {}
-	for _, e in ipairs(entries) do
-		local id, value = tostring(e.UserID), tonumber(e.Value) or 0
-		present[id] = true
-		local a = state.Activity[id]
-		if not a then
-			a = { Value = value, Since = now, Idle = 0, Active = false }
-			state.Activity[id] = a
-		elseif value ~= a.Value then
-			a.Active = value > a.Value or a.Active
-			a.Value, a.Since, a.Idle, a.Stalled, a.Told = value, now, 0, false, false
-		elseif boardMoved then
-			a.Idle = a.Idle + 1
-		end
-		a.Name, a.Rank = e.DisplayName or e.Name or id, e.Rank
-
-		if not a.Stalled and a.Active and e.UserID ~= LocalPlayer.UserId
-			and a.Idle >= BW.StallChecks and now - a.Since >= BW.StallTime then
-			a.Stalled = true
-		end
-		if a.Stalled and not a.Told and now - a.Since >= BW.ShowAfter then
-			a.Told = true
-			pcall(function()
-				Library:Notification({
-					Title = "Ban Watch",
-					Description = a.Name .. " (#" .. a.Rank .. ") stopped farming",
-					Duration = 10
-				})
-			end)
-		end
+	local limit = tonumber(Library.Flags["GingerPauseLimit"]) or 10
+	local mine = LB.PerHour(LocalPlayer.UserId, MIN_SPAN)
+	if mine and #rates >= 5 then
+		_G.GingerSpeed = { Mine = mine, Fastest = rates[#rates], At = os.time() }
 	end
-
-	-- players outside the top are kept only while marked as stopped
-	for id, a in pairs(state.Activity) do
-		if not present[id] and (not a.Stalled or now - a.Since > BW.Keep) then
-			state.Activity[id] = nil
-		end
-	end
-end
-
--- idle 3h+ list and my farm speed check
-do
-	local IDLE_AFTER, FORGET, MIN_SPAN = 3 * 3600, 86400, 600
-	local file = LBStore.Dir .. "/Idle.json"
-	local seen = {} -- [userId] = { V = score, T = time of the last score change, At = last check, Told = notified }
-	if lbFiles then
-		pcall(function()
-			if not isfile(file) then return end
-			local d = LBHttp:JSONDecode(readfile(file))
-			if type(d) == "table" then seen = d end
-		end)
-	end
-
-	local idleText = section:Paragraph({ Name = "Not farming 3h+ (top 100)", Text = "Collecting data..." })
-	local speedSection = NoEventPage:Section({ Name = "Gingerbread Farm Speed", Side = 1, Icon = "https://files.catbox.moe/61a2kb.png" })
-	local speedText = speedSection:Paragraph({ Name = "Verdict", Text = "Collecting data (10 min)..." })
-	local lastLevel
-
-	local function updateIdle(entries)
-		local now, list, fresh = os.time(), {}, 0
-		for _, e in ipairs(entries) do
-			local id, value = tostring(e.UserID), tonumber(e.Value) or 0
-			LB.Sample(e.UserID, value)
-			local r = seen[id]
-			-- the score only grows, so the same score after a pause means no farming during the whole pause
-			if not r or r.V ~= value then
-				r = { V = value, T = now }
-				seen[id] = r
-			end
-			r.At = now
-			if e.UserID ~= LocalPlayer.UserId and now - r.T >= IDLE_AFTER then
-				list[#list + 1] = { Rank = e.Rank, Name = e.DisplayName or e.Name or id, Value = value, Idle = now - r.T }
-				if not r.Told then r.Told, fresh = true, fresh + 1 end
-			end
-		end
-		for id, r in pairs(seen) do
-			if now - r.At > FORGET then seen[id] = nil end
-		end
-
-		local lines = {}
-		for i, p in ipairs(list) do
-			lines[i] = string.format("#%d  %s  -  %s  (idle %s)", p.Rank, p.Name, lbNum(p.Value), lbSpan(p.Idle))
-		end
-		lbSet(idleText, #lines > 0 and (#lines .. " players:\n" .. table.concat(lines, "\n")) or "Nobody")
-		if fresh > 0 then
-			Library:Notification({ Title = "Ban Watch", Description = fresh .. " top 100 player(s) not farming for 3h+", Duration = 10 })
-		end
-
-		if lbFiles then
-			pcall(function()
-				if not isfolder(Library.Folders.Directory) then makefolder(Library.Folders.Directory) end
-				if not isfolder(LBStore.Dir) then makefolder(LBStore.Dir) end
-				writefile(file, LBHttp:JSONEncode(seen))
-			end)
-		end
-	end
-
-	local function updateSpeed(entries)
-		local rates, topRate = {}, nil
-		for _, e in ipairs(entries) do
-			local r = e.UserID ~= LocalPlayer.UserId and LB.PerHour(e.UserID, MIN_SPAN)
-			if r then
-				if e.Rank == 1 then topRate = r end
-				if r > 0 then rates[#rates + 1] = r end
-			end
-		end
-		table.sort(rates)
-
-		local removed = 0
-		for _, r in ipairs(state.Removed) do
-			if os.time() - r.At < BW.Recent then removed = removed + 1 end
-		end
-
-		local limit = tonumber(Library.Flags["GingerPauseLimit"]) or 10
-		local mine = LB.PerHour(LocalPlayer.UserId, MIN_SPAN)
-		if mine and #rates >= 5 then
-			_G.GingerSpeed = { Mine = mine, Fastest = rates[#rates], At = os.time() }
-		end
-		local level, text = "wait", "Collecting data (10 min)..."
-		if removed > 0 then
-			level, text = "stop", "STOP: " .. removed .. " player(s) removed from the top in the last hour"
-		elseif mine and #rates >= 5 then
-			local median = rates[math.ceil(#rates * 0.5)]
-			local high = rates[math.ceil(#rates * 0.9)]
-			local fastest = rates[#rates]
-			if mine == 0 then
-				level, text = "ok", "You are not farming right now"
-			elseif limit > 0 and mine > fastest * (1 + limit / 100) then
-				level, text = "stop", "STOP: you farm " .. limit .. "% faster than everyone in the top 100"
-			elseif mine >= high then
-				level, text = "caution", "SLOW DOWN: you are among the fastest 10%"
-			else
-				level, text = "ok", "OK: you can keep farming"
-			end
-			text = text .. "\nYou: " .. lbNum(mine) .. "/h"
-				.. "\nTop 1: " .. (topRate and (lbNum(topRate) .. "/h") or "-")
-				.. "\nFastest: " .. lbNum(fastest) .. "/h"
-				.. "\nTypical (median): " .. lbNum(median) .. "/h"
-		end
-		lbSet(speedText, text)
-		if level == "stop" and lastLevel ~= "stop" then
-			Library:Notification({ Title = "Farm Speed", Description = text:match("^[^\n]+"), Duration = 15 })
-		end
-		lastLevel = level
-	end
-
-	function BW.Extra(entries)
-		pcall(updateIdle, entries)
-		pcall(updateSpeed, entries)
-	end
-end
-
-local function bwCheck()
-	local top = lbGet(LB.Board .. "?page=1&pageSize=100")
-	local entries = top and top.entries
-	if type(entries) ~= "table" or #entries < LB.Rows then return false end
-
-	local floor = #entries >= 100 and tonumber(entries[#entries].Value) or 0
-	local present = {}
-	for _, e in ipairs(entries) do
-		local id = tostring(e.UserID)
-		present[id] = true
-		BW.Miss[id] = nil
-		if state.Watch[id] or e.Rank <= LB.Rows then
-			state.Watch[id] = { Name = e.DisplayName or e.Name or id, Rank = e.Rank, Value = tonumber(e.Value) or 0 }
-		end
-	end
-
-	local missing = {}
-	for id, w in pairs(state.Watch) do
-		if not present[id] then missing[#missing + 1] = { id, w } end
-	end
-
-	for _, m in ipairs(missing) do
-		if not alive() then return false end
-		local id, w = m[1], m[2]
-		if w.Value <= floor then
-			state.Watch[id] = nil -- could have been simply pushed out of the top 100
+	local level, text = "wait", "Collecting data (10 min)..."
+	if mine and #rates >= 5 then
+		local median = rates[math.ceil(#rates * 0.5)]
+		local high = rates[math.ceil(#rates * 0.9)]
+		local fastest = rates[#rates]
+		if mine == 0 then
+			level, text = "ok", "You are not farming right now"
+		elseif limit > 0 and mine > fastest * (1 + limit / 100) then
+			level, text = "stop", "STOP: you farm " .. limit .. "% faster than everyone in the top 100"
+		elseif mine >= high then
+			level, text = "caution", "SLOW DOWN: you are among the fastest 10%"
 		else
-			BW.Miss[id] = (BW.Miss[id] or 0) + 1
-			if BW.Miss[id] >= 2 then -- two checks in a row, so one cached or broken page does not count
-				local data = lbGet(LB.Board .. "/players/" .. id)
-				if not (data and data.entry) then
-					bwRemoved(w)
-					state.Activity[id] = nil
-				end
-				state.Watch[id] = nil
-				BW.Miss[id] = nil
-			end
+			level, text = "ok", "OK: you can keep farming"
 		end
+		text = text .. "\nYou: " .. lbNum(mine) .. "/h"
+			.. "\nTop 1: " .. (topRate and (lbNum(topRate) .. "/h") or "-")
+			.. "\nFastest: " .. lbNum(fastest) .. "/h"
+			.. "\nTypical (median): " .. lbNum(median) .. "/h"
 	end
-	bwTrackActivity(entries)
-	BW.Extra(entries)
-	return true
+	lbSet(speedText, text)
+	if level == "stop" and lastLevel ~= "stop" then
+		Library:Notification({ Title = "Farm Speed", Description = text:match("^[^\n]+"), Duration = 15 })
+	end
+	lastLevel = level
 end
 
 task.spawn(function()
 	while alive() do
-		local ok, result = pcall(bwCheck)
-		pcall(bwUpdateMe)
-		pcall(bwRender, ok and result)
-		bwSave()
-		task.wait(BW.Interval)
+		pcall(function()
+			local top = lbGet(LB.Board .. "?page=1&pageSize=100")
+			local entries = top and top.entries
+			if type(entries) ~= "table" or #entries < LB.Rows then return end
+			for _, e in ipairs(entries) do LB.Sample(e.UserID, e.Value) end
+			updateSpeed(entries)
+		end)
+		task.wait(INTERVAL)
 	end
 end)
 end
@@ -2025,7 +1629,7 @@ local function getTpMode()
 end
 
 local function eggsWanted()
-	return Library.Flags["FarmAfkTp"] and not Library.Flags["AutoOpenEggs"] and true or false
+	return Library.Flags["FarmAfkTp"] and not (Library.Flags["AutoOpenEggs"] or Library.Flags["LegitOpenEggs"]) and true or false
 end
 
 -- legit = game teleporter + legit farm, safe = hidden under the zone, fast = plain fast farm
@@ -2134,10 +1738,10 @@ _G.SetPetsAutoFarm = function(on) PetsFarmToggle:Set(on and true or false) end
 -- ===== OPEN EGGS WHILE FARM =====
 -- Egg and amount come from the Eggs tab. Plain mode: teleports to the farm location, then to the egg, and back, in a loop.
 -- Safe Teleport: the same, but hidden under the location and under the egg. Legit Teleport: legit farm egg trips (AutoFarm.lua).
--- Plain "Auto Open Eggs" (Eggs tab) has priority: while it is on, this does nothing.
+-- Plain "Fast Open" (Eggs tab) has priority: while it is on, this does nothing.
 AfkTpToggle = AutoFarmSection:Toggle({
 	Name = "Open Eggs While Farm",
-	Tooltip = "Opens the egg selected in the Eggs tab and stays on until you turn it off. No teleport mode = you teleport to the farm location, then to the egg, in a loop. Safe Teleport = the same, hidden under the location and the egg. Legit Teleport = every set time the game teleporter takes you to the egg, you walk to it, open it, and go back to farming (needs AutoFarm on). Not used if Auto Open Eggs (Eggs tab) is on",
+	Tooltip = "Opens the egg selected in the Eggs tab and stays on until you turn it off. No teleport mode = you teleport to the farm location, then to the egg, in a loop. Safe Teleport = the same, hidden under the location and the egg. Legit Teleport = every set time the game teleporter takes you to the egg, you walk to it, open it, and go back to farming (needs AutoFarm on). Not used if Fast Open (Eggs tab) is on",
 	Flag = "FarmAfkTp",
 	Default = false,
 	Callback = function(Value)
@@ -2191,16 +1795,16 @@ do
 					return
 				end
 				local auto, af = et.AutoOpen, tools.AutoFarm
-				local want = wanted and mode ~= "legit" and not Library.Flags["AutoOpenEggs"] and not _G.GingerBusy
+				local want = wanted and mode ~= "legit" and not (Library.Flags["AutoOpenEggs"] or Library.Flags["LegitOpenEggs"]) and not _G.GingerBusy
 
 				if wanted and not owned then
 					if mode == "legit" then
-						-- legit trips switch Auto Open Eggs on by themselves, so no "turn it off" warning here
+						-- legit trips switch Fast Open on by themselves, so no "turn it off" warning here
 						if not Library.Flags["PetsAutoFarm"] then
 							note("legit", "turn on AutoFarm, legit trips run together with the farm")
 						end
-					elseif Library.Flags["AutoOpenEggs"] then
-						note("plain", "turn off Auto Open Eggs (Eggs tab), it has priority")
+					elseif Library.Flags["AutoOpenEggs"] or Library.Flags["LegitOpenEggs"] then
+						note("plain", "turn off Fast Open (Eggs tab), it has priority")
 					end
 				end
 
@@ -2292,7 +1896,7 @@ end)
 -- no world argument: the list has every world, so the selection is kept when the world changes
 startListSync(LocationDropdown, locStable, function() return selectedLocations end, getLocationItems)
 
-local CollectSection = EventPage:Section({ Name = "Collect & Stats", Side = 2, Icon = "https://files.catbox.moe/qtltd4.png" })
+local CollectSection = EventPage:Section({ Name = "Collect & Stats", Side = 1, Icon = "https://files.catbox.moe/qtltd4.png" })
 
 CollectSection:Paragraph({
 	Name = "Collect",
@@ -2356,8 +1960,8 @@ end
 local PetCountAtStart = math.max(getPetCount(), math.floor(tonumber(cfgDefault("PetsPerCoin", 1)) or 1), 2)
 
 local FarmSettings = EventPage:Section({
-	Name = "Farm Settings (Fast)",
-	Description = "Pets count and speed (applies instantly)",
+	Name = "Fast Farm: Pets",
+	Description = "How pets are spread (applies instantly)",
 	Side = 2,
 	Icon = "https://files.catbox.moe/3giadu.png"
 })
@@ -2450,9 +2054,8 @@ task.spawn(function()
 	end
 end)
 
-FarmSettings:Divider()
-
 -- Speed
+local SpeedSettings = EventPage:Section({ Name = "Fast Farm: Speed", Side = 2, Icon = "https://files.catbox.moe/3giadu.png" })
 local HitSlider, LoopSlider, DelaySlider, MaxHitsSlider, HitsPerPetSlider
 
 local SPEED_PRESETS = {
@@ -2462,7 +2065,7 @@ local SPEED_PRESETS = {
 	Turbo  = { HitInterval = 0.05, LoopInterval = 0.05, SendDelay = 0,    MaxHitsPerTick = 300, HitsPerPet = 3 },
 }
 
-FarmSettings:Dropdown({
+SpeedSettings:Dropdown({
 	Name = "Speed preset",
 	Tooltip = "Quick speed profile. You can fine-tune below. Turbo may get you rate limited",
 	Flag = "FarmSpeedPreset",
@@ -2482,7 +2085,7 @@ FarmSettings:Dropdown({
 	end
 })
 
-HitSlider = FarmSettings:Slider({
+HitSlider = SpeedSettings:Slider({
 	Name = "Hit interval",
 	Tooltip = "Pause between pet hits. Lower = faster breaking",
 	Flag = "FarmHitInterval",
@@ -2496,7 +2099,7 @@ HitSlider = FarmSettings:Slider({
 	end
 })
 
-LoopSlider = FarmSettings:Slider({
+LoopSlider = SpeedSettings:Slider({
 	Name = "Assign interval",
 	Tooltip = "How often pets are re-assigned to coins. Lower = pets switch to new coins faster",
 	Flag = "FarmLoopInterval",
@@ -2510,7 +2113,7 @@ LoopSlider = FarmSettings:Slider({
 	end
 })
 
-DelaySlider = FarmSettings:Slider({
+DelaySlider = SpeedSettings:Slider({
 	Name = "Send delay",
 	Tooltip = "Delay between sending pets to different coins. 0 = all at once",
 	Flag = "FarmSendDelay",
@@ -2524,7 +2127,7 @@ DelaySlider = FarmSettings:Slider({
 	end
 })
 
-MaxHitsSlider = FarmSettings:Slider({
+MaxHitsSlider = SpeedSettings:Slider({
 	Name = "Max hits per tick",
 	Tooltip = "Cap on hit requests per tick. Lower it if the game lags or kicks you",
 	Flag = "FarmMaxHitsPerTick",
@@ -2537,7 +2140,7 @@ MaxHitsSlider = FarmSettings:Slider({
 	end
 })
 
-HitsPerPetSlider = FarmSettings:Slider({
+HitsPerPetSlider = SpeedSettings:Slider({
 	Name = "Hits per pet",
 	Tooltip = "Hit requests per pet each tick. Higher = coins break faster, but Turbo-level values may get you rate limited",
 	Flag = "FarmHitsPerPet",
@@ -2557,7 +2160,7 @@ local FARM_MODES = {
 	["Hop (test)"] = "Hop",
 }
 
-FarmSettings:Dropdown({
+SpeedSettings:Dropdown({
 	Name = "Farm mode",
 	Tooltip = "Nearest = closest coins. Biggest/Smallest first = by coin health. Hop = ALL pets jump together to the next coin every Hop time (pool = equipped pets / Pets per coin coins)",
 	Flag = "FarmMode",
@@ -2570,7 +2173,7 @@ FarmSettings:Dropdown({
 	end
 })
 
-FarmSettings:Slider({
+SpeedSettings:Slider({
 	Name = "Hop time",
 	Tooltip = "Hop mode: seconds between jumps. Every pet moves to the next coin at the same moment (Assign interval is not used in Hop)",
 	Flag = "FarmHopTime",
@@ -2587,7 +2190,7 @@ FarmSettings:Slider({
 -- ===== FARM SETTINGS (LEGIT) =====
 -- Written into _G.PetTools.Config (Legit* keys), read by AutoFarm.lua only while Legit Auto Farm is on.
 local LegitSettings = EventPage:Section({
-	Name = "Farm Settings (Legit)",
+	Name = "Legit Farm",
 	Description = "Settings for Legit Auto Farm (applies instantly)",
 	Side = 2,
 	Icon = "https://files.catbox.moe/3giadu.png"
@@ -2664,9 +2267,9 @@ LegitSettings:Slider({
 	end
 })
 
-LegitSettings:Divider()
+local TripSettings = EventPage:Section({ Name = "Legit: Egg Trips", Side = 2, Icon = "https://files.catbox.moe/5ew30s.png" })
 
-local LegitEggInfo = LegitSettings:Paragraph({
+local LegitEggInfo = TripSettings:Paragraph({
 	Name = "Trip status",
 	Text = "Off"
 })
@@ -2676,7 +2279,7 @@ local function minutesDefault(key, maxMinutes)
 	return math.clamp(math.floor(cfgDefault(key, 300) / 30 + 0.5) / 2, 1, maxMinutes)
 end
 
-LegitSettings:Slider({
+TripSettings:Slider({
 	Name = "Trip: farm time",
 	Tooltip = "How long to farm coins in the first selected location between trips (1 to 60 minutes)",
 	Flag = "LegitEggFarmMin",
@@ -2690,7 +2293,7 @@ LegitSettings:Slider({
 	end
 })
 
-LegitSettings:Slider({
+TripSettings:Slider({
 	Name = "Trip: open time",
 	Tooltip = "How long to open eggs per trip (1 minute to 10 hours). The trip ends earlier if the coins run out",
 	Flag = "LegitEggOpenMin",
@@ -2704,7 +2307,7 @@ LegitSettings:Slider({
 	end
 })
 
-LegitSettings:Toggle({
+TripSettings:Toggle({
 	Name = "Open until coins run out",
 	Tooltip = "Ignore the open time: stay at the egg until there are not enough coins, then farm for the farm time and come back",
 	Flag = "LegitEggUntilBroke",
@@ -2716,7 +2319,7 @@ LegitSettings:Toggle({
 
 -- Potions: the logic (use on cooldown) is in AutoFarm.lua, works only in Legit Auto Farm
 do
-	LegitSettings:Divider()
+	local PotionSettings = EventPage:Section({ Name = "Legit: Potions", Side = 2, Icon = "https://files.catbox.moe/3giadu.png" })
 
 	-- Game modules (Library.Save.Get) lower the identity of the calling thread, after that it cannot create GUI
 	-- ("lacking capability Plugin"). So they are only called from a separate thread.
@@ -2731,7 +2334,7 @@ do
 
 	local function boostDropdown(name, tooltip, flag, items)
 		local selected = {}
-		LegitSettings:Dropdown({
+		PotionSettings:Dropdown({
 			Name = name,
 			Tooltip = tooltip,
 			Flag = flag,
@@ -2752,7 +2355,7 @@ do
 	local getFarmBoosts = boostDropdown("Farm potions", "Used on cooldown while farming coins", "LegitFarmBoosts", { "Triple Coins", "Triple Damage" })
 	local getEggBoosts = boostDropdown("Egg potions", "Used on cooldown while opening eggs on a trip", "LegitEggBoosts", { "Super Lucky", "Ultra Lucky" })
 
-	local info = LegitSettings:Paragraph({
+	local info = PotionSettings:Paragraph({
 		Name = "Potions",
 		Text = "Nothing selected"
 	})
@@ -2944,10 +2547,12 @@ EggSection:Dropdown({
 	end
 })
 
-local AutoEggToggle
-AutoEggToggle = EggSection:Toggle({
-	Name = "Auto Open Eggs",
-	Tooltip = "Opens the selected egg repeatedly",
+local OpenSection = EggsPage:Section({ Name = "Auto Open", Side = 1, Icon = "https://files.catbox.moe/5ew30s.png" })
+
+local AutoEggToggle, LegitEggToggle
+AutoEggToggle = OpenSection:Toggle({
+	Name = "Fast Open",
+	Tooltip = "Repeats the remembered purchase remote many times a second without waiting for replies or animations",
 	Flag = "AutoOpenEggs",
 	Default = false,
 	Callback = function(Value)
@@ -2964,6 +2569,7 @@ AutoEggToggle = EggSection:Toggle({
 		local auto = tools.AutoOpen
 
 		if Value then
+			if Library.Flags["LegitOpenEggs"] and LegitEggToggle then LegitEggToggle:Set(false) end
 			local egg = selectedEgg or tools.GetLearnedEgg()
 			if not egg then
 				Library:Notification({
@@ -2977,10 +2583,46 @@ AutoEggToggle = EggSection:Toggle({
 			auto.Stop()
 			auto.Amount = selectedAmount
 			auto.Afk = false -- AFK + TP lives in the Auto Farm tab
+			auto.Legit = false
 			auto.Start(egg, selectedAmount)
-		else
+		elseif not auto.Legit then
 			auto.Stop()
 		end
+	end
+})
+
+LegitEggToggle = OpenSection:Toggle({
+	Name = "Legit Open",
+	Tooltip = "Buys like a player, as fast as the server allows: one purchase, wait for the reply and the animation, then the next. No teleports: stand next to the egg. With the Skip Egg Open gamepass the animation is the short one",
+	Flag = "LegitOpenEggs",
+	Default = false,
+	Callback = function(Value)
+		local tools = _G.EggTools
+		local auto = tools and tools.AutoOpen
+		if not Value then
+			if auto and auto.Legit then
+				auto.Stop()
+				auto.Legit = false
+			end
+			return
+		end
+		local egg = selectedEgg or (tools and tools.GetLearnedEgg())
+		local problem
+		if not (tools and tools.HasLegit) then
+			problem = "EggsOpen.lua is not loaded or outdated"
+		elseif not egg then
+			problem = "Select an egg first"
+		end
+		if problem then
+			Library:Notification({ Title = "Eggs", Description = problem, Duration = 4 })
+			LegitEggToggle:Set(false)
+			return
+		end
+		if Library.Flags["AutoOpenEggs"] then AutoEggToggle:Set(false) end
+		auto.Stop()
+		auto.Afk = false
+		auto.Legit = true
+		auto.Start(egg, selectedAmount)
 	end
 })
 
@@ -3038,10 +2680,12 @@ task.spawn(function()
 				local line
 				if ao.WaitingMoney then
 					line = "Waiting for coins: " .. what
+				elseif ao.Legit and ao.FarFromEgg then
+					line = "Walk up to the egg: " .. what
 				elseif ao.Paused or (_G.EggPlainPause and not ao.Afk) then
 					line = "Paused (away from the egg): " .. what
 				else
-					line = "Opening: " .. what
+					line = (ao.Legit and "Legit opening: " or "Opening: ") .. what
 				end
 				text = text .. (text ~= "" and "\n" or "") .. line .. "\nOpened: " .. tostring(ao.Opened)
 			end
@@ -3051,6 +2695,9 @@ task.spawn(function()
 			-- if auto open stopped by itself (errors), turn the toggle off
 			if not tools.AutoOpen.Enabled and Library.Flags["AutoOpenEggs"] then
 				pcall(function() AutoEggToggle:Set(false) end)
+			end
+			if not tools.AutoOpen.Enabled and Library.Flags["LegitOpenEggs"] then
+				pcall(function() LegitEggToggle:Set(false) end)
 			end
 
 			if ticks % 5 == 0 then
@@ -3247,6 +2894,8 @@ local CraftSection = MachinesPage:Section({ Name = "Crafting", Side = 1, Icon = 
 
 -- Golden and Rainbow can both be on: each crafts only while you are near its machine (TP buttons lead there)
 local AutoGoldenToggle, AutoRainbowToggle
+local AmountSection = MachinesPage:Section({ Name = "Craft Amounts", Side = 1, Icon = "https://files.catbox.moe/slyp4u.png" })
+local MachineTpSection = MachinesPage:Section({ Name = "Machine Teleports", Side = 2, Icon = "https://files.catbox.moe/ibf7ki.png" })
 
 -- Teleport to Enchant / Fuse machine (Auto/AutoCrafting.lua, env.__MachineTP: finds the world and stands next to it)
 local function userCommand(fn)
@@ -3322,7 +2971,7 @@ AutoRainbowToggle = CraftSection:Toggle({
 
 local AutoDarkMatterToggle = CraftSection:Toggle({
 	Name = "Auto Dark Matter",
-	Tooltip = "Collects ready Dark Matter pets and returns you to the place you were. Waits while Auto Index or Auto Open Eggs is running",
+	Tooltip = "Collects ready Dark Matter pets and returns you to the place you were. Waits while Auto Index or Fast Open is running",
 	Flag = "AutoDarkMatter",
 	Default = false,
 	Callback = function(Value)
@@ -3342,25 +2991,25 @@ CraftSection:Toggle({
 	end
 })
 
-CraftSection:Button({
+MachineTpSection:Button({
 	Name = "TP to Golden Machine",
 	Tooltip = "Teleports you next to the Golden Machine (to its world first if needed). Crafting works only while you are near it",
 	Callback = function() tpToMachine("__AutoGolden", "Golden Machine") end
 })
 
-CraftSection:Button({
+MachineTpSection:Button({
 	Name = "TP to Rainbow Machine",
 	Tooltip = "Teleports you next to the Rainbow Machine (to its world first if needed). Crafting works only while you are near it",
 	Callback = function() tpToMachine("__AutoRainbow", "Rainbow Machine") end
 })
 
-CraftSection:Button({
+MachineTpSection:Button({
 	Name = "TP to Fuse Machine",
 	Tooltip = "Teleports you next to the Fuse Pets machine (finds its world automatically)",
 	Callback = function() tpMachine("fuse", "Fuse Machine") end
 })
 
-CraftSection:Button({
+MachineTpSection:Button({
 	Name = "TP to Dark Matter Machine",
 	Tooltip = "Teleports you to the world with the Dark Matter machine, then next to it (no return)",
 	Callback = function()
@@ -3386,7 +3035,7 @@ _G.AutoGoldenPets = _G.AutoGoldenPets or 6
 _G.AutoRainbowPets = _G.AutoRainbowPets or 6
 _G.AutoDarkMatterPets = _G.AutoDarkMatterPets or 6
 
-CraftSection:Slider({
+AmountSection:Slider({
 	Name = "Golden pets per craft",
 	Tooltip = "How many pets to put into one Golden craft",
 	Flag = "AutoGoldenPets",
@@ -3399,7 +3048,7 @@ CraftSection:Slider({
 	end
 })
 
-CraftSection:Slider({
+AmountSection:Slider({
 	Name = "Rainbow pets per craft",
 	Tooltip = "How many golden pets to put into one Rainbow craft",
 	Flag = "AutoRainbowPets",
@@ -3412,7 +3061,7 @@ CraftSection:Slider({
 	end
 })
 
-CraftSection:Slider({
+AmountSection:Slider({
 	Name = "Dark Matter pets per craft",
 	Tooltip = "How many identical Rainbow pets to put into one Dark Matter craft (1-6). Groups with fewer pets are skipped",
 	Flag = "AutoDarkMatterPets",
@@ -3425,7 +3074,7 @@ CraftSection:Slider({
 	end
 })
 
-CraftSection:Slider({
+AmountSection:Slider({
 	Name = "Pets per Fuse",
 	Tooltip = "How many identical pets to put into one Fuse (the game allows 3 to 12). Groups with fewer pets are skipped",
 	Flag = "AutoFusePets",
