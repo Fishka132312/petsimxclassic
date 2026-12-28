@@ -2,7 +2,7 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Fishk
 local CheatName = "Evade"
 
 -- ===== RUN TOKEN =====
--- Without it, re-running the GUI left old while-true loops alive
+-- Without it, re-running the GUI left old while-true loops aliveвф
 -- OLD flags: they restarted the farm with old locations and fought the new GUI.
 -- Now every run gets a number, and loops live only while it is current.
 local genv0 = (getgenv and getgenv()) or _G
@@ -657,6 +657,7 @@ do
 		local function wanted()
 			if not (alive() and Library.Flags["GingerHop"] and Library.Flags["GingerFarm"]) or _G.GingerPaused then return false end
 			local af = _G.PetTools and _G.PetTools.AutoFarm
+			if af ~= nil and _G.GingerBrokenHere then return true end
 			return af ~= nil and af.GingerState ~= nil and af.GingerState() ~= "chest" and not _G.RankTripBusy
 		end
 
@@ -687,6 +688,26 @@ do
 			if ok and type(data) == "table" and data.data then return data end
 		end
 
+		-- the first page of servers is loaded in advance so the hop does not wait for HTTP
+		local cached, cachedAt, fetching = nil, 0, false
+		local function prefetch()
+			if fetching or os.clock() - cachedAt < 45 then return end
+			fetching = true
+			task.spawn(function()
+				local data = getServers()
+				if data then cached = data end
+				cachedAt = os.clock()
+				fetching = false
+			end)
+		end
+
+		-- test: age and size of the preloaded server list
+		_G.ServerCacheTest = function()
+			local text = cached and string.format("%d servers, %.0f s old", #cached.data, os.clock() - cachedAt) or "no server list yet"
+			note(text)
+			return text
+		end
+
 		local function hop()
 			local visited = loadVisited()
 			local failed = false
@@ -699,7 +720,12 @@ do
 				local cursor
 				for _ = 1, 3 do
 					if not wanted() then return end
-					local list = getServers(cursor)
+					local list
+					if not cursor and cached and os.clock() - cachedAt < 60 then
+						list, cached, cachedAt = cached, nil, 0
+					else
+						list = getServers(cursor)
+					end
 					if not list then return end
 					local servers = {}
 					for _, s in ipairs(list.data) do
@@ -711,14 +737,17 @@ do
 					for _, s in ipairs(servers) do
 						if not wanted() then return end -- a chest appeared or the checkbox was turned off
 						failed = false
+						if _G.GingerBrokenAt then
+							note(string.format("Hop %.2f s after the chest", os.clock() - _G.GingerBrokenAt))
+							_G.GingerBrokenAt = nil
+						end
 						local ok, err = pcall(function()
 							TS:TeleportToPlaceInstance(game.PlaceId, s.id, LocalPlayer)
 						end)
 						if not ok then failed = true end
 						local t = os.clock()
 						while not failed and os.clock() - t < 10 do task.wait(0.1) end
-						local quick = _G.GingerNoDelay ~= false and not Library.Flags["GingerLocations"]
-							and not Library.Flags["LegitTeleport"]
+						local quick = _G.GingerNoDelay ~= false
 						task.wait(quick and 0.1 or 1)
 					end
 					cursor = list.nextPageCursor
@@ -743,6 +772,7 @@ do
 			while alive() do
 				task.wait(0.1)
 				local ok, err = pcall(function()
+					if Library.Flags["GingerHop"] and Library.Flags["GingerFarm"] then prefetch() end
 					if not wanted() then loadingSince = nil return end
 					if _G.GingerBrokenHere then
 						note("Chest broken, hopping")
@@ -4558,8 +4588,8 @@ Window:Init()
 
 -- config is already applied (CreateSettingsPage): let the window finish drawing and show it
 task.defer(function()
-	task.wait(0.3)
 	_G.GingerConfigReady = true
+	task.wait(0.3)
 	revealGui()
 	task.wait(2)
 	farmGuiReady = true
