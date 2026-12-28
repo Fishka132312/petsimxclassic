@@ -1,4 +1,4 @@
--- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)
+-- AutoFarm: pets auto-farm coins + coin type selection + Safe Farm (farm from under the ground)вф
 local CONFIG = {
 	CoinsPath = { "__THINGS", "Coins" },
 	PetsPath  = { "__THINGS", "Pets" },
@@ -3802,7 +3802,8 @@ do
 			local c0 = os.clock()
 			while alive() and not charParts() and os.clock() - c0 < 20 do task.wait(0.5) end
 
-			local legitCheck = _G.GingerLocationCheck and _G.GingerLocationCheck()
+			local instant = _G.GingerInstantCheck and _G.GingerInstantCheck()
+			local legitCheck = not instant and _G.GingerLocationCheck and _G.GingerLocationCheck()
 			local current = Library.WorldCmds.Get()
 
 			-- locations of a world that have a teleport, in the order of the game teleporter
@@ -3853,7 +3854,38 @@ do
 				end
 			end
 
+			-- the server's coin list: the game draws these coins with a random delay of up to 10 sec
+			local request = instant and findRemote(Library.Network.Invoke, "_remoteFunction", "RemoteFunction", "Get Coins")
+			local warned = false
+
+			-- true = chest in this world, false = no chest, nil = no usable answer
+			local function askServer(old)
+				if not request then return nil end
+				local oldIds = {}
+				for coin in pairs(old) do oldIds[coinId(coin)] = true end
+				for _ = 1, 3 do
+					local res = timed(5, request.InvokeServer, request)
+					local list = res[1] and res[2]
+					if type(list) == "table" and next(list) then
+						local stale, chest = false, false
+						for id, data in pairs(list) do
+							-- coins of the previous world: the server has not moved the player yet
+							if oldIds[tostring(id)] then stale = true break end
+							if type(data) == "table" and type(data.n) == "string" and (tonumber(data.h) or 1) > 0
+								and data.n:lower():find("gingerbread chest", 1, true) then
+								chest = true
+							end
+						end
+						if not stale then return chest end
+					end
+					if not alive() or found() then break end
+					task.wait(0.3)
+				end
+				return nil
+			end
+
 			local worlds, seen = {}, {}
+			local started = os.clock()
 			for _, def in pairs(Library.Directory.Areas) do
 				local world = def.world
 				if world and world ~= current and not seen[world] then
@@ -3888,6 +3920,12 @@ do
 				local arrived = w.here or teleport(w.areas[1].name)
 				if arrived then
 					table.insert(_G.GingerSweepWorlds, tostring(w.world))
+					local answer
+					if instant then answer = askServer(old) end
+					if instant and answer == nil and not warned then
+						warned = true
+						notify("Get Coins gave no answer, using the normal check")
+					end
 					-- the location check runs right away, while the coins are still loading
 					if legitCheck then
 						for j = w.here and 1 or 2, #w.areas do
@@ -3900,9 +3938,19 @@ do
 							end
 						end
 					end
-					-- coins that are still loading are not skipped
-					settle(old)
+					if answer == nil then
+						-- coins that are still loading are not skipped
+						settle(old)
+					elseif answer then
+						-- the chest is on the server: wait until the game draws it
+						Ginger.status = "Chest found, waiting for it to appear"
+						local w0 = os.clock()
+						while alive() and not found() and os.clock() - w0 < 15 do task.wait(0.05) end
+					end
 				end
+			end
+			if instant then
+				notify(string.format("Checked %d worlds in %.1f sec", #_G.GingerSweepWorlds, os.clock() - started))
 			end
 		end)
 
