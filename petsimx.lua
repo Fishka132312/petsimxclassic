@@ -644,6 +644,15 @@ do
 	_G.GingerReactDelay = function()
 		return Library.Flags["GingerReactDelay"]
 	end
+	section:Toggle({
+		Name = "Random delay",
+		Tooltip = "Every chest gets a random delay from 30% to 100% of Reaction delay (10 s = 3..10 s)",
+		Flag = "GingerRandomDelay",
+		Default = false
+	})
+	_G.GingerRandomDelay = function()
+		return Library.Flags["GingerRandomDelay"] == true
+	end
 	local hopSection = NoEventPage:Section({ Name = "Server Hop", Side = 1, Icon = "https://files.catbox.moe/omancx.png" })
 	local pauseSection = NoEventPage:Section({ Name = "Speed Pause", Side = 1, Icon = "https://files.catbox.moe/61a2kb.png" })
 	speedText = pauseSection:Paragraph({ Name = "Farm speed", Text = "Collecting data (10 min)..." })
