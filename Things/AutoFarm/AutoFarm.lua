@@ -3902,7 +3902,29 @@ do
 		return info
 	end
 
+	-- chest trip teleport: skipped when the player is already on that location (never the same location twice in a row)
+	function Ginger.travel(area, alive)
+		local a = area and Library.Directory.Areas[area]
+		if a and a.world == Library.WorldCmds.Get() and (Ginger.tpArea == area or nearestPadArea() == area) then
+			table.insert(Ginger.tpLog, "skip " .. area)
+			return true, nil, true
+		end
+		table.insert(Ginger.tpLog, "teleport " .. tostring(area))
+		local ok, why = teleportToArea(area, alive)
+		if ok then Ginger.tpArea = area end
+		return ok, why, false
+	end
+
+	-- test: _G.GingerTpTest() shows teleports and skips of the last chest trip
+	Ginger.tpLog = {}
+	_G.GingerTpTest = function()
+		local info = #Ginger.tpLog > 0 and table.concat(Ginger.tpLog, " -> ") or "no chest trip yet"
+		notify(info)
+		return info
+	end
+
 	local function gingerTrip(area, tok)
+		Ginger.tpArea, Ginger.tpLog = nil, {}
 		Ginger.busy = true
 		_G.GingerBusy = true
 		local t0 = os.clock()
@@ -3967,7 +3989,7 @@ do
 				if not area then return end
 				Ginger.status = "Teleporting to " .. area
 				moved = true
-				local okT, tpOk, why = pcall(teleportToArea, area, alive)
+				local okT, tpOk, why = pcall(Ginger.travel, area, alive)
 				if not okT then error(tpOk) end
 				if not tpOk then return end
 				pause("Arrive", "Arrived", alive)
@@ -4016,8 +4038,8 @@ do
 				-- far chest: game teleporter first, pets are sent only near the chest
 				if far then
 					Ginger.status = "Teleporting to " .. tostring(coinArea)
-					teleportToArea(coinArea, walking)
-					paused = false
+					local _, _, skipped = Ginger.travel(coinArea, walking)
+					if not skipped then paused = false end
 				end
 				if not paused then pause("Arrive", "Arrived", walking) end
 				-- send the pets, the character walks at the same time (after a pause without Server Hop)
@@ -4082,7 +4104,7 @@ do
 			Ginger.status = "Returning to " .. home.area
 			local back, why = false, nil
 			for _ = 1, 2 do
-				local okT, r, w = pcall(teleportToArea, home.area, yes)
+				local okT, r, w = pcall(Ginger.travel, home.area, yes)
 				back, why = okT and r == true, w or r
 				if back then break end
 				task.wait(1)
