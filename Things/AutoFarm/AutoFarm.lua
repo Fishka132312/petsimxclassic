@@ -3352,12 +3352,24 @@ do
 			local near = center and origin and (center.Position - origin).Magnitude <= (tonumber(CONFIG.LegitEggNearDist) or 60)
 			local eggArea = def and def.area
 			local first
+			LegitEgg.failReason = nil
 			if not near then
 				local a = eggArea and Library.Directory.Areas[eggArea]
 				first = a and eggArea -- straight to the egg area, no stop at the first area of the world
+				-- no teleport to the egg area itself: use the first area of its world (cannon worlds are handled by teleportToArea)
+				if a and not areaUsable(eggArea) and not cannonArea(a.world) then
+					first = firstArea(a.world)
+				end
 				if first then
 					LegitEgg.status = "Teleporting to " .. first
-					if not teleportToArea(first, alive) then return end
+					local okT, why = teleportToArea(first, alive)
+					if not okT then
+						LegitEgg.failReason = string.format("teleport to %s: %s", first, tostring(why))
+						return
+					end
+				elseif a then
+					LegitEgg.failReason = "no teleport to world " .. tostring(a.world)
+					return
 				end
 				local t0 = os.clock()
 				center = nil
@@ -3366,7 +3378,13 @@ do
 					if not center then task.wait(0.5) end
 				end
 			end
-			if not (center and alive()) then return end
+			if not (center and alive()) then
+				if alive() then
+					local okW, world = pcall(Library.WorldCmds.Get)
+					LegitEgg.failReason = string.format("egg not found, area %s, world %s", tostring(eggArea), okW and tostring(world) or "?")
+				end
+				return
+			end
 
 			LegitEgg.status = "Walking to " .. egg
 			local reached = walkTo(standPoint(center), 3, tonumber(CONFIG.LegitEggWalkTimeout) or 120, alive)
@@ -3399,6 +3417,7 @@ do
 			end
 		end)
 		if not ok then result = "failed" end
+		if LegitEgg.failReason then notify("Egg trip: " .. LegitEgg.failReason) end
 
 		local returned = false
 		if farmAlive() then
@@ -3497,7 +3516,7 @@ do
 				end
 				local retry = LegitEgg.retryAt[egg]
 				if retry and os.clock() < retry and not forced then
-					LegitEgg.status = string.format("Trip failed, retry in %ds", math.ceil(retry - os.clock()))
+					LegitEgg.status = string.format("Trip failed (%s), retry in %ds", LegitEgg.failReason or "walk or open", math.ceil(retry - os.clock()))
 					return
 				end
 				local e = walk.epoch
@@ -3533,6 +3552,19 @@ do
 		return true
 	end
 
+	-- test: _G.EggWhere() or _G.EggWhere("Egg name") shows how the trip sees the egg
+	_G.EggWhere = function(name)
+		name = name or LegitEgg.egg
+		local def = name and eggDef(name)
+		local area = def and def.area
+		local a = area and Library.Directory.Areas[area]
+		local info = string.format("%s: area %s, world %s, teleport %s, cannon %s, last fail: %s", tostring(name), tostring(area),
+			tostring(a and a.world), tostring(a ~= nil and areaUsable(area)), tostring(a and cannonArea(a.world)),
+			tostring(LegitEgg.failReason))
+		notify(info)
+		return info
+	end
+
 	function AutoFarm.LegitEggSoon()
 		LegitEgg.soon = true
 	end
@@ -3557,6 +3589,15 @@ do
 	end
 
 	AutoFarm.LegitTeleport = teleportToArea
+	-- same, but an area without its own teleport falls back to the first area of its world
+	function AutoFarm.TravelToArea(area, alive)
+		local a = Library.Directory.Areas[area]
+		if a and not areaUsable(area) and not cannonArea(a.world) then
+			area = firstArea(a.world)
+			if not area then return false, "no teleport to world " .. tostring(a.world) end
+		end
+		return teleportToArea(area, alive)
+	end
 	AutoFarm.LegitWalk = walkTo
 	function AutoFarm.IsMoving()
 		return LegitEgg.moving == true and LegitEgg.on

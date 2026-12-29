@@ -651,6 +651,10 @@ function EggTools.TeleportToEgg(eggId)
 	if type(eggId) ~= "string" or eggId == "" then
 		return false, "Egg not selected"
 	end
+	-- Legit Teleport: go to the egg's world first and walk to the egg
+	if _G.GingerMode and _G.GingerMode() == "legit" then
+		return EggTools.GoToEgg(eggId)
+	end
 	local _, center = nearestEgg(eggId)
 	if not center then
 		scanEggs()
@@ -785,6 +789,51 @@ end
 
 local function blocked()
 	return tripBusy() or not rightWorld()
+end
+
+-- Legit travel to any egg: game teleporter (or the cannon) to the egg's world, then walk. Uses AutoFarm.lua.
+function EggTools.GoToEgg(eggId, alive)
+	alive = alive or function() return true end
+	local lib = getLib()
+	local dir = lib and lib.Directory
+	local def = dir and dir.Eggs[eggId]
+	local area = def and def.area and dir.Areas[def.area]
+	local af = _G.PetTools and _G.PetTools.AutoFarm
+	if not (af and af.TravelToArea) then return false, "AutoFarm.lua is not loaded or outdated" end
+
+	local t0 = os.clock()
+	while _G.RankTripBusy and alive() and os.clock() - t0 < 60 do task.wait(0.3) end
+	if _G.RankTripBusy or not alive() then return false, "busy with another trip" end
+	_G.RankTripBusy = true
+
+	local okRun, ok, why = pcall(function()
+		af.NewCommand()
+		scanEggs()
+		local _, center, dist = nearestEgg(eggId)
+		if not center or dist > 60 or (area and curWorld() ~= area.world) then
+			if not area then return false, "the game has no location for this egg" end
+			local moved, reason = af.TravelToArea(def.area, alive)
+			if not moved then return false, "teleport: " .. tostring(reason) end
+			local w0 = os.clock()
+			repeat
+				task.wait(0.5)
+				scanEggs()
+				_, center = nearestEgg(eggId)
+			until center or not alive() or os.clock() - w0 > 12
+		end
+		if not (center and alive()) then return false, "egg not found in its world" end
+		local root = getRoot()
+		if not root then return false, "no character" end
+		local away = (root.Position - center.Position) * Vector3.new(1, 0, 1)
+		away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
+		local stand = center.Position + away * 6 - Vector3.new(0, 1, 0)
+		if not af.LegitWalk(stand, 3, 120, alive) then return false, "could not walk to the egg" end
+		return true
+	end)
+
+	_G.RankTripBusy = false
+	if not okRun then return false, tostring(ok) end
+	return ok, why
 end
 
 -- Remember the current position as the AFK spot
@@ -1243,6 +1292,23 @@ function AutoOpen.Start(eggId, amount)
 		local pipe = { inflight = 0, lastOk = -1e9, lastNotify = -1e9, money = false }
 		local legitState = { fails = 0, scanned = 0 }
 		local function alive() return AutoOpen.Enabled and AutoOpen.Token == token end
+
+		-- Legit Teleport: the egg may be in another world, travel there before opening
+		if _G.GingerMode and _G.GingerMode() == "legit" then
+			local moved, why = EggTools.GoToEgg(AutoOpen.Egg, alive)
+			if not alive() then
+				AutoOpen.Busy -= 1
+				return
+			end
+			if moved then
+				-- Home and the return point must belong to the new world
+				if AutoOpen.Afk and not AutoOpen.HomeFixed then EggTools.SetHome() end
+				AutoOpen.Origin = currentRealCF()
+				AutoOpen.World = curWorld()
+			else
+				notify("Egg: " .. tostring(why))
+			end
+		end
 
 		-- One iteration of the loop. It is run under pcall below, so ANY error
 		-- inside it can't kill the auto-open thread.
