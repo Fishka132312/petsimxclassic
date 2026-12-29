@@ -3350,7 +3350,8 @@ do
 			local center = findEggCenter(egg)
 			local origin = getRootPos()
 			local near = center and origin and (center.Position - origin).Magnitude <= (tonumber(CONFIG.LegitEggNearDist) or 60)
-			local eggArea = def and def.area
+			local eggTools = _G.EggTools
+			local eggArea = eggTools and eggTools.AreaOf and eggTools.AreaOf(def)
 			local first
 			LegitEgg.failReason = nil
 			if not near then
@@ -3514,6 +3515,11 @@ do
 					LegitEgg.status = string.format("Farming, potion ends in %d:%02d", math.floor(hold / 60), math.ceil(hold) % 60)
 					return
 				end
+				-- no trip until there are enough coins for at least one egg
+				if not forced and not soon and not pickAmount(egg, LegitEgg.amount) then
+					LegitEgg.status = "Farming, waiting for coins"
+					return
+				end
 				local retry = LegitEgg.retryAt[egg]
 				if retry and os.clock() < retry and not forced then
 					LegitEgg.status = string.format("Trip failed (%s), retry in %ds", LegitEgg.failReason or "walk or open", math.ceil(retry - os.clock()))
@@ -3556,7 +3562,8 @@ do
 	_G.EggWhere = function(name)
 		name = name or LegitEgg.egg
 		local def = name and eggDef(name)
-		local area = def and def.area
+		local eggTools = _G.EggTools
+		local area = eggTools and eggTools.AreaOf and eggTools.AreaOf(def)
 		local a = area and Library.Directory.Areas[area]
 		local info = string.format("%s: area %s, world %s, teleport %s, cannon %s, last fail: %s", tostring(name), tostring(area),
 			tostring(a and a.world), tostring(a ~= nil and areaUsable(area)), tostring(a and cannonArea(a.world)),

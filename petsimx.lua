@@ -1051,7 +1051,8 @@ do
 			if not (eggs and eggs.TeleportToEgg and L and L.Directory and af.LegitTeleport) then return end
 			local egg = normalize(Library.Flags["EggSelected"])[1] or eggs.GetLearnedEgg()
 			local def = egg and L.Directory.Eggs[egg]
-			local area = def and def.area and L.Directory.Areas[def.area]
+			local areaName = eggs.AreaOf and eggs.AreaOf(def)
+			local area = areaName and L.Directory.Areas[areaName]
 			if not area then
 				if not warnedEgg then
 					warnedEgg = true
@@ -1079,7 +1080,7 @@ do
 				local function still()
 					return alive() and _G.GingerPaused
 				end
-				if not af.LegitTeleport(def.area, still) then return end
+				if not af.LegitTeleport(areaName, still) then return end
 				local t0 = os.clock()
 				while still() and os.clock() - t0 < 12 do
 					task.wait(1)
@@ -2504,7 +2505,7 @@ do
 	end)
 end
 
-local legitTripsWereOn = false
+local legitTripsWereOn, legitTripEgg = false, nil
 syncLegitEgg = function()
 	local tools = _G.PetTools
 	local af = tools and tools.AutoFarm
@@ -2526,8 +2527,9 @@ syncLegitEgg = function()
 	end
 	af.SetLegitEgg(legit, egg, amount)
 	-- trips just became active (script start or a toggle): the first one does not wait for the farm timer
-	if eggsOn and not legitTripsWereOn and af.LegitEggSoon then af.LegitEggSoon() end
-	legitTripsWereOn = eggsOn
+	-- a changed egg also starts a trip at once
+	if eggsOn and (not legitTripsWereOn or egg ~= legitTripEgg) and af.LegitEggSoon then af.LegitEggSoon() end
+	legitTripsWereOn, legitTripEgg = eggsOn, egg
 end
 
 task.spawn(function()

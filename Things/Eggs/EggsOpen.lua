@@ -791,13 +791,23 @@ local function blocked()
 	return tripBusy() or not rightWorld()
 end
 
+-- Area of an egg. Event eggs have area = "" in the Directory, so it is taken from the egg currency.
+local EVENT_EGG_AREAS = { ["Gingerbread"] = "Christmas", ["Halloween Candy"] = "Halloween" }
+function EggTools.AreaOf(def)
+	if type(def) ~= "table" then return nil end
+	if type(def.area) == "string" and def.area ~= "" then return def.area end
+	if def.hatchable and not def.disabled then return EVENT_EGG_AREAS[def.currency] end
+	return nil
+end
+
 -- Legit travel to any egg: game teleporter (or the cannon) to the egg's world, then walk. Uses AutoFarm.lua.
 function EggTools.GoToEgg(eggId, alive)
 	alive = alive or function() return true end
 	local lib = getLib()
 	local dir = lib and lib.Directory
 	local def = dir and dir.Eggs[eggId]
-	local area = def and def.area and dir.Areas[def.area]
+	local areaName = EggTools.AreaOf(def)
+	local area = areaName and dir.Areas[areaName]
 	local af = _G.PetTools and _G.PetTools.AutoFarm
 	if not (af and af.TravelToArea) then return false, "AutoFarm.lua is not loaded or outdated" end
 
@@ -812,7 +822,7 @@ function EggTools.GoToEgg(eggId, alive)
 		local _, center, dist = nearestEgg(eggId)
 		if not center or dist > 60 or (area and curWorld() ~= area.world) then
 			if not area then return false, "the game has no location for this egg" end
-			local moved, reason = af.TravelToArea(def.area, alive)
+			local moved, reason = af.TravelToArea(areaName, alive)
 			if not moved then return false, "teleport: " .. tostring(reason) end
 			local w0 = os.clock()
 			repeat
