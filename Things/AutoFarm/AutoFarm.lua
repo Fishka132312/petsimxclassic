@@ -75,6 +75,9 @@ local CONFIG = {
 	GingerDepth = 30, -- Safe Teleport: depth under the location while waiting for the chest
 	GingerFightDepth = 12, -- Safe Teleport: depth under the floor while breaking (smaller = higher)
 	GingerLootWait = 1.5, -- seconds to wait for loot before returning
+	GingerLingerMin = 2, -- Legit without Server Hop: random stay at the broken chest before returning (sec)
+	GingerLingerMax = 9,
+	GingerQuickLeave = 0.2, -- chance to return without staying
 	GingerRemoteAfter = 30, -- Legit: sec without any pet sent by the game before a remote join (0 = never)
 	SafeDepth  = 30, -- how many studs below the coins to hide (no farming at this depth -> lower it, e.g. 8)
 	SafeSize   = 16, -- inner box size (X and Z)
@@ -2479,6 +2482,12 @@ do
 		end)
 	end
 
+	-- true during a legit Gingerbread trip without Server Hop: walking gets curvier paths
+	_G.GingerHuman = function()
+		return _G.GingerBusy == true and not _G.GingerSweeping and _G.GingerMode ~= nil and _G.GingerMode() == "legit"
+			and not (_G.GingerHopOn and _G.GingerHopOn())
+	end
+
 	-- keep = roaming: no braking, stay on the board at the end
 	local function rideTo(target, stop, timeout, alive, keep)
 		local hum, root = charParts()
@@ -2513,7 +2522,7 @@ do
 					local left = flat(r.Position, target)
 					local slow = keep == true and 1 or math.clamp(left / 70, 0.15, 1) -- brake before the target
 					-- smooth weaving so the path is not a ruler line, none near the target
-					local turn = left > 40 and math.noise(os.clock() * 0.6, seed) * 0.45 or 0
+					local turn = left > 40 and math.noise(os.clock() * 0.6, seed) * (_G.GingerHuman() and 0.8 or 0.45) or 0
 					dir = delta.Magnitude > 0.1 and CFrame.Angles(0, turn, 0):VectorToWorldSpace(delta.Unit) * slow or Vector3.zero
 					-- let go early: the board coasts the rest of the way (speed * dt * 27 studs)
 					local toTarget = (target - r.Position) * Vector3.new(1, 0, 1)
@@ -2742,7 +2751,8 @@ do
 		local origin = getRootPos() or center
 		local away = (origin - center) * Vector3.new(1, 0, 1)
 		away = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
-		local p = center + away * (radius + 14)
+		away = CFrame.Angles(0, math.rad(math.random(-35, 35)), 0):VectorToWorldSpace(away)
+		local p = center + away * (radius + 10 + math.random() * 8)
 		return ROAM.ground(p) or Vector3.new(p.X, origin.Y, p.Z)
 	end
 
@@ -2904,6 +2914,7 @@ do
 		if rideTo(target, stop, timeout, alive) then return true end
 
 		local t0 = os.clock()
+		local curveSeed, curveStep = math.random() * 100, 0
 		local noPath, lastRing = 0, -1e9
 		local anchor, anchorAt = nil, t0
 		local lastWpAt = t0
@@ -2970,6 +2981,23 @@ do
 					side = Vector3.new(math.random() - 0.5, 0, math.random() - 0.5) * 3
 				end
 				if math.random() < 0.04 then jump(hum) end
+				-- smooth sideways drift instead of a straight line, only where there is floor and no wall
+				curveStep += 1
+				local nextWp = points[i + 1]
+				if _G.GingerHuman() and nextWp and esc == 0 and wp.Action ~= Enum.PathWaypointAction.Jump
+					and nextWp.Action ~= Enum.PathWaypointAction.Jump then
+					local ahead = (wp.Position - root.Position) * Vector3.new(1, 0, 1)
+					if ahead.Magnitude > 0.5 then
+						local drift = Vector3.new(-ahead.Unit.Z, 0, ahead.Unit.X) * math.noise(curveStep * 0.17, curveSeed) * 11
+						local goal = wp.Position + drift
+						local floor = ROAM.ground(goal)
+						local path = (goal - root.Position) * Vector3.new(1, 0, 1)
+						if floor and math.abs(floor.Y - safeFootOffset() - wp.Position.Y) < 3 and path.Magnitude > 0.5
+							and freeDistance(hum, root, path.Unit, path.Magnitude) >= path.Magnitude then
+							side = drift
+						end
+					end
+				end
 				wp = { Position = wp.Position + side, Action = wp.Action }
 				hum:MoveTo(wp.Position)
 				local s = os.clock()
@@ -4015,7 +4043,7 @@ do
 					if far and not hopping then
 						Ginger.status = "Teleporting to " .. tostring(coinArea)
 						teleportToArea(coinArea, walking)
-						task.wait(0.5)
+						task.wait(0.6 + math.random() * 1.2)
 					end
 					-- send the pets, the character walks at the same time
 					task.spawn(attack)
@@ -4049,6 +4077,26 @@ do
 					local hopping = _G.GingerHopOn and _G.GingerHopOn()
 					local lootWait = not hopping and (tonumber(CONFIG.GingerLootWait) or 1.5) or 0
 					if lootWait > 0 then task.wait(lootWait) end
+
+					-- stay near the chest for a random time, a new chest ends the wait
+					if mode == "legit" and not hopping and broke then
+						local stay = tonumber(_G.GingerLinger)
+						if not stay then
+							local low = tonumber(CONFIG.GingerLingerMin) or 2
+							local high = math.max(low, tonumber(CONFIG.GingerLingerMax) or 9)
+							stay = math.random() < (tonumber(CONFIG.GingerQuickLeave) or 0.2) and 0 or low + math.random() * (high - low)
+						end
+						_G.GingerLastLinger = stay
+						if stay > 0 then
+							if onHover() and math.random() < 0.5 then setHover(false) end
+							local untilT = os.clock() + stay
+							while alive() and not Ginger.pending and os.clock() < untilT do
+								Ginger.status = string.format("Staying at the chest, %d s", math.ceil(untilT - os.clock()))
+								fidget()
+								task.wait(0.1)
+							end
+						end
+					end
 				end
 			end
 		end)
@@ -4086,7 +4134,13 @@ do
 			if conn then conn:Disconnect() end
 			if back and mode == "legit" then
 				AutoFarm.NewCommand() -- the cannon flight must not count as manual movement
-				walkTo(home.cf.Position, 10, 120, yes)
+				local shift = Vector3.zero
+				if _G.GingerHuman() then
+					shift = Vector3.new(math.random() - 0.5, 0, math.random() - 0.5) * 8
+					local floor = ROAM.ground(home.cf.Position + shift)
+					if not floor or math.abs(floor.Y - home.cf.Position.Y) > 4 then shift = Vector3.zero end
+				end
+				walkTo(home.cf.Position + shift, 10, 120, yes)
 			elseif back then
 				placeAt(homeCF())
 				task.wait(0.3)
@@ -4366,7 +4420,13 @@ do
 						local delay = not (_G.GingerHopOn and _G.GingerHopOn())
 							and tonumber(_G.GingerReactDelay and _G.GingerReactDelay()) or 0
 						if delay > 0 and not Ginger.reactAt then
-							Ginger.reactAt = os.clock() + delay * (1 + math.random() * 0.2)
+							-- random delay: 30%..100% of the slider, otherwise the slider plus up to 20%
+							local wait = delay * (1 + math.random() * 0.2)
+							if _G.GingerRandomDelay and _G.GingerRandomDelay() then
+								wait = delay * (0.3 + math.random() * 0.7)
+							end
+							_G.GingerLastDelay = wait
+							Ginger.reactAt = os.clock() + wait
 						end
 						if chest then Ginger.seen, Ginger.seenWorld = chest, Library.WorldCmds.Get() end
 						local left = delay > 0 and Ginger.reactAt - os.clock() or 0
