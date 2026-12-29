@@ -2781,11 +2781,10 @@ do
 		return false
 	end
 
-	-- Legit chest styles: what the character does near the chest while pets break it (weight = relative chance)
+	-- Legit chest styles: what the character does near the chest while pets break it (one per chest)
 	ROAM.styles = {
-		{ name = "stand", weight = 40, board = true }, -- stand on the board facing the chest
-		{ name = "foot", weight = 40, board = false }, -- get off the board and wait
-		{ name = "shuffle", weight = 20, board = true }, -- back and forth with jumps
+		{ name = "stand", board = true }, -- stop on the board facing the chest
+		{ name = "foot", board = false }, -- stop, get off the board and wait
 	}
 
 	function ROAM.findStyle(name)
@@ -2795,33 +2794,11 @@ do
 		return nil
 	end
 
-	-- weighted random, never the same as the previous one
-	function ROAM.pickStyle()
-		local total = 0
-		for _, style in ipairs(ROAM.styles) do
-			if style.name ~= ROAM.last then total += style.weight end
-		end
-		local roll = math.random() * total
-		for _, style in ipairs(ROAM.styles) do
-			if style.name ~= ROAM.last then
-				roll -= style.weight
-				if roll <= 0 then return style end
-			end
-		end
-		return ROAM.styles[1]
-	end
-
 	function ROAM.pause(sec, wanted)
 		local untilT, forced = os.clock() + sec, _G.GingerStyle
 		while wanted() and os.clock() < untilT and _G.GingerStyle == forced do
 			task.wait(0.1)
 		end
-	end
-
-	function ROAM.hop()
-		local hum = charParts()
-		if not hum then return end
-		if onHover() then pressSpace() else jump(hum) end
 	end
 
 	-- a short move toward the chest turns the character to it
@@ -2834,53 +2811,22 @@ do
 		end
 	end
 
-	function ROAM.moveAround(center, base, angle, dist, wanted)
-		local dir = CFrame.Angles(0, angle, 0):VectorToWorldSpace(base)
-		local goal = ROAM.ground(center + dir * dist)
-		return goal ~= nil and ROAM.go(goal, wanted)
-	end
-
 	-- one tick of the current style; state = {} is created once per chest
 	function ROAM.perform(state, center, radius, wanted)
 		if userIsMoving() then task.wait(1) return end
 		local forced = ROAM.findStyle(_G.GingerStyle)
-		local style = state.style
-		if not style or os.clock() >= state.untilT or (forced and forced ~= style) then
-			-- after the time is over: 60% switch to another style, 40% keep the current one
-			local nextStyle = forced or ((not style or math.random() < 0.6) and ROAM.pickStyle()) or style
-			state.untilT = os.clock() + 7 + math.random() * 9
-			if nextStyle ~= style then
-				style = nextStyle
-				state.style, ROAM.last = style, style.name
-				_G.GingerStyleNow = style.name
-				if style.board then
-					ROAM.board()
-				elseif onHover() then
-					setHover(false)
-				end
-				local _, r = charParts()
-				if not r then return end
-				local away = (r.Position - center) * Vector3.new(1, 0, 1)
-				state.base = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
-				state.side = 1
-				if style.name == "stand" or style.name == "foot" then
-					ROAM.face(center, radius, wanted)
-				end
+		local style = forced or state.style or ROAM.styles[math.random(#ROAM.styles)]
+		if style ~= state.style then
+			state.style = style
+			_G.GingerStyleNow = style.name
+			if style.board then
+				ROAM.board()
+			elseif onHover() then
+				setHover(false)
 			end
+			ROAM.face(center, radius, wanted)
 		end
-
-		if style.name == "stand" then
-			ROAM.pause(1.5 + math.random() * 2, wanted)
-			if wanted() and math.random() < 0.12 then ROAM.hop() end
-		elseif style.name == "foot" then
-			ROAM.pause(1.5 + math.random() * 2.5, wanted)
-			if wanted() and math.random() < 0.25 then ROAM.hop() end
-		elseif style.name == "shuffle" then
-			state.side = -state.side
-			ROAM.moveAround(center, state.base, 0, radius + (state.side > 0 and 10 or 18), wanted)
-			if wanted() and math.random() < 0.7 then ROAM.hop() end
-			ROAM.pause(0.1 + math.random() * 0.3, wanted)
-		end
+		ROAM.pause(1, wanted)
 	end
 
 	-- test: _G.GingerStyleTest("foot") forces a style, _G.GingerStyleTest() returns to random
