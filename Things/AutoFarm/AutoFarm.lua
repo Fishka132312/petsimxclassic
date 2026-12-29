@@ -77,7 +77,13 @@ local CONFIG = {
 	GingerLootWait = 1.5, -- seconds to wait for loot before returning
 	GingerLingerMin = 2, -- Legit without Server Hop: random stay at the broken chest before returning (sec)
 	GingerLingerMax = 9,
-	GingerQuickLeave = 0.2, -- chance to return without staying
+	GingerQuickLeave = 0, -- chance to return without staying
+	-- Legit without Server Hop: random pauses {min, max} in seconds
+	GingerArrivePause = { 2, 5 },   -- after a teleport to the chest, before doing anything
+	GingerWalkPause = { 1.5, 3 },   -- after the pets are sent, before walking to the chest
+	GingerLeavePause = { 2, 5 },    -- before teleporting back, if there was no stay at the chest
+	GingerBackPause = { 2, 5 },     -- after teleporting back, before walking
+	GingerResumePause = { 1, 3 },   -- after walking back, before other automation resumes
 	GingerRemoteAfter = 30, -- Legit: sec without any pet sent by the game before a remote join (0 = never)
 	SafeDepth  = 30, -- how many studs below the coins to hide (no farming at this depth -> lower it, e.g. 8)
 	SafeSize   = 16, -- inner box size (X and Z)
@@ -3784,6 +3790,7 @@ do
 					onServer = on and #on or (confirmed and #pets or 0)
 					if confirmed and onServer >= #pets then
 						clicks = #pets
+						Ginger.sentAt = Ginger.sentAt or os.clock()
 						clickAt = os.clock() + 2
 					else
 						-- the server has the pets but the game never showed them: take them off and send again
@@ -3803,6 +3810,7 @@ do
 						end
 						local sent = (Legit.sel[id] or 0) >= t0
 						if sent then
+							Ginger.sentAt = Ginger.sentAt or os.clock()
 							clicks = math.max(clicks, 1)
 							lastProgress = os.clock()
 						end
@@ -3956,6 +3964,21 @@ do
 		local home, moved, hideBack = nil, false, false
 		local roamed = false
 		local mode = _G.GingerMode and _G.GingerMode() or "plain"
+		local paused, lingered = false, false
+		_G.GingerPauses = {}
+
+		local function pause(name, label, active)
+			if mode ~= "legit" or (_G.GingerHopOn and _G.GingerHopOn()) then return end
+			local range = CONFIG["Ginger" .. name .. "Pause"]
+			local sec = range[1] + math.random() * math.max(0, range[2] - range[1])
+			_G.GingerPauses[name] = math.floor(sec * 10 + 0.5) / 10
+			local untilT = os.clock() + sec
+			while active() and os.clock() < untilT do
+				Ginger.status = string.format("%s, %d s", label, math.ceil(untilT - os.clock()))
+				task.wait(0.1)
+			end
+		end
+
 		local ok, err = pcall(function()
 			local _, root = charParts()
 			if not root then return end
@@ -3987,6 +4010,8 @@ do
 				if not tpOk then return end
 				local pad = mode == "safe" and not findGinger() and padOf(area)
 				if pad then hideUnder(pad.Position, area) end
+				pause("Arrive", "Arrived", alive)
+				paused = true
 				local w0 = os.clock()
 				local spot = nil
 				while alive() and not chest and os.clock() - w0 < 20 do
@@ -4037,10 +4062,18 @@ do
 					if far and not hopping then
 						Ginger.status = "Teleporting to " .. tostring(coinArea)
 						teleportToArea(coinArea, walking)
-						task.wait(0.6 + math.random() * 1.2)
+						paused = false
 					end
-					-- send the pets, the character walks at the same time
+					if not paused then pause("Arrive", "Arrived", walking) end
+					-- send the pets, the character walks at the same time (after a pause without Server Hop)
+					Ginger.sentAt = nil
 					task.spawn(attack)
+					if not hopping then
+						-- pets are sent only near the chest, so do not wait forever
+						local s0 = os.clock()
+						while walking() and not Ginger.sentAt and os.clock() - s0 < 6 do task.wait(0.1) end
+						if Ginger.sentAt then pause("Walk", "Pets sent", walking) end
+					end
 					if far and hopping then
 						teleportToArea(coinArea, walking)
 					end
@@ -4073,7 +4106,8 @@ do
 					if lootWait > 0 then task.wait(lootWait) end
 
 					-- stay near the chest for a random time, a new chest ends the wait
-					if mode == "legit" and not hopping and broke then
+					if mode == "legit" and not hopping and done then
+						lingered = true
 						local stay = tonumber(_G.GingerLinger)
 						if not stay then
 							local low = tonumber(CONFIG.GingerLingerMin) or 2
@@ -4084,7 +4118,9 @@ do
 						if stay > 0 then
 							if onHover() and math.random() < 0.5 then setHover(false) end
 							local untilT = os.clock() + stay
-							while alive() and not Ginger.pending and os.clock() < untilT do
+							-- a new chest ends the wait, but not before the minimum stay
+							local minT = os.clock() + math.min(stay, tonumber(CONFIG.GingerLingerMin) or 2)
+							while alive() and os.clock() < untilT and (not Ginger.pending or os.clock() < minT) do
 								Ginger.status = string.format("Staying at the chest, %d s", math.ceil(untilT - os.clock()))
 								fidget()
 								task.wait(0.1)
@@ -4112,6 +4148,8 @@ do
 		if moved and home and home.area and not _G.GingerBrokenHere and env.__PetToolsRun == RUN_ID then
 			Ginger.status = "Returning to " .. home.area
 			local function yes() return env.__PetToolsRun == RUN_ID end
+			if not lingered then pause("Leave", "Leaving", alive) end
+			Ginger.status = "Returning to " .. home.area
 			local back, why = false, nil
 			local function homeCF()
 				local eggs = _G.EggTools
@@ -4127,6 +4165,7 @@ do
 			end
 			if conn then conn:Disconnect() end
 			if back and mode == "legit" then
+				pause("Back", "Back", alive)
 				AutoFarm.NewCommand() -- the cannon flight must not count as manual movement
 				local shift = Vector3.zero
 				if _G.GingerHuman() then
@@ -4135,6 +4174,7 @@ do
 					if not floor or math.abs(floor.Y - home.cf.Position.Y) > 4 then shift = Vector3.zero end
 				end
 				walkTo(home.cf.Position + shift, 10, 120, yes)
+				pause("Resume", "Resuming", alive)
 			elseif back then
 				placeAt(homeCF())
 				task.wait(0.3)
