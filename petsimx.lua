@@ -653,6 +653,28 @@ do
 	_G.GingerRandomDelay = function()
 		return Library.Flags["GingerRandomDelay"] == true
 	end
+	local maxPlayers = math.max(3, game:GetService("Players").MaxPlayers)
+	section:Slider({
+		Name = "Player limit",
+		Tooltip = "Used by Leave On Player Limit. Players on the server, you included",
+		Flag = "GingerPlayerLimit",
+		Min = 3,
+		Max = maxPlayers,
+		Default = maxPlayers,
+		Decimals = 1
+	})
+	section:Toggle({
+		Name = "Leave On Player Limit",
+		Tooltip = "Checks every 10 s: this many players or more = join the smallest server. Needs AutoExecute and an autoload config",
+		Flag = "GingerPlayerLimitOn",
+		Default = false
+	})
+	section:Toggle({
+		Name = "Rejoin On Kick",
+		Tooltip = "Kicked or disconnected = join the smallest server. Needs AutoExecute and an autoload config",
+		Flag = "RejoinOnKick",
+		Default = false
+	})
 	local hopSection = NoEventPage:Section({ Name = "Server Hop", Side = 1, Icon = "https://files.catbox.moe/omancx.png" })
 	local pauseSection = NoEventPage:Section({ Name = "Speed Pause", Side = 1, Icon = "https://files.catbox.moe/61a2kb.png" })
 	speedText = pauseSection:Paragraph({ Name = "Farm speed", Text = "Collecting data (10 min)..." })
@@ -796,7 +818,12 @@ do
 			return text
 		end
 
-		local function hop()
+		-- check: hop is cancelled when it returns false; limit: only servers where players + you stay below it
+		local hopBusy = false
+		local function hop(check, limit)
+			if hopBusy then return false end
+			hopBusy = true
+			check = check or wanted
 			local visited = loadVisited()
 			local failed = false
 			local conn = TS.TeleportInitFailed:Connect(function(player, result, msg)
@@ -807,7 +834,7 @@ do
 			pcall(function()
 				local cursor
 				for _ = 1, 3 do
-					if not wanted() then return end
+					if not check() then return end
 					local list
 					if not cursor and cached and os.clock() - cachedAt < 60 then
 						list, cached, cachedAt = cached, nil, 0
@@ -817,13 +844,13 @@ do
 					if not list then return end
 					local servers = {}
 					for _, s in ipairs(list.data) do
-						if not visited[s.id] and s.playing and s.playing < s.maxPlayers - 1 then
+						if not visited[s.id] and s.playing and s.playing < s.maxPlayers - 1 and (not limit or s.playing < limit - 1) then
 							table.insert(servers, s)
 						end
 					end
 					table.sort(servers, function(x, y) return x.playing < y.playing end)
 					for _, s in ipairs(servers) do
-						if not wanted() then return end -- a chest appeared or the checkbox was turned off
+						if not check() then return end -- a chest appeared or the checkbox was turned off
 						failed = false
 						if _G.GingerBrokenAt then
 							note(string.format("Hop %.2f s after the chest", os.clock() - _G.GingerBrokenAt))
@@ -844,7 +871,71 @@ do
 				end
 			end)
 			conn:Disconnect()
+			hopBusy = false
+			return true
 		end
+
+		-- ===== player limit =====
+		local Players = game:GetService("Players")
+
+		local function overLimit()
+			local limit = tonumber(Library.Flags["GingerPlayerLimit"])
+			return alive() and Library.Flags["GingerPlayerLimitOn"] == true and limit ~= nil
+				and #Players:GetPlayers() >= limit
+		end
+
+		task.spawn(function()
+			while alive() do
+				task.wait(10)
+				-- a chest trip is finished first (a server sweep can be interrupted)
+				if overLimit() and not (_G.GingerBusy and not _G.GingerSweeping) then
+					pcall(function()
+						note(string.format("%d players, leaving", #Players:GetPlayers()))
+						hop(overLimit, tonumber(Library.Flags["GingerPlayerLimit"]))
+					end)
+				end
+			end
+		end)
+
+		-- test: players on the server and the limit
+		_G.PlayerLimitTest = function()
+			local text = string.format("players %d, limit %s, leave: %s", #Players:GetPlayers(),
+				tostring(Library.Flags["GingerPlayerLimit"]), tostring(overLimit()))
+			note(text)
+			return text
+		end
+
+		-- ===== rejoin after a kick =====
+		local GuiService = game:GetService("GuiService")
+		local rejoining = false
+
+		local function rejoin()
+			if rejoining or not (alive() and Library.Flags["RejoinOnKick"]) then return end
+			rejoining = true
+			local function still()
+				return alive() and Library.Flags["RejoinOnKick"] == true
+			end
+			task.spawn(function()
+				while still() do
+					pcall(hop, still)
+					task.wait(10)
+				end
+				rejoining = false
+			end)
+		end
+
+		local kickConn
+		kickConn = GuiService.ErrorMessageChanged:Connect(function(message)
+			if not alive() then kickConn:Disconnect() return end
+			if type(message) ~= "string" or message == "" then return end
+			-- failed teleports also show an error window, they are not a kick
+			local ok, code = pcall(function() return GuiService:GetErrorCode().Name end)
+			if ok and code:sub(1, 8) == "Teleport" then return end
+			rejoin()
+		end)
+
+		-- test: acts as if you were kicked (Rejoin On Kick must be on)
+		_G.RejoinTest = rejoin
 
 		-- test: checks all worlds without hopping (Gingerbread Farm must be on)
 		_G.GingerSweepTest = function()
