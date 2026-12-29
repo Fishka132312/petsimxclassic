@@ -128,6 +128,7 @@ local scripts = {
   'Auto/AutoEnchant.lua',
   'Auto/AutoRankRewards.lua',
   'Misc/AntiLag.lua',
+  'Misc/AntiAfk.lua',
   'Custom/Teams.lua',
   'Custom/PetChanger.lua',
 }
@@ -619,8 +620,10 @@ do
 			af.SetGinger(Value)
 		end
 	})
+	local hopSection = NoEventPage:Section({ Name = "Server Hop", Side = 1, Icon = "https://files.catbox.moe/omancx.png" })
+	local delaySection = NoEventPage:Section({ Name = "Settings", Side = 1, Icon = "https://files.catbox.moe/61a2kb.png" })
 	local maxPlayers = math.max(3, game:GetService("Players").MaxPlayers)
-	section:Slider({
+	delaySection:Slider({
 		Name = "Player limit",
 		Tooltip = "Used by Leave On Player Limit. Players on the server, you included",
 		Flag = "GingerPlayerLimit",
@@ -629,20 +632,66 @@ do
 		Default = maxPlayers,
 		Decimals = 1
 	})
-	section:Toggle({
+	delaySection:Toggle({
 		Name = "Leave On Player Limit",
 		Tooltip = "Checks every 10 s: this many players or more = join the smallest server. Needs AutoExecute and an autoload config",
 		Flag = "GingerPlayerLimitOn",
 		Default = false
 	})
-	section:Toggle({
+	delaySection:Toggle({
 		Name = "Rejoin On Kick",
 		Tooltip = "Kicked or disconnected = join the smallest server. Needs AutoExecute and an autoload config",
 		Flag = "RejoinOnKick",
 		Default = false
 	})
-	local hopSection = NoEventPage:Section({ Name = "Server Hop", Side = 1, Icon = "https://files.catbox.moe/omancx.png" })
-	local delaySection = NoEventPage:Section({ Name = "Chest Delays", Side = 1, Icon = "https://files.catbox.moe/61a2kb.png" })
+	-- timed hop: slider position -> minutes (1..60 by 1 min, then by 30 min up to 5 h)
+	local hopMinutes = {}
+	for m = 1, 60 do hopMinutes[#hopMinutes + 1] = m end
+	for m = 90, 300, 30 do hopMinutes[#hopMinutes + 1] = m end
+	local timedHopFrom = os.clock()
+	local hopValueLabel
+
+	local function timedHopSeconds()
+		return (hopMinutes[tonumber(Library.Flags["TimedHopStep"]) or 60] or 60) * 60
+	end
+
+	local function showHopTime()
+		if not hopValueLabel then return end
+		local m = timedHopSeconds() / 60
+		hopValueLabel.Text = m < 60 and (m .. " min") or (m / 60 .. " h")
+	end
+
+	delaySection:Toggle({
+		Name = "Timed Server Hop",
+		Tooltip = "Joins the emptiest server every chosen period. Needs AutoExecute and an autoload config",
+		Flag = "TimedHop",
+		Default = false,
+		Callback = function()
+			timedHopFrom = os.clock()
+		end
+	})
+	delaySection:Slider({
+		Name = "Hop every",
+		Tooltip = "1-60 min by 1 min, then by 30 min up to 5 h. Changing it restarts the timer",
+		Flag = "TimedHopStep",
+		Min = 1,
+		Max = #hopMinutes,
+		Default = 60,
+		Decimals = 1,
+		Callback = function()
+			timedHopFrom = os.clock()
+			showHopTime()
+		end
+	})
+	-- the library has no value formatter, so the slider value label is rewritten
+	pcall(function()
+		local rows = delaySection.Items["Content"].Instance:GetChildren()
+		for _, child in ipairs(rows[#rows]:GetChildren()) do
+			if child:IsA("TextLabel") and child.AnchorPoint.X == 1 then hopValueLabel = child end
+		end
+	end)
+	showHopTime()
+	delaySection:Divider()
 	delaySection:Paragraph({ Name = "Delays", Text = "Random = from 0 to the slider value. With Server Hop these delays are not used." })
 	delaySection:Slider({
 		Name = "Reaction delay",
@@ -895,6 +944,35 @@ do
 		_G.PlayerLimitTest = function()
 			local text = string.format("players %d, limit %s, leave: %s", #Players:GetPlayers(),
 				tostring(Library.Flags["GingerPlayerLimit"]), tostring(overLimit()))
+			note(text)
+			return text
+		end
+
+		-- ===== timed hop =====
+		local function timedHopDue()
+			return alive() and Library.Flags["TimedHop"] == true
+				and os.clock() - timedHopFrom >= timedHopSeconds()
+				and not (_G.GingerBusy and not _G.GingerSweeping) -- a chest trip is finished first
+		end
+
+		task.spawn(function()
+			while alive() do
+				task.wait(1)
+				if timedHopDue() then
+					pcall(function()
+						note("Time is up, hopping")
+						hop(timedHopDue)
+					end)
+					if timedHopDue() then task.wait(30) end -- no server found: pause and retry
+				end
+			end
+		end)
+
+		-- test: _G.TimedHopTest() shows time left, _G.TimedHopTest(10) makes the hop happen in 10 s
+		_G.TimedHopTest = function(seconds)
+			if seconds then timedHopFrom = os.clock() - timedHopSeconds() + seconds end
+			local text = string.format("on: %s, every %d min, left %d s", tostring(Library.Flags["TimedHop"] == true),
+				timedHopSeconds() / 60, math.max(0, math.ceil(timedHopSeconds() - (os.clock() - timedHopFrom))))
 			note(text)
 			return text
 		end
@@ -4036,11 +4114,21 @@ UtilSection:Paragraph({
 
 UtilSection:Divider()
 
-UtilSection:Button({
+UtilSection:Toggle({
 	Name = "Anti AFK",
 	Tooltip = "Stops the game from kicking you for being idle",
-	Callback = function()
-		loadstring(game:HttpGet('https://raw.githubusercontent.com/Fishka132312/petsimxclassic/refs/heads/main/Things/Misc/AntiAfk.lua'))()
+	Flag = "AntiAfk",
+	Default = false,
+	Callback = function(Value)
+		if _G.AntiAfk then
+			_G.AntiAfk.Set(Value)
+		elseif Value then
+			Library:Notification({
+				Title = "Anti AFK",
+				Description = "AntiAfk.lua not loaded. Check Script Loader",
+				Duration = 4
+			})
+		end
 	end
 })
 

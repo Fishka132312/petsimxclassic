@@ -2458,8 +2458,12 @@ do
 		return Library.Variables.UsingHoverboard and true or false
 	end
 
+	-- stay: decided before riding to a Gingerbread Chest (nil = random on arrival); switches: board on/off at that chest
+	local chestBoard = { stay = nil, switches = 0 }
+
 	local function setHover(on)
 		if onHover() == on then return true end
+		chestBoard.switches += 1
 		local ok, button = pcall(function() return Library.GUI.Main.Tools.Hoverboard end)
 		if ok and button and firesignal then
 			pcall(firesignal, button.Activated)
@@ -2567,8 +2571,14 @@ do
 			task.wait(0.05)
 		end
 		local h, r = charParts()
-		-- arrived on the board: 50% chance to stay on it. Not arrived: get off, MoveTo needs the board off
-		if h and flat(r.Position, target) <= stop and math.random() < 0.5 then return true end
+		-- arrived on the board: stay or get off (random unless the chest style decided). Not arrived: get off, MoveTo needs the board off
+		local stay, slack = chestBoard.stay, 0
+		if stay == nil then
+			stay = math.random() < 0.5
+		elseif stay then
+			slack = 10 -- the board may coast a bit past the point: no reason to get off and on again
+		end
+		if h and stay and flat(r.Position, target) <= stop + slack then return true end
 		setHover(false)
 	end
 
@@ -2822,7 +2832,7 @@ do
 	function ROAM.perform(state, center, radius, wanted)
 		if userIsMoving() then task.wait(1) return end
 		local forced = ROAM.findStyle(_G.GingerStyle)
-		local style = forced or state.style or ROAM.styles[math.random(#ROAM.styles)]
+		local style = forced or state.style or state.pick or ROAM.styles[math.random(#ROAM.styles)]
 		if style ~= state.style then
 			state.style = style
 			_G.GingerStyleNow = style.name
@@ -2839,7 +2849,8 @@ do
 	-- test: _G.GingerStyleTest("foot") forces a style, _G.GingerStyleTest() returns to random
 	_G.GingerStyleTest = function(name)
 		_G.GingerStyle = ROAM.findStyle(name) and name or nil
-		local info = string.format("style: %s, now: %s", _G.GingerStyle or "random", tostring(_G.GingerStyleNow))
+		local info = string.format("style: %s, now: %s, board switches at last chest: %d", _G.GingerStyle or "random",
+			tostring(_G.GingerStyleNow), chestBoard.switches)
 		notify(info)
 		return info
 	end
@@ -3961,6 +3972,7 @@ do
 			end
 		end
 
+		chestBoard.stay = nil
 		local ok, err = pcall(function()
 			local _, root = charParts()
 			if not root then return end
@@ -4052,10 +4064,14 @@ do
 					if Ginger.sentAt then pause("Walk", "Pets sent", walking) end
 				end
 				local radius = ROAM.chestRadius(chest)
+				-- the style is picked before the ride, so the character does not get off and on again
+				local state = { pick = ROAM.findStyle(_G.GingerStyle) or ROAM.styles[math.random(#ROAM.styles)] }
+				chestBoard.switches = 0
 				if walking() then
+					chestBoard.stay = state.pick.board
 					walkTo(ROAM.chestSpot(pos, radius), 6, 40, walking)
+					chestBoard.stay = nil
 				end
-				local state = {}
 				while alive() and not done do
 					local _, cur = charParts()
 					if cur and flat(cur.Position, pos) < radius + 30 then
@@ -4076,7 +4092,6 @@ do
 						local stay = tonumber(_G.GingerLinger) or gingerDelay("Stay")
 						_G.GingerLastLinger = stay
 						if stay > 0 then
-							if onHover() and math.random() < 0.5 then setHover(false) end
 							local untilT = os.clock() + stay
 							-- a new chest ends the wait, but not before the minimum stay
 							local minT = os.clock() + math.min(stay, 2)
