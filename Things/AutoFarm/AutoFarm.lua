@@ -4198,7 +4198,20 @@ do
 			while alive() and not charParts() and os.clock() - c0 < 20 do task.wait(0.5) end
 
 			local instant = _G.GingerInstantCheck and _G.GingerInstantCheck()
-			local legitCheck = not instant and _G.GingerLocationCheck and _G.GingerLocationCheck()
+			local legitCheck = _G.GingerLocationCheck and _G.GingerLocationCheck()
+			_G.GingerLookCount = 0
+
+			-- random stay on a location so the check looks like a player searching; a spawned chest ends it
+			local function look()
+				local lo, hi = 1, 2
+				if _G.GingerLookRange then lo, hi = _G.GingerLookRange() end
+				lo, hi = tonumber(lo) or 1, tonumber(hi) or 2
+				local sec = math.min(lo, hi) + math.random() * math.abs(hi - lo)
+				_G.GingerLookCount += 1
+				_G.GingerLastLook = sec
+				local w0 = os.clock()
+				while alive() and not found() and os.clock() - w0 < sec do task.wait(0.05) end
+			end
 			local current = Library.WorldCmds.Get()
 
 			-- locations of a world that have a teleport, in the order of the game teleporter
@@ -4321,16 +4334,15 @@ do
 						warned = true
 						notify("Get Coins gave no answer, using the normal check")
 					end
-					-- the location check runs right away, while the coins are still loading
-					if legitCheck then
+					-- the location check runs right away, while the coins are still loading.
+					-- With Instant Coin Check the server already answered: a chest skips the tour
+					if legitCheck and not answer then
+						if not w.here then look() end
 						for j = w.here and 1 or 2, #w.areas do
 							if not alive() or found() then return end
 							local area = w.areas[j].name
 							Ginger.status = "Checking location " .. area
-							if teleport(area) then
-								local w0 = os.clock()
-								while alive() and not found() and os.clock() - w0 < (hopFast() and 0.1 or 0.3) do task.wait() end
-							end
+							if teleport(area) then look() end
 						end
 					end
 					if answer == nil then

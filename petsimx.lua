@@ -620,7 +620,8 @@ do
 			af.SetGinger(Value)
 		end
 	})
-	local hopSection = NoEventPage:Section({ Name = "Server Hop", Side = 1, Icon = "https://files.catbox.moe/omancx.png" })
+	local hopSection = NoEventPage:Section({ Name = "Server Hop", Side = 2, Icon = "https://files.catbox.moe/omancx.png" })
+	local hopSettings = NoEventPage:Section({ Name = "Server Hop Settings", Side = 2, Icon = "https://files.catbox.moe/61a2kb.png" })
 	local delaySection = NoEventPage:Section({ Name = "Settings", Side = 1, Icon = "https://files.catbox.moe/61a2kb.png" })
 	local maxPlayers = math.max(3, game:GetService("Players").MaxPlayers)
 	delaySection:Slider({
@@ -770,35 +771,80 @@ do
 		end
 	})
 
-	local locationsToggle, instantToggle
-	locationsToggle = hopSection:Toggle({
+	local locationsToggle = hopSection:Toggle({
 		Name = "Legit Location Check",
-		Tooltip = "Server Hop: uses the teleporter to visit every location of every world. A spawned chest interrupts the check",
+		Tooltip = "Server Hop: teleports over every location and looks around for a random time. With Instant Coin Check it is only for show",
 		Flag = "GingerLocations",
 		Default = false,
 		Callback = function(Value)
-			if Value and instantToggle and Library.Flags["GingerInstant"] then
-				pcall(function() instantToggle:Set(false) end)
-			end
 			if Value and not Library.Flags["GingerHop"] then
 				pcall(function() hopToggle:Set(true) end)
 			end
 		end
 	})
-	instantToggle = hopSection:Toggle({
+	hopSection:Toggle({
 		Name = "Instant Coin Check",
 		Tooltip = "Server Hop: asks the server for the coin list right after entering a world. No chest = next world at once",
 		Flag = "GingerInstant",
 		Default = false,
 		Callback = function(Value)
-			if Value and Library.Flags["GingerLocations"] then
-				pcall(function() locationsToggle:Set(false) end)
-			end
 			if Value and not Library.Flags["GingerHop"] then
 				pcall(function() hopToggle:Set(true) end)
 			end
 		end
 	})
+
+	-- ===== SERVER HOP SETTINGS =====
+	for _, d in ipairs({
+		{ "HopLookMin", "Look time min", "Legit Location Check: shortest stay on a location", 1 },
+		{ "HopLookMax", "Look time max", "Legit Location Check: longest stay on a location", 2 },
+	}) do
+		hopSettings:Slider({
+			Name = d[2],
+			Tooltip = d[3],
+			Flag = d[1],
+			Min = 0,
+			Max = 10,
+			Default = d[4],
+			Decimals = 0.5,
+			Suffix = " s"
+		})
+	end
+	_G.GingerLookRange = function()
+		return Library.Flags["HopLookMin"], Library.Flags["HopLookMax"]
+	end
+	hopSettings:Slider({
+		Name = "Loot wait before hop",
+		Tooltip = "How long to wait for loot after the chest breaks",
+		Flag = "HopLootWait",
+		Min = 0,
+		Max = 15,
+		Default = 0,
+		Decimals = 0.5,
+		Suffix = " s",
+		Callback = function(Value)
+			_G.GingerHopLootWait = Value
+		end
+	})
+	hopSettings:Slider({
+		Name = "Delay before hop",
+		Tooltip = "Extra wait before leaving the server (no chest or chest broken)",
+		Flag = "HopDelay",
+		Min = 0,
+		Max = 60,
+		Default = 0,
+		Decimals = 1,
+		Suffix = " s"
+	})
+
+	-- test: look time range and what the last check really did
+	_G.GingerLookTest = function()
+		local lo, hi = _G.GingerLookRange()
+		local text = string.format("range %s-%s s, locations looked at: %d, last wait %.1f s", tostring(lo), tostring(hi),
+			_G.GingerLookCount or 0, _G.GingerLastLook or 0)
+		Library:Notification({ Title = "Server Hop", Description = text, Duration = 6 })
+		return text
+	end
 
 	do
 		local Http = game:GetService("HttpService")
@@ -1017,6 +1063,13 @@ do
 			return result
 		end
 
+		-- false = the hop is no longer needed
+		local function waitBeforeHop()
+			local untilT = os.clock() + (tonumber(Library.Flags["HopDelay"]) or 0)
+			while os.clock() < untilT and wanted() do task.wait(0.1) end
+			return wanted()
+		end
+
 		task.spawn(function()
 			if not game:IsLoaded() then game.Loaded:Wait() end
 			local loadingSince
@@ -1026,6 +1079,7 @@ do
 					if Library.Flags["GingerHop"] and Library.Flags["GingerFarm"] then prefetch() end
 					if not wanted() then loadingSince = nil return end
 					if _G.GingerBrokenHere then
+						if not waitBeforeHop() then return end
 						note("Chest broken, hopping")
 						hop()
 						loadingSince = nil
@@ -1048,6 +1102,7 @@ do
 						return alive() and Library.Flags["GingerHop"] and Library.Flags["GingerFarm"]
 					end)
 					if result ~= "empty" then return end
+					if not waitBeforeHop() then return end
 					note("No chest in any world, hopping")
 					hop()
 					if wanted() then task.wait(20) end -- no server found: pause and retry
