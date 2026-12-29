@@ -48,13 +48,15 @@ local CONFIG = {
 	LegitHoverboard       = true, -- ride the equipped hoverboard on long legit walks
 	LegitEggFarmTime      = 300,  -- sec of farming between egg trips (GUI: 1 min .. 1 h)
 	LegitEggUntilBroke    = false, -- true: ignore LegitEggOpenTime, open until the balance is spent
+	LegitEggGoRich        = false, -- true: no farm timer, a trip starts when coins cover LegitEggMinEggs and lasts until broke
+	LegitEggMinEggs       = 20,
 	LegitEggOpenTime      = 300,  -- max sec spent opening eggs per trip (GUI: 1 min .. 10 h)
 	LegitEggStandDist     = 6,    -- studs from the egg center to stand at
 	LegitEggNearDist      = 60,   -- closer than this to the egg (or to selected coins on return) = no teleport needed
 	LegitEggWalkTimeout   = 120,  -- sec to walk to the egg
 	LegitEggLeaveDist     = 12,   -- studs to walk away from the egg when done
 	LegitEggLeaveWait     = 1.5,  -- sec to wait after walking away, before the teleport
-	LegitEggRetryCooldown = 60,   -- sec before another trip after a failed one
+	LegitEggRetryCooldown = 10,   -- sec before another trip after a failed one
 
 	-- Potions (boosts) during legit farm + egg trips (AutoFarm.SetBoosts / GUI: Farm Settings (Legit))
 	BoostCheck  = 1,   -- sec between potion checks
@@ -77,8 +79,7 @@ local CONFIG = {
 	GingerLootWait = 1.5, -- seconds to wait for loot before returning
 	GingerLingerMin = 2, -- Legit without Server Hop: random stay at the broken chest before returning (sec)
 	GingerLingerMax = 9,
-	GingerQuickLeave = 0, -- chance to return without staying
-	-- Legit without Server Hop: random pauses {min, max} in seconds
+	-- Legit without Server Hop: random pauses {min, max} in seconds, used only without the GUI sliders
 	GingerArrivePause = { 2, 5 },   -- after a teleport to the chest, before doing anything
 	GingerWalkPause = { 1.5, 3 },   -- after the pets are sent, before walking to the chest
 	GingerLeavePause = { 2, 5 },    -- before teleporting back, if there was no stay at the chest
@@ -2261,8 +2262,7 @@ do
 		return teleportByPad(area, alive)
 	end
 
-	local USER_PAUSE = 60
-	local walk = { epoch = 0, blockedUntil = 0 }
+	local walk = { epoch = 0 }
 	local UserInputService = game:GetService("UserInputService")
 	local controls
 	pcall(function()
@@ -2295,12 +2295,11 @@ do
 	end
 
 	function AutoFarm.WalkAborted(epoch)
-		return epoch ~= walk.epoch or os.clock() < walk.blockedUntil
+		return epoch ~= walk.epoch
 	end
 
 	function AutoFarm.NewCommand()
 		walk.epoch += 1
-		walk.blockedUntil = 0
 		stopWalking()
 	end
 
@@ -2852,10 +2851,14 @@ do
 			local hum, root = charParts()
 			if root then
 				local now = os.clock()
-				if userIsMoving() or (lastPos and (root.Position - lastPos).Magnitude > 60 + math.max(hum.WalkSpeed, onHover() and 150 or 0) * (now - lastAt)) then
-					walk.epoch += 1
-					walk.blockedUntil = now + USER_PAUSE
-					stopWalking()
+				if userIsMoving() then
+					-- manual input: wait only while the keys are held, then keep going
+					while userIsMoving() and walk.epoch == myEpoch and callerAlive() do task.wait(0.1) end
+					lastPos = nil
+					return walk.epoch == myEpoch and callerAlive()
+				end
+				if lastPos and (root.Position - lastPos).Magnitude > 60 + math.max(hum.WalkSpeed, onHover() and 150 or 0) * (now - lastAt) then
+					stopWalking() -- teleported by something else: this walk is outdated
 					return false
 				end
 				lastPos, lastAt = root.Position, now
@@ -3497,10 +3500,29 @@ do
 						LegitEgg.soon = false
 					end
 				end
-				if not forced and AutoFarm.WalkAborted(walk.epoch) then
-					farmSince, homed = os.clock(), true
-					LegitEgg.status = "Paused: you took control"
+				-- a chest trip interrupted the farm or an egg trip: continue what was being done
+				if LegitEgg.resume then
+					local resume = LegitEgg.resume
+					LegitEgg.resume = nil
+					AutoFarm.NewCommand()
+					if resume == "egg" and pickAmount(egg, LegitEgg.amount) then
+						LegitEgg.retryAt[egg] = nil
+						if CONFIG.LegitEggGoRich then LegitEgg.now = true else LegitEgg.soon = true end
+						homed = true
+					else
+						local t0, e = os.clock(), walk.epoch
+						LegitEgg.status = "Returning to farm"
+						homed = goHome(tok) or walk.epoch ~= e
+						homeRetryAt = os.clock() + 15
+						farmSince += os.clock() - t0
+					end
 					return
+				end
+				local rich = false
+				if CONFIG.LegitEggGoRich then
+					LegitEgg.soon, soon = false, false
+					local cost, have = moneyInfo(egg)
+					rich = cost ~= nil and have ~= nil and have >= cost * (tonumber(CONFIG.LegitEggMinEggs) or 20)
 				end
 				if not homed and not forced and not soon then
 					if os.clock() < homeRetryAt then return end
@@ -3512,12 +3534,16 @@ do
 					return
 				end
 				local waitLeft = (tonumber(CONFIG.LegitEggFarmTime) or 300) - (os.clock() - farmSince)
-				if waitLeft > 0 and not forced and not soon then
+				if CONFIG.LegitEggGoRich and not forced and not rich then
+					LegitEgg.status = string.format("Farming, waiting for coins for %d eggs", tonumber(CONFIG.LegitEggMinEggs) or 20)
+					return
+				end
+				if waitLeft > 0 and not forced and not soon and not rich then
 					LegitEgg.status = string.format("Farming, next trip in %d:%02d", math.floor(waitLeft / 60), math.ceil(waitLeft) % 60)
 					return
 				end
 				local hold = AutoFarm.GetFarmBoostHold()
-				if hold > 0 and not forced and not soon then
+				if hold > 0 and not forced and not soon and not rich then
 					LegitEgg.status = string.format("Farming, potion ends in %d:%02d", math.floor(hold / 60), math.ceil(hold) % 60)
 					return
 				end
@@ -3533,7 +3559,7 @@ do
 				end
 				local e = walk.epoch
 				LegitEgg.now, LegitEgg.soon = false, false
-				LegitEgg.untilBroke, LegitEgg.tripping = forced, true
+				LegitEgg.untilBroke, LegitEgg.tripping = forced or rich, true
 				local okTrip, res, returned = pcall(runTrip, tok)
 				LegitEgg.untilBroke, LegitEgg.tripping = false, false
 				if not okTrip then error(res) end
@@ -3559,7 +3585,7 @@ do
 	function AutoFarm.LegitEggNow()
 		if not (LegitEgg.on and AutoFarm.Enabled and Legit.on) then return false, "Legit AutoFarm is not running yet" end
 		if LegitEgg.tripping then return false, "Already on an egg trip" end
-		AutoFarm.NewCommand() -- a new command: cancels the "you took control" pause
+		AutoFarm.NewCommand()
 		LegitEgg.now = true
 		return true
 	end
@@ -3590,6 +3616,7 @@ do
 		if on == LegitEgg.on then return end
 		LegitEgg.on = on
 		LegitEgg.token += 1
+		LegitEgg.resume = nil
 		LegitEgg.now, LegitEgg.soon, LegitEgg.tripping, LegitEgg.untilBroke = false, false, false, false
 		if on then
 			LegitEgg.opened = 0
@@ -3944,6 +3971,30 @@ do
 		end)
 	end
 
+	-- delay in seconds: GUI slider (random = 0..value), CONFIG ranges without the GUI
+	local function gingerDelay(name)
+		if _G.GingerDelayCfg then
+			local value, random = _G.GingerDelayCfg(name)
+			value = tonumber(value)
+			if value then return random and math.random() * value or value end
+		end
+		if name == "Loot" then return tonumber(CONFIG.GingerLootWait) or 1.5 end
+		local range = CONFIG["Ginger" .. name .. "Pause"]
+		if name == "Stay" then range = { CONFIG.GingerLingerMin, CONFIG.GingerLingerMax } end
+		return range[1] + math.random() * math.max(0, range[2] - range[1])
+	end
+
+	-- test: _G.GingerDelaysTest() rolls every delay once
+	_G.GingerDelaysTest = function()
+		local parts = {}
+		for _, name in ipairs({ "Arrive", "Walk", "Loot", "Stay", "Leave", "Back", "Resume" }) do
+			parts[#parts + 1] = string.format("%s %.1f", name, gingerDelay(name))
+		end
+		local info = table.concat(parts, ", ")
+		notify(info)
+		return info
+	end
+
 	local function gingerTrip(area, tok)
 		Ginger.busy = true
 		_G.GingerBusy = true
@@ -3951,6 +4002,10 @@ do
 		while _G.RankTripBusy and os.clock() - t0 < 60 do task.wait(0.3) end
 		_G.RankTripBusy = true
 
+		-- remember the activity before NewCommand cancels it; the egg manager resumes it after the chest
+		if LegitEgg.on and AutoFarm.Enabled and Legit.on and _G.GingerMode and _G.GingerMode() == "legit" then
+			LegitEgg.resume = LegitEgg.resume or (LegitEgg.tripping and "egg" or "farm")
+		end
 		AutoFarm.NewCommand()
 		local function alive()
 			return Ginger.on and Ginger.token == tok
@@ -3969,8 +4024,7 @@ do
 
 		local function pause(name, label, active)
 			if mode ~= "legit" or (_G.GingerHopOn and _G.GingerHopOn()) then return end
-			local range = CONFIG["Ginger" .. name .. "Pause"]
-			local sec = range[1] + math.random() * math.max(0, range[2] - range[1])
+			local sec = gingerDelay(name)
 			_G.GingerPauses[name] = math.floor(sec * 10 + 0.5) / 10
 			local untilT = os.clock() + sec
 			while active() and os.clock() < untilT do
@@ -4013,14 +4067,15 @@ do
 				pause("Arrive", "Arrived", alive)
 				paused = true
 				local w0 = os.clock()
+				local searchTime = tonumber(_G.GingerSearchTime and _G.GingerSearchTime()) or 20
 				local spot = nil
-				while alive() and not chest and os.clock() - w0 < 20 do
+				while alive() and not chest and os.clock() - w0 < searchTime do
 					chest = findGinger()
 					if not chest then
 						if mode == "legit" then
 							roamed = true
 							local function waiting()
-								return alive() and not findGinger() and os.clock() - w0 < 20
+								return alive() and not findGinger() and os.clock() - w0 < searchTime
 							end
 							if not ROAM.tour(area, waiting) then
 								spot = roam(spot, waiting)
@@ -4102,24 +4157,19 @@ do
 				if alive() then
 					Ginger.done[chest] = true
 					local hopping = _G.GingerHopOn and _G.GingerHopOn()
-					local lootWait = not hopping and (tonumber(CONFIG.GingerLootWait) or 1.5) or 0
+					local lootWait = not hopping and gingerDelay("Loot") or 0
 					if lootWait > 0 then task.wait(lootWait) end
 
 					-- stay near the chest for a random time, a new chest ends the wait
 					if mode == "legit" and not hopping and done then
 						lingered = true
-						local stay = tonumber(_G.GingerLinger)
-						if not stay then
-							local low = tonumber(CONFIG.GingerLingerMin) or 2
-							local high = math.max(low, tonumber(CONFIG.GingerLingerMax) or 9)
-							stay = math.random() < (tonumber(CONFIG.GingerQuickLeave) or 0.2) and 0 or low + math.random() * (high - low)
-						end
+						local stay = tonumber(_G.GingerLinger) or gingerDelay("Stay")
 						_G.GingerLastLinger = stay
 						if stay > 0 then
 							if onHover() and math.random() < 0.5 then setHover(false) end
 							local untilT = os.clock() + stay
 							-- a new chest ends the wait, but not before the minimum stay
-							local minT = os.clock() + math.min(stay, tonumber(CONFIG.GingerLingerMin) or 2)
+							local minT = os.clock() + math.min(stay, 2)
 							while alive() and os.clock() < untilT and (not Ginger.pending or os.clock() < minT) do
 								Ginger.status = string.format("Staying at the chest, %d s", math.ceil(untilT - os.clock()))
 								fidget()
@@ -4136,7 +4186,7 @@ do
 		local stayUnder = mode == "safe" and _G.GingerBrokenHere and _G.GingerHopOn and _G.GingerHopOn()
 		if stayUnder then
 			task.spawn(function()
-				while Ginger.on and Ginger.token == tok and _G.GingerHopOn() and not _G.GingerPaused do
+				while Ginger.on and Ginger.token == tok and _G.GingerHopOn() do
 					task.wait(0.5)
 				end
 				if not (Ginger.busy or Ginger.sweeping or AutoFarm.Enabled) then pcall(AutoFarm.SafeStop) end
@@ -4145,10 +4195,13 @@ do
 			pcall(AutoFarm.SafeStop, mode == "safe")
 		end
 
-		if moved and home and home.area and not _G.GingerBrokenHere and env.__PetToolsRun == RUN_ID then
+		local resume = mode == "legit" and LegitEgg.on and LegitEgg.resume
+		if resume and moved and not _G.GingerBrokenHere then pause("Leave", "Leaving", alive) end
+
+		if not resume and moved and home and home.area and not _G.GingerBrokenHere and env.__PetToolsRun == RUN_ID then
 			Ginger.status = "Returning to " .. home.area
 			local function yes() return env.__PetToolsRun == RUN_ID end
-			if not lingered then pause("Leave", "Leaving", alive) end
+			pause("Leave", "Leaving", alive)
 			Ginger.status = "Returning to " .. home.area
 			local back, why = false, nil
 			local function homeCF()
@@ -4187,6 +4240,22 @@ do
 		_G.RankTripBusy = false
 		_G.GingerBusy = false
 		Ginger.busy = false
+	end
+
+	-- test: _G.GingerTripTest("Area name") runs a chest trip without a chest (about 20 sec), then the activity must resume
+	_G.GingerTripTest = function(area)
+		if not Ginger.on or Ginger.busy or Ginger.sweeping then return "turn on Gingerbread Farm and wait until it is idle" end
+		if not Library.Directory.Areas[area] then return "unknown area: " .. tostring(area) end
+		task.spawn(gingerTrip, area, Ginger.token)
+		return "started"
+	end
+
+	-- test: _G.SmartState()
+	_G.SmartState = function()
+		local info = string.format("trip %s, resume %s, go rich %s, status: %s", tostring(LegitEgg.tripping == true),
+			tostring(LegitEgg.resume), tostring(CONFIG.LegitEggGoRich), tostring(LegitEgg.status))
+		notify(info)
+		return info
 	end
 
 	-- Server Hop: visits every teleport world (not cannon worlds, chests do not spawn there) and looks for a chest.
@@ -4454,10 +4523,10 @@ do
 						local delay = not (_G.GingerHopOn and _G.GingerHopOn())
 							and tonumber(_G.GingerReactDelay and _G.GingerReactDelay()) or 0
 						if delay > 0 and not Ginger.reactAt then
-							-- random delay: 30%..100% of the slider, otherwise the slider plus up to 20%
-							local wait = delay * (1 + math.random() * 0.2)
+							-- random delay: 0..slider, otherwise exactly the slider
+							local wait = delay
 							if _G.GingerRandomDelay and _G.GingerRandomDelay() then
-								wait = delay * (0.3 + math.random() * 0.7)
+								wait = delay * math.random()
 							end
 							_G.GingerLastDelay = wait
 							Ginger.reactAt = os.clock() + wait
