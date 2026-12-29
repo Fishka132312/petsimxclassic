@@ -74,8 +74,6 @@ local CONFIG = {
 	RejectMoveDist = 25,
 
 	-- SAFE FARM: hides the player under the selected location (like Safe Teleport at eggs) inside a closed box
-	GingerDepth = 30, -- Safe Teleport: depth under the location while waiting for the chest
-	GingerFightDepth = 12, -- Safe Teleport: depth under the floor while breaking (smaller = higher)
 	GingerLootWait = 1.5, -- seconds to wait for loot before returning
 	GingerLingerMin = 2, -- Legit without Server Hop: random stay at the broken chest before returning (sec)
 	GingerLingerMax = 9,
@@ -85,7 +83,6 @@ local CONFIG = {
 	GingerLeavePause = { 2, 5 },    -- before teleporting back, if there was no stay at the chest
 	GingerBackPause = { 2, 5 },     -- after teleporting back, before walking
 	GingerResumePause = { 1, 3 },   -- after walking back, before other automation resumes
-	GingerRemoteAfter = 30, -- Legit: sec without any pet sent by the game before a remote join (0 = never)
 	SafeDepth  = 30, -- how many studs below the coins to hide (no farming at this depth -> lower it, e.g. 8)
 	SafeSize   = 16, -- inner box size (X and Z)
 	SafeHeight = 12, -- box height
@@ -2172,6 +2169,11 @@ do
 
 	local legitWalk
 
+	-- chest trips are always legit, whatever the General tab says
+	local function legitTravel()
+		return _G.GingerBusy == true or (_G.GingerMode ~= nil and _G.GingerMode() == "legit")
+	end
+
 	local function goByCannon(world, alive)
 		local WC = Library.WorldCmds
 		local function arrived() return WC.Get() == world and not Library.Variables.UsingCannon end
@@ -2199,7 +2201,7 @@ do
 			local _, root = charParts()
 			if not root then return false, "character not ready" end
 			-- legit mode: use the game teleporter to the area closest to the cannon, then walk
-			if _G.GingerMode and _G.GingerMode() == "legit" and (root.Position - cannon.Position).Magnitude > 80 then
+			if legitTravel() and (root.Position - cannon.Position).Magnitude > 80 then
 				local best, bestD = nil, (root.Position - cannon.Position).Magnitude
 				for name, a in pairs(Library.Directory.Areas) do
 					local pad = a.world == "Spawn" and areaUsable(name) and padOf(name)
@@ -2216,18 +2218,18 @@ do
 				end
 			end
 			local walked = false
-			if _G.GingerMode and _G.GingerMode() == "legit" then
+			if legitTravel() then
 				walked = legitWalk(cannon.Position, function() return alive() and not Library.Variables.UsingCannon end)
 					or Library.Variables.UsingCannon
 			end
 			-- legit mode never pivots: retry the walk on the next attempt
-			if not walked and not arrived() and _G.GingerMode and _G.GingerMode() == "legit"
+			if not walked and not arrived() and legitTravel()
 				and (root.Position - cannon.Position).Magnitude > 25 then
 				lastErr = "could not walk to the cannon"
 				task.wait(1)
 				continue
 			end
-			if not walked and not arrived() and not (_G.GingerMode and _G.GingerMode() == "legit") then
+			if not walked and not arrived() and not legitTravel() then
 				root.Parent:PivotTo(cannon.CFrame + Vector3.new(0, cannon.Size.Y / 2 + 3, 0))
 				root.AssemblyLinearVelocity = Vector3.zero
 			end
@@ -2489,7 +2491,7 @@ do
 
 	-- true during a legit Gingerbread trip without Server Hop: walking gets curvier paths
 	_G.GingerHuman = function()
-		return _G.GingerBusy == true and not _G.GingerSweeping and _G.GingerMode ~= nil and _G.GingerMode() == "legit"
+		return _G.GingerBusy == true and not _G.GingerSweeping
 			and not (_G.GingerHopOn and _G.GingerHopOn())
 	end
 
@@ -3754,25 +3756,20 @@ do
 		return on
 	end
 
-	-- Safe / no teleport: remote join + remote hits, same as fast AutoFarm.
-	-- Legit: one "Group Select Coin" sends every pet at once (_G.GingerGroupSend = false: one by one); remotes as last fallback.
+	-- One "Group Select Coin" sends every pet at once (_G.GingerGroupSend = false: one by one). No remote join or hits.
 	-- Game logic: a single select takes a free pet (or one from another coin), and if all pets
 	-- are already on this coin it recalls them, so never click more times than there are pets.
-	local function breakGinger(coin, alive, legit)
+	local function breakGinger(coin, alive)
 		local id = coinId(coin)
 		local startWorld = Library.WorldCmds.Get()
-		local joined, lastJoin = {}, 0
-		local clicks, clickAt, joinedByRemote = 0, 0, 0
+		local joined = {}
+		local clicks, clickAt = 0, 0
 		local startAt = os.clock()
 		local lastHp, lastProgress = coin:GetAttribute("Health"), startAt
-		local remote = not legit
-		-- Legit: a remote "Join Coin" is invisible to the game (pets stay behind the player and cannot be sent by hand),
-		-- so pets are sent through the game and the server list is only used to check the result
-		local getCoins, leave, onServer, readyAt = nil, nil, 0, nil
-		if legit then
-			getCoins = findRemote(Library.Network.Invoke, "_remoteFunction", "RemoteFunction", "Get Coins")
-			leave = findRemote(Library.Network.Invoke, "_remoteFunction", "RemoteFunction", "Leave Coin")
-		end
+		-- the server list is only used to check that the pets really arrived
+		local getCoins = findRemote(Library.Network.Invoke, "_remoteFunction", "RemoteFunction", "Get Coins")
+		local leave = findRemote(Library.Network.Invoke, "_remoteFunction", "RemoteFunction", "Leave Coin")
+		local onServer = 0
 		Ginger.target, Ginger.joined = id, joined
 		-- a removed coin fades out before it is destroyed: the fade already means "broken"
 		local model, alpha, faded = nil, 0, false
@@ -3794,104 +3791,59 @@ do
 			if now - lastProgress > 90 then break end
 
 			local pets = GetEquippedPets()
-			local missing = {}
-			for _, p in ipairs(pets) do
-				if not joined[p.id] then missing[#missing + 1] = p.id end
-			end
-			Ginger.status = string.format("Breaking: %d/%d pets, HP %s", legit and not remote and onServer or #pets - #missing, #pets, tostring(hp))
+			Ginger.status = string.format("Breaking: %d/%d pets, HP %s", onServer, #pets, tostring(hp))
 
-			if legit and not remote then
-				local pos, origin = getPos(coin), getRootPos()
-				local near = pos ~= nil and origin ~= nil and (pos - origin).Magnitude <= baseRadius()
-				local ready = near and (coinUsable(coin) or now - startAt > 4) and not Library.Variables.Teleporting
-				if not ready then
-					lastProgress = now
-				elseif now >= clickAt then
-					readyAt = readyAt or now
-					if _G.GingerDesyncTest and remotesReady() then
-						_G.GingerDesyncTest = false
-						netJoin(id, missing)
+			local pos, origin = getPos(coin), getRootPos()
+			local near = pos ~= nil and origin ~= nil and (pos - origin).Magnitude <= baseRadius()
+			local ready = near and (coinUsable(coin) or now - startAt > 4) and not Library.Variables.Teleporting
+			if not ready then
+				lastProgress = now
+			elseif now >= clickAt then
+				local on = serverPets(getCoins, id, pets)
+				local confirmed = (Legit.sel[id] or 0) >= startAt
+				onServer = on and #on or (confirmed and #pets or 0)
+				if confirmed and onServer >= #pets then
+					clicks = #pets
+					Ginger.sentAt = Ginger.sentAt or os.clock()
+					clickAt = os.clock() + 2
+				else
+					-- the server has the pets but the game never showed them: take them off and send again
+					if not confirmed and on and #on > 0 and leave then
+						timed(3, leave.InvokeServer, leave, id, on)
+						task.wait(0.2)
 					end
-					local on = serverPets(getCoins, id, pets)
-					local confirmed = (Legit.sel[id] or 0) >= startAt
-					onServer = on and #on or (confirmed and #pets or 0)
-					if confirmed and onServer >= #pets then
-						clicks = #pets
-						Ginger.sentAt = Ginger.sentAt or os.clock()
-						clickAt = os.clock() + 2
+					local t0 = os.clock()
+					Legit.requested[id] = t0
+					if _G.GingerGroupSend ~= false then
+						pcall(Library.Signal.Fire, "Group Select Coin", coin)
 					else
-						-- the server has the pets but the game never showed them: take them off and send again
-						if not confirmed and on and #on > 0 and leave then
-							timed(3, leave.InvokeServer, leave, id, on)
-							task.wait(0.2)
-						end
-						local t0 = os.clock()
-						Legit.requested[id] = t0
-						if _G.GingerGroupSend ~= false then
-							pcall(Library.Signal.Fire, "Group Select Coin", coin)
-						else
-							legitSelect(coin)
-						end
-						while alive() and coin.Parent and (Legit.sel[id] or 0) < t0 and os.clock() - t0 < 1.5 do
-							task.wait(0.03)
-						end
-						local sent = (Legit.sel[id] or 0) >= t0
-						if sent then
-							Ginger.sentAt = Ginger.sentAt or os.clock()
-							clicks = math.max(clicks, 1)
-							lastProgress = os.clock()
-						end
-						clickAt = os.clock() + ((sent and _G.GingerGroupSend == false) and 0.05 or 1)
+						legitSelect(coin)
 					end
-				end
-				local stalled = os.clock() - lastProgress > math.max(3, tonumber(CONFIG.LegitFallback) or 0)
-				if stalled and clicks > 0 and remotesReady() then
-					for _, p in ipairs(pets) do netHit(id, p.id) end
-				end
-				-- last resort for AFK: the game did not send a single pet for a long time
-				local after = tonumber(CONFIG.GingerRemoteAfter) or 0
-				remote = after > 0 and clicks == 0 and onServer == 0 and readyAt ~= nil and os.clock() - readyAt > after
-			end
-
-			if remote and remotesReady() then
-				if #missing > 0 and now - lastJoin > 0.5 then
-					lastJoin = now
-					local ok, res = netJoin(id, missing)
-					if ok and type(res) == "table" then
-						local accepted, any = {}, false
-						for _, petId in ipairs(missing) do
-							if res[petId] == true then accepted[#accepted + 1] = petId end
-						end
-						for _, v in pairs(res) do
-							if v == true then any = true break end
-						end
-						if #accepted == 0 and any then accepted = missing end
-						for _, petId in ipairs(accepted) do
-							joined[petId] = true
-							joinedByRemote += 1
-						end
+					while alive() and coin.Parent and (Legit.sel[id] or 0) < t0 and os.clock() - t0 < 1.5 do
+						task.wait(0.03)
 					end
-				end
-				local reps = legit and 1 or math.max(1, math.floor(tonumber(CONFIG.HitsPerPet) or 1))
-				for _ = 1, reps do
-					for petId in pairs(joined) do netHit(id, petId) end
+					local sent = (Legit.sel[id] or 0) >= t0
+					if sent then
+						Ginger.sentAt = Ginger.sentAt or os.clock()
+						clicks = math.max(clicks, 1)
+						lastProgress = os.clock()
+					end
+					clickAt = os.clock() + ((sent and _G.GingerGroupSend == false) and 0.05 or 1)
 				end
 			end
 
-			_G.GingerPetsInfo = string.format("mode %s, pets on server %d/%d, shown by game %s, joined by remote %d, HP %s",
-				legit and "legit" or "fast", onServer, #pets, tostring((Legit.sel[id] or 0) >= startAt), joinedByRemote,
-				tostring(coin:GetAttribute("Health")))
+			_G.GingerPetsInfo = string.format("pets on server %d/%d, shown by game %s, HP %s",
+				onServer, #pets, tostring((Legit.sel[id] or 0) >= startAt), tostring(coin:GetAttribute("Health")))
 			task.wait(math.max(0.01, tonumber(CONFIG.HitInterval) or 0.1))
 		end
 
 		local hp = coin:GetAttribute("Health")
 		local gone = faded or not coin.Parent or (hp ~= nil and hp <= 0)
 		Ginger.target = nil
-		return gone and (next(joined) ~= nil or clicks > 0 or onServer > 0) and Library.WorldCmds.Get() == startWorld
+		return gone and (clicks > 0 or onServer > 0) and Library.WorldCmds.Get() == startWorld
 	end
 
 	-- test: how the pets were sent to the last chest + last error
-	-- test of the stuck pets fix: _G.GingerDesyncTest = true (the next legit chest gets a remote join first)
 	_G.GingerPetsTest = function()
 		local info = _G.GingerPetsInfo or "no chest yet"
 		if _G.GingerError then info = info .. " | error: " .. _G.GingerError end
@@ -3924,51 +3876,6 @@ do
 		root.Parent:PivotTo(cf)
 		root.AssemblyLinearVelocity = Vector3.zero
 		return true
-	end
-
-	local function hideUnder(pos, loc, depth)
-		-- Safe Teleport may be turned off in the middle of a trip
-		if _G.GingerMode and _G.GingerMode() ~= "safe" then return end
-		local anchor = pos + Vector3.new(0, 3, 0)
-		local eggTP = _G.EggTools and _G.EggTools.SafeTP
-		if eggTP then eggTP.release() end
-		local first = not Safe.Enabled
-		if first then
-			Safe.Enabled = true
-			Safe.Gen += 1
-		end
-		Safe.Anchor, Safe.Loc = anchor, loc
-		safeGoTo(anchor, depth or CONFIG.GingerDepth)
-		if first then
-			table.insert(Safe.Conns, RunService.Stepped:Connect(safeNoclip))
-			table.insert(Safe.Conns, RunService.Heartbeat:Connect(function() pcall(safeHold) end))
-		end
-	end
-
-	-- Depth is measured from the floor: chest parts are unreliable while it is still spawning.
-	local function hideUnderChest(coin)
-		local pos, loc = getPos(coin), coinLocation(coin)
-		local pad = padOf(loc)
-		local floorY = pad and pad.Position.Y
-		if not floorY then
-			local params = RaycastParams.new()
-			params.FilterType = Enum.RaycastFilterType.Exclude
-			params.FilterDescendantsInstances = { LocalPlayer.Character, CoinsFolder, PetsFolder }
-			local hit = Workspace:Raycast(pos + Vector3.new(0, 5, 0), Vector3.new(0, -80, 0), params)
-			floorY = hit and hit.Position.Y or pos.Y - 10
-		end
-		hideUnder(Vector3.new(pos.X, math.min(floorY, pos.Y), pos.Z), loc, CONFIG.GingerFightDepth)
-	end
-
-	local function sinkOnArrival(area, sink)
-		return RunService.Heartbeat:Connect(function()
-			pcall(function()
-				local pad, root = padOf(area), getRoot()
-				if not (pad and root) then return end
-				local d = root.Position - pad.Position
-				if d.Y > -6 and Vector3.new(d.X, 0, d.Z).Magnitude < 30 then sink(pad) end
-			end)
-		end)
 	end
 
 	-- delay in seconds: GUI slider (random = 0..value), CONFIG ranges without the GUI
@@ -4016,14 +3923,13 @@ do
 		local prevPause = _G.EggPlainPause
 		_G.EggPlainPause = true
 
-		local home, moved, hideBack = nil, false, false
+		local home, moved = nil, false
 		local roamed = false
-		local mode = _G.GingerMode and _G.GingerMode() or "plain"
-		local paused, lingered = false, false
+		local paused = false
 		_G.GingerPauses = {}
 
 		local function pause(name, label, active)
-			if mode ~= "legit" or (_G.GingerHopOn and _G.GingerHopOn()) then return end
+			if _G.GingerHopOn and _G.GingerHopOn() then return end
 			local sec = gingerDelay(name)
 			_G.GingerPauses[name] = math.floor(sec * 10 + 0.5) / 10
 			local untilT = os.clock() + sec
@@ -4044,26 +3950,26 @@ do
 			elseif eggs and eggs.SafeTP and eggs.SafeTP.standing(root.Position) then
 				cf, under = cf + Vector3.new(0, eggs.SafeTP.DEPTH, 0), true
 			end
-			hideBack = mode == "safe" and (under or AutoFarm.Enabled or (eggs and eggs.AutoOpen.Enabled) or false)
 			local world = Library.WorldCmds.Get()
 			home = { world = world, area = nearestPadArea() or firstArea(world) or cannonArea(world), cf = cf }
 
 			if not (hopFast() and _G.GingerHopOn and _G.GingerHopOn()) then task.wait(0.2) end
-			pcall(AutoFarm.SafeStop, mode == "safe")
+			pcall(AutoFarm.SafeStop)
 			AutoFarm.Stop()
+			-- started from a Safe Teleport box: get back above the floor once, walking is impossible from there
+			if under then
+				if eggs and eggs.SafeTP then eggs.SafeTP.release() end
+				placeAt(cf)
+			end
 
 			local chest = findGinger()
 			if not chest then
 				if not area then return end
 				Ginger.status = "Teleporting to " .. area
 				moved = true
-				local conn = mode == "safe" and sinkOnArrival(area, function(pad) hideUnder(pad.Position, area) end)
 				local okT, tpOk, why = pcall(teleportToArea, area, alive)
-				if conn then conn:Disconnect() end
 				if not okT then error(tpOk) end
 				if not tpOk then return end
-				local pad = mode == "safe" and not findGinger() and padOf(area)
-				if pad then hideUnder(pad.Position, area) end
 				pause("Arrive", "Arrived", alive)
 				paused = true
 				local w0 = os.clock()
@@ -4072,18 +3978,14 @@ do
 				while alive() and not chest and os.clock() - w0 < searchTime do
 					chest = findGinger()
 					if not chest then
-						if mode == "legit" then
-							roamed = true
-							local function waiting()
-								return alive() and not findGinger() and os.clock() - w0 < searchTime
-							end
-							if not ROAM.tour(area, waiting) then
-								spot = roam(spot, waiting)
-							end
-							task.wait(0.1)
-						else
-							task.wait(hopQuick() and 0.05 or 0.5)
+						roamed = true
+						local function waiting()
+							return alive() and not findGinger() and os.clock() - w0 < searchTime
 						end
+						if not ROAM.tour(area, waiting) then
+							spot = roam(spot, waiting)
+						end
+						task.wait(0.1)
 					end
 				end
 			end
@@ -4095,7 +3997,7 @@ do
 				local coinArea = coinLocation(chest)
 				local done, broke = false, false
 				local function attack()
-					local okB, res = pcall(breakGinger, chest, alive, mode == "legit")
+					local okB, res = pcall(breakGinger, chest, alive)
 					broke, done = okB and res == true, true
 					_G.GingerError = not okB and tostring(res) or nil
 					-- one chest per server: the GUI hops as soon as this flag is set, without finishing the walk
@@ -4109,50 +4011,37 @@ do
 				local function walking()
 					return alive() and not done
 				end
-				if mode == "legit" then
-					local far = not roamed and r ~= nil and (r.Position - pos).Magnitude > 80
-					local hopping = _G.GingerHopOn and _G.GingerHopOn()
-					-- without Server Hop a far chest: teleport first, then send the pets
-					-- (pets sent from far away stay behind and only the remote hits work)
-					if far and not hopping then
-						Ginger.status = "Teleporting to " .. tostring(coinArea)
-						teleportToArea(coinArea, walking)
-						paused = false
-					end
-					if not paused then pause("Arrive", "Arrived", walking) end
-					-- send the pets, the character walks at the same time (after a pause without Server Hop)
-					Ginger.sentAt = nil
-					task.spawn(attack)
-					if not hopping then
-						-- pets are sent only near the chest, so do not wait forever
-						local s0 = os.clock()
-						while walking() and not Ginger.sentAt and os.clock() - s0 < 6 do task.wait(0.1) end
-						if Ginger.sentAt then pause("Walk", "Pets sent", walking) end
-					end
-					if far and hopping then
-						teleportToArea(coinArea, walking)
-					end
-					local radius = ROAM.chestRadius(chest)
-					if walking() then
-						walkTo(ROAM.chestSpot(pos, radius), 6, 40, walking)
-					end
-					local state = {}
-					while alive() and not done do
-						local _, cur = charParts()
-						if cur and flat(cur.Position, pos) < radius + 30 then
-							ROAM.perform(state, pos, radius, walking)
-						else
-							fidget()
-						end
-						task.wait(0.1)
-					end
-				else
-					if mode == "safe" then
-						hideUnderChest(chest)
+				local far = not roamed and r ~= nil and (r.Position - pos).Magnitude > 80
+				local hopping = _G.GingerHopOn and _G.GingerHopOn()
+				-- far chest: game teleporter first, pets are sent only near the chest
+				if far then
+					Ginger.status = "Teleporting to " .. tostring(coinArea)
+					teleportToArea(coinArea, walking)
+					paused = false
+				end
+				if not paused then pause("Arrive", "Arrived", walking) end
+				-- send the pets, the character walks at the same time (after a pause without Server Hop)
+				Ginger.sentAt = nil
+				task.spawn(attack)
+				if not hopping then
+					-- pets are sent only near the chest, so do not wait forever
+					local s0 = os.clock()
+					while walking() and not Ginger.sentAt and os.clock() - s0 < 6 do task.wait(0.1) end
+					if Ginger.sentAt then pause("Walk", "Pets sent", walking) end
+				end
+				local radius = ROAM.chestRadius(chest)
+				if walking() then
+					walkTo(ROAM.chestSpot(pos, radius), 6, 40, walking)
+				end
+				local state = {}
+				while alive() and not done do
+					local _, cur = charParts()
+					if cur and flat(cur.Position, pos) < radius + 30 then
+						ROAM.perform(state, pos, radius, walking)
 					else
-						placeAt(CFrame.new(standPoint({ Position = pos })))
+						fidget()
 					end
-					attack()
+					task.wait(0.1)
 				end
 				if alive() then
 					Ginger.done[chest] = true
@@ -4161,8 +4050,7 @@ do
 					if lootWait > 0 then task.wait(lootWait) end
 
 					-- stay near the chest for a random time, a new chest ends the wait
-					if mode == "legit" and not hopping and done then
-						lingered = true
+					if not hopping and done then
 						local stay = tonumber(_G.GingerLinger) or gingerDelay("Stay")
 						_G.GingerLastLinger = stay
 						if stay > 0 then
@@ -4182,20 +4070,9 @@ do
 		end)
 		Ginger.target = nil
 		if onHover() and not (_G.GingerBrokenHere and hopFast()) then pcall(setHover, false) end
-		-- Safe Teleport + server hop: stay hidden until the hop instead of surfacing
-		local stayUnder = mode == "safe" and _G.GingerBrokenHere and _G.GingerHopOn and _G.GingerHopOn()
-		if stayUnder then
-			task.spawn(function()
-				while Ginger.on and Ginger.token == tok and _G.GingerHopOn() do
-					task.wait(0.5)
-				end
-				if not (Ginger.busy or Ginger.sweeping or AutoFarm.Enabled) then pcall(AutoFarm.SafeStop) end
-			end)
-		else
-			pcall(AutoFarm.SafeStop, mode == "safe")
-		end
+		pcall(AutoFarm.SafeStop)
 
-		local resume = mode == "legit" and LegitEgg.on and LegitEgg.resume
+		local resume = LegitEgg.on and LegitEgg.resume
 		if resume and moved and not _G.GingerBrokenHere then pause("Leave", "Leaving", alive) end
 
 		if not resume and moved and home and home.area and not _G.GingerBrokenHere and env.__PetToolsRun == RUN_ID then
@@ -4204,20 +4081,13 @@ do
 			pause("Leave", "Leaving", alive)
 			Ginger.status = "Returning to " .. home.area
 			local back, why = false, nil
-			local function homeCF()
-				local eggs = _G.EggTools
-				if hideBack and _G.GingerMode() == "safe" and eggs and eggs.SafeTP then return eggs.SafeTP.dest(home.cf) end
-				return home.cf
-			end
-			local conn = hideBack and sinkOnArrival(home.area, function() placeAt(homeCF()) end)
 			for _ = 1, 2 do
 				local okT, r, w = pcall(teleportToArea, home.area, yes)
 				back, why = okT and r == true, w or r
 				if back then break end
 				task.wait(1)
 			end
-			if conn then conn:Disconnect() end
-			if back and mode == "legit" then
+			if back then
 				pause("Back", "Back", alive)
 				AutoFarm.NewCommand() -- the cannon flight must not count as manual movement
 				local shift = Vector3.zero
@@ -4228,10 +4098,6 @@ do
 				end
 				walkTo(home.cf.Position + shift, 10, 120, yes)
 				pause("Resume", "Resuming", alive)
-			elseif back then
-				placeAt(homeCF())
-				task.wait(0.3)
-				placeAt(homeCF())
 			end
 		end
 
@@ -4285,11 +4151,10 @@ do
 		_G.GingerBusy, _G.RankTripBusy = true, true
 		local prevPause = _G.EggPlainPause
 		_G.EggPlainPause = true
-		local mode = _G.GingerMode and _G.GingerMode() or "plain"
 
 		local ok = pcall(function()
 			AutoFarm.NewCommand()
-			pcall(AutoFarm.SafeStop, mode == "safe")
+			pcall(AutoFarm.SafeStop)
 			AutoFarm.Stop()
 
 			local c0 = os.clock()
@@ -4319,11 +4184,9 @@ do
 
 			local function teleport(area)
 				for _ = 1, 2 do
-					pcall(AutoFarm.SafeStop, mode == "safe")
+					pcall(AutoFarm.SafeStop)
 					AutoFarm.NewCommand()
-					local conn = mode == "safe" and sinkOnArrival(area, function(pad) hideUnder(pad.Position, area) end)
 					local okT, res = pcall(teleportToArea, area, alive)
-					if conn then conn:Disconnect() end
 					if okT and res == true then return true end
 					if not alive() or found() then break end
 					task.wait(0.5)
@@ -4454,7 +4317,7 @@ do
 		end)
 
 		if onHover() then pcall(setHover, false) end
-		pcall(AutoFarm.SafeStop, mode == "safe")
+		pcall(AutoFarm.SafeStop)
 		PetController.Reset()
 		_G.EggPlainPause = prevPause
 		_G.GingerBusy, _G.RankTripBusy = false, false

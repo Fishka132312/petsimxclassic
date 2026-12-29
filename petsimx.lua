@@ -583,7 +583,7 @@ do
 		Name = "Gingerbread Chest",
 		Text = "Legit teleport to the chest, pets break it, then you go back."
 	})
-	-- teleport mode from the General tab, read by AutoFarm.lua when a trip starts
+	-- teleport mode from the General tab, read by AutoFarm.lua (chest trips are always legit)
 	_G.GingerMode = function()
 		if Library.Flags["LegitTeleport"] then return "legit" end
 		if Library.Flags["SafeTeleport"] then return "safe" end
@@ -605,7 +605,7 @@ do
 
 	local gingerToggle = section:Toggle({
 		Name = "Gingerbread Farm",
-		Tooltip = "Goes to every spawned Gingerbread Chest and back. General tab: Legit Teleport = walk and send pets like a player; Safe Teleport = hide under the chest; both off = teleport straight to it",
+		Tooltip = "Goes to every spawned Gingerbread Chest and back. Always legit: game teleporter between worlds, then walking, pets are sent like a player. The General tab teleport modes do not change this",
 		Flag = "GingerFarm",
 		Default = false,
 		Callback = function(Value)
@@ -619,28 +619,6 @@ do
 			af.SetGinger(Value)
 		end
 	})
-	section:Slider({
-		Name = "Reaction delay",
-		Tooltip = "How many seconds to wait after a chest spawns before going to it. 0 = go at once. Not used with Server Hop",
-		Flag = "GingerReactDelay",
-		Min = 0,
-		Max = 60,
-		Default = 0,
-		Decimals = 1,
-		Suffix = " s"
-	})
-	_G.GingerReactDelay = function()
-		return Library.Flags["GingerReactDelay"]
-	end
-	section:Toggle({
-		Name = "Random: reaction delay",
-		Tooltip = "Every chest gets a random delay from 0 to Reaction delay (15 s = 0..15 s)",
-		Flag = "GingerRandomDelay",
-		Default = false
-	})
-	_G.GingerRandomDelay = function()
-		return Library.Flags["GingerRandomDelay"] == true
-	end
 	local maxPlayers = math.max(3, game:GetService("Players").MaxPlayers)
 	section:Slider({
 		Name = "Player limit",
@@ -665,7 +643,29 @@ do
 	})
 	local hopSection = NoEventPage:Section({ Name = "Server Hop", Side = 1, Icon = "https://files.catbox.moe/omancx.png" })
 	local delaySection = NoEventPage:Section({ Name = "Chest Delays", Side = 1, Icon = "https://files.catbox.moe/61a2kb.png" })
-	delaySection:Paragraph({ Name = "Delays", Text = "Legit Teleport without Server Hop. Random = from 0 to the slider value." })
+	delaySection:Paragraph({ Name = "Delays", Text = "Random = from 0 to the slider value. With Server Hop these delays are not used." })
+	delaySection:Slider({
+		Name = "Reaction delay",
+		Tooltip = "How many seconds to wait after a chest spawns before going to it. 0 = go at once. Not used with Server Hop",
+		Flag = "GingerReactDelay",
+		Min = 0,
+		Max = 60,
+		Default = 0,
+		Decimals = 1,
+		Suffix = " s"
+	})
+	_G.GingerReactDelay = function()
+		return Library.Flags["GingerReactDelay"]
+	end
+	delaySection:Toggle({
+		Name = "Random: reaction delay",
+		Tooltip = "Every chest gets a random delay from 0 to Reaction delay (15 s = 0..15 s)",
+		Flag = "GingerRandomDelay",
+		Default = false
+	})
+	_G.GingerRandomDelay = function()
+		return Library.Flags["GingerRandomDelay"] == true
+	end
 	for _, d in ipairs({
 		{ "Arrive", "After teleport", "How long to stand after arriving, before sending pets", 5 },
 		{ "Walk", "After pets are sent", "How long to stand before walking to the chest", 3 },
