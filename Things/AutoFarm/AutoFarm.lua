@@ -3912,6 +3912,25 @@ do
 		return info
 	end
 
+	-- "Don't Walk To Chest": stand where the teleport put us, step closer only while the pets do not reach
+	function Ginger.stepCloser(chest, pos, radius, state, wanted)
+		local _, root = charParts()
+		if not root then return end
+		local now, hp = os.clock(), chest:GetAttribute("Health")
+		if not state.at or hp ~= state.hp then state.hp, state.at = hp, now end
+		local dist, reach = flat(root.Position, pos), baseRadius()
+		local outOfRange = (root.Position - pos).Magnitude > reach
+		local notSent = not Ginger.sentAt and now - state.at > 3
+		local noDamage = Ginger.sentAt and hp and now - math.max(state.at, Ginger.sentAt) > 6
+		if not (outOfRange or notSent or noDamage) then return end
+		local step = math.min(12, dist - (radius + 10))
+		if step < 2 then return end
+		Ginger.status = "Stepping closer to the chest"
+		local p = root.Position + ((pos - root.Position) * Vector3.new(1, 0, 1)).Unit * step
+		walkTo(ROAM.ground(p) or p, 3, 8, wanted)
+		state.at = os.clock()
+	end
+
 	local function gingerTrip(area, tok)
 		Ginger.tpArea, Ginger.tpLog = nil, {}
 		Ginger.busy = true
@@ -3989,7 +4008,9 @@ do
 				local spot = nil
 				while alive() and not chest and os.clock() - w0 < searchTime do
 					chest = findGinger()
-					if not chest then
+					if not chest and _G.GingerNoApproach and _G.GingerNoApproach() then
+						task.wait(0.1)
+					elseif not chest then
 						roamed = true
 						local function waiting()
 							return alive() and not findGinger() and os.clock() - w0 < searchTime
@@ -4023,7 +4044,10 @@ do
 				local function walking()
 					return alive() and not done
 				end
-				local far = not roamed and r ~= nil and (r.Position - pos).Magnitude > 80
+				local stand = _G.GingerNoApproach and _G.GingerNoApproach()
+				-- standing mode: always go to the chest's location (skipped if already there)
+				local far = stand or (not roamed and r ~= nil and (r.Position - pos).Magnitude > 80)
+				if stand and onHover() then setHover(false) end
 				local hopping = _G.GingerHopOn and _G.GingerHopOn()
 				-- far chest: game teleporter first, pets are sent only near the chest
 				if far then
@@ -4035,7 +4059,7 @@ do
 				-- send the pets, the character walks at the same time (after a pause without Server Hop)
 				Ginger.sentAt = nil
 				task.spawn(attack)
-				if not hopping then
+				if not hopping and not stand then
 					-- pets are sent only near the chest, so do not wait forever
 					local s0 = os.clock()
 					while walking() and not Ginger.sentAt and os.clock() - s0 < 6 do task.wait(0.1) end
@@ -4044,14 +4068,16 @@ do
 				local radius = ROAM.chestRadius(chest)
 				local state = {}
 				chestBoard.switches = 0
-				if walking() then
+				if walking() and not stand then
 					chestBoard.stay = true -- arrive and stay on the board
 					walkTo(ROAM.chestSpot(pos, radius), 6, 40, walking)
 					chestBoard.stay = nil
 				end
 				while alive() and not done do
 					local _, cur = charParts()
-					if cur and flat(cur.Position, pos) < radius + 30 then
+					if stand then
+						Ginger.stepCloser(chest, pos, radius, state, walking)
+					elseif cur and flat(cur.Position, pos) < radius + 30 then
 						ROAM.perform(state, pos, radius, walking)
 					else
 						fidget()

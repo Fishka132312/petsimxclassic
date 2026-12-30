@@ -620,6 +620,15 @@ do
 			af.SetGinger(Value)
 		end
 	})
+	section:Toggle({
+		Name = "Don't Walk To Chest",
+		Tooltip = "Teleports to the chest's location and sends pets from there, no hoverboard. Steps a bit closer only if the pets do not reach. Works with and without Server Hop",
+		Flag = "GingerNoApproach",
+		Default = false
+	})
+	_G.GingerNoApproach = function()
+		return Library.Flags["GingerNoApproach"] and true or false
+	end
 	local hopSection = NoEventPage:Section({ Name = "Server Hop", Side = 2, Icon = "https://files.catbox.moe/omancx.png" })
 	local hopSettings = NoEventPage:Section({ Name = "Server Hop Settings", Side = 2, Icon = "https://files.catbox.moe/61a2kb.png" })
 	local delaySection = NoEventPage:Section({ Name = "Settings", Side = 1, Icon = "https://files.catbox.moe/61a2kb.png" })
@@ -1616,6 +1625,8 @@ end
 -- legit = game teleporter + legit farm, safe = hidden under the zone, fast = plain fast farm
 -- (safe + Open Eggs While Farm: the egg script hides the player itself, so the farm runs as fast)
 local function getFarmKind()
+	-- Gingerbread Server Hop is always legit: no hiding under the zone, no plain teleport
+	if Library.Flags["GingerHop"] and Library.Flags["GingerFarm"] then return "legit" end
 	local mode = getTpMode()
 	if mode == "legit" then return "legit" end
 	if mode == "safe" and not eggsWanted() then return "safe" end
@@ -1774,6 +1785,7 @@ do
 				end
 				local auto, af = et.AutoOpen, tools.AutoFarm
 				local want = wanted and mode ~= "legit" and not (Library.Flags["AutoOpenEggs"] or Library.Flags["LegitOpenEggs"]) and not _G.GingerBusy
+					and not (Library.Flags["GingerHop"] and Library.Flags["GingerFarm"])
 
 				if wanted and not owned then
 					if mode == "legit" then
@@ -1863,7 +1875,7 @@ task.spawn(function()
 				if not startFarm(kind) then return end -- locations not loaded yet: retry on the next tick
 				plainTpSig = nil
 			end
-			if getTpMode() == "plain" and not eggOwned then
+			if getTpMode() == "plain" and kind ~= "legit" and not eggOwned then
 				local sig = table.concat(selectedLocations, "|")
 				if sig ~= plainTpSig and tpToFarmZone() then plainTpSig = sig end
 			end
