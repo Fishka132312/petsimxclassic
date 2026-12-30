@@ -1638,6 +1638,7 @@ local function startFarm(kind)
 	local af = tools and tools.AutoFarm
 	if not af then return false end
 	if _G.GingerBusy then return true end -- started again by the farm guard after the chest
+	if _G.GingerJoinCheck or _G.GingerConfigReady == false then return true end -- worlds are checked first
 	local locs = normalize(Library.Flags["FarmLocations"])
 	if #locs == 0 then locs = selectedLocations end
 	if #locs == 0 then return false end
@@ -1656,6 +1657,12 @@ local function startFarm(kind)
 		af.Start(locs)
 	end
 	return true
+end
+
+-- where the check on join brings you back to
+_G.GingerFarmArea = function()
+	if not Library.Flags["PetsAutoFarm"] then return nil end
+	return normalize(Library.Flags["FarmLocations"])[1] or selectedLocations[1]
 end
 
 local function tpToFarmZone()
@@ -1784,7 +1791,7 @@ do
 					return
 				end
 				local auto, af = et.AutoOpen, tools.AutoFarm
-				local want = wanted and mode ~= "legit" and not (Library.Flags["AutoOpenEggs"] or Library.Flags["LegitOpenEggs"]) and not _G.GingerBusy
+				local want = wanted and mode ~= "legit" and not (Library.Flags["AutoOpenEggs"] or Library.Flags["LegitOpenEggs"]) and not _G.GingerBusy and not _G.GingerJoinCheck
 					and not (Library.Flags["GingerHop"] and Library.Flags["GingerFarm"])
 
 				if wanted and not owned then
@@ -1866,7 +1873,7 @@ task.spawn(function()
 	while alive() do
 		task.wait(0.25)
 		pcall(function()
-			if not Library.Flags["PetsAutoFarm"] or _G.GingerBusy then return end
+			if not Library.Flags["PetsAutoFarm"] or _G.GingerBusy or _G.GingerJoinCheck then return end
 			local tools = _G.PetTools
 			local af = tools and tools.AutoFarm
 			if not af then return end

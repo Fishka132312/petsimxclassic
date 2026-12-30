@@ -4312,8 +4312,11 @@ do
 			table.insert(worlds, 1, { world = current, areas = legitCheck and areasOf(current) or {}, here = true })
 			_G.GingerSweepWorlds = {}
 
+			local job = Ginger.join
+			if job then job.failed = false end
 			for i, w in ipairs(worlds) do
 				if not alive() or found() then return end
+				if job and job.checked[w.world] then continue end
 				Ginger.status = string.format("Checking world %s (%d/%d)", tostring(w.world), i, #worlds)
 				-- coins that existed before the teleport belong to the previous world
 				local old = {}
@@ -4361,6 +4364,13 @@ do
 						end
 					end
 				end
+				if job then
+					if arrived and not answer and alive() and not found() then
+						job.checked[w.world] = true
+					else
+						job.failed = true
+					end
+				end
 			end
 			_G.GingerSweepTime = os.clock() - started
 			if instant then
@@ -4381,6 +4391,58 @@ do
 		if Ginger.on and Ginger.token == tok and found() then return "found" end
 		if not ok or not alive() then return "stopped" end
 		return "empty"
+	end
+
+	-- Check on join (without Server Hop): every world once, every found chest is broken,
+	-- only then AutoFarm and egg opening continue
+	function Ginger.endJoin()
+		Ginger.join = nil
+		_G.GingerJoinCheck = false
+		_G.EggPlainPause = false
+	end
+
+	function Ginger.joinStep(tok)
+		local job = Ginger.join
+		local function alive() return Ginger.on and Ginger.token == tok end
+		if not job.started then
+			local t0 = os.clock()
+			while alive() and not (charParts() and next(CoinManager.AllCoins)) and os.clock() - t0 < 60 do
+				Ginger.status = "Waiting for the world to load"
+				task.wait(0.2)
+			end
+			if not alive() then return end
+			job.started, job.home = true, nearestPadArea()
+		end
+
+		job.tries += 1
+		if Ginger.pending or findGinger() then
+			local area = Ginger.pending
+			Ginger.pending, Ginger.reactAt, Ginger.seen = nil, nil, nil
+			gingerTrip(area, tok)
+			if job.tries < 10 then return end
+		else
+			local result = AutoFarm.GingerSweep()
+			if not alive() then return end
+			-- a chest, something else is busy, or a world could not be checked: go on
+			if job.tries < 10 and (result ~= "empty" or (job.failed and job.tries < 4)) then
+				task.wait(0.5)
+				return
+			end
+		end
+
+		local area = _G.GingerFarmArea and _G.GingerFarmArea() or job.home
+		if area and Library.Directory.Areas[area] then
+			Ginger.status = "Returning to " .. area
+			Ginger.busy, _G.GingerBusy, _G.RankTripBusy = true, true, true
+			Ginger.tpArea = nil
+			AutoFarm.NewCommand()
+			pcall(Ginger.travel, area, alive)
+			Ginger.busy, _G.GingerBusy, _G.RankTripBusy = false, false, false
+		end
+		if alive() then
+			Ginger.endJoin()
+			notify("Gingerbread: all worlds checked")
+		end
 	end
 
 	local function onAnnounce(text)
@@ -4407,6 +4469,7 @@ do
 		table.clear(Ginger.conns)
 		Ginger.pending, Ginger.reactAt, Ginger.seen = nil, nil, nil
 		if not on then
+			Ginger.endJoin()
 			Ginger.status = "Off"
 			Instant.restore()
 			return
@@ -4426,10 +4489,21 @@ do
 		end)
 
 		Instant.apply(false)
+		Ginger.join = { checked = {}, tries = 0 }
+		_G.GingerJoinCheck = true
+		_G.EggPlainPause = true
 		local tok = Ginger.token
 		task.spawn(function()
 			while Ginger.on and Ginger.token == tok do
-				if not Ginger.busy and not Ginger.sweeping and _G.GingerConfigReady ~= false then
+				-- with Server Hop the hop loop does this check itself
+				if Ginger.join and _G.GingerConfigReady ~= false and _G.GingerHopOn and _G.GingerHopOn() then
+					Ginger.endJoin()
+				end
+				if Ginger.join then
+					if not Ginger.busy and not Ginger.sweeping and _G.GingerConfigReady ~= false then
+						Ginger.joinStep(tok)
+					end
+				elseif not Ginger.busy and not Ginger.sweeping and _G.GingerConfigReady ~= false then
 					Ginger.status = "Waiting for a Gingerbread Chest"
 					local chest = findGinger()
 					if Ginger.pending or chest then
